@@ -43,7 +43,31 @@ signal arrives; clicking it opens that signal.
   was closed (saved silently if older than 12 hours) and re-checks every 3 minutes.
 - **Review:** messages it couldn't read wait under **Review**. Answer Signal / Update / Not a trade, and the reader
   learns the group's style.
-- **To start it with Windows:** put a shortcut to `Gold Signals.bat` in `shell:startup`.
+- **Runs in the background.** Closing the window hides it to the **tray icon** by the clock, and the reader keeps
+  going. Quit from the tray icon's menu. Settings › **Start Gold Signals with Windows** starts it at sign-in.
+
+### With MetaTrader 5 open
+
+Gold Signals **never opens MT5 by itself**, and **never trades without your confirmation**. When you've opened MT5 and
+logged in, it connects by itself:
+
+- **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
+  far price is from the SL.
+- **Place in MT5:** a confirm box shows the exact order and asks you to confirm it:
+  - the symbol, lot, SL and TP (none when the group says "TP: Open", otherwise TP1)
+  - your account, with a **DEMO / REAL** label
+  - any warnings, such as a late entry, a REAL account, already placed, or over your risk limit
+
+  A **max lot** setting (0.10 by default) caps every order. Placed orders show on the signal with their ticket
+  number.
+- **"Filled at a different price?"** Type your actual fill price to see your real risk.
+- **Data for your future EA:** for every live signal it keeps the market price when the signal arrived, and how the
+  trade played out: best and worst price, and when the SL or first TP was hit, over up to 48 hours. Settings ›
+  **Export EA data** saves it all as a CSV in `data/exports/`.
+
+Each Telegram group gets its own database (`data/gold-<group id>.db`). Risk, balance and preferences live in
+`data/app.db` and are shared by every group and mode. Don't run the command-line `run` and the app at the same time:
+both use the same Telegram session.
 
 The Telegram bot below is optional and not needed for the app.
 
