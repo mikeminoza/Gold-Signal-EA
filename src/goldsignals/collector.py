@@ -12,7 +12,7 @@ from pathlib import Path
 
 from telethon import events
 
-from goldsignals.db import last_message_id
+from goldsignals.db import get_setting, set_setting
 from goldsignals.models import RawMessage
 from goldsignals.pipeline import Pipeline
 
@@ -49,14 +49,26 @@ async def _save_photo(client, msg, photos_dir: Path | None) -> None:
         log.exception("could not download photo for message %s", msg.id)
 
 
+BACKFILL_MARK = "backfill_last_id"  # the last message backfill itself has processed, in order
+
+
 async def backfill(
     client, entity, conn: sqlite3.Connection, pipeline: Pipeline, photos_dir: Path | None, alert: bool = False
 ) -> int:
-    """Save every message after the last one stored, oldest first. Safe to stop and re-run."""
+    """Save every message after the last one backfill processed, oldest first. Safe to stop and re-run.
+
+    Resumes from its own mark rather than the newest stored message: live messages can be stored
+    while backfill is still behind, and resuming above them would leave a permanent hole.
+    """
     count = 0
-    async for msg in client.iter_messages(entity, reverse=True, min_id=last_message_id(conn) or 0):
+    start = int(get_setting(conn, BACKFILL_MARK) or 0)
+    async for msg in client.iter_messages(entity, reverse=True, min_id=start):
         await _save_photo(client, msg, photos_dir)
-        await pipeline.on_message(to_raw(msg, captured_live=False), alert=alert)
+        try:
+            await pipeline.on_message(to_raw(msg, captured_live=False), alert=alert)
+        except Exception:  # one bad message must not stop the rest of the history
+            log.exception("failed to process message %s during backfill", msg.id)
+        set_setting(conn, BACKFILL_MARK, str(msg.id))
         count += 1
         if count % 500 == 0:
             log.info("backfill: %d messages so far", count)
@@ -67,8 +79,9 @@ def register_live(client, entity, pipeline: Pipeline, photos_dir: Path | None) -
     @client.on(events.NewMessage(chats=entity))
     async def _new(event):
         try:
-            await _save_photo(client, event.message, photos_dir)
+            # Alert first: a slow or stuck photo download must never delay a signal.
             await pipeline.on_message(to_raw(event.message, captured_live=True))
+            await _save_photo(client, event.message, photos_dir)
         except Exception:
             log.exception("failed to handle new message %s", event.message.id)
 

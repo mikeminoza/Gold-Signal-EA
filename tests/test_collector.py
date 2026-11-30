@@ -1,8 +1,11 @@
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from conftest import T0
-from goldsignals.collector import backfill, to_raw
+import pytest
+
+from goldsignals.collector import backfill, register_live, to_raw
 from goldsignals.db import last_message_id, save_message
 from goldsignals.models import RawMessage
 
@@ -51,7 +54,7 @@ def test_to_raw_service_message():
 
 
 async def test_backfill_resumes_from_last_saved_id(conn, pipe):
-    save_message(conn, RawMessage(41, T0, "old"))
+    await backfill(FakeClient([fake_msg(41, "old")]), "grp", conn, pipe, photos_dir=None)
     client = FakeClient([fake_msg(42, SIG), fake_msg(43, "hello")])
     assert await backfill(client, "grp", conn, pipe, photos_dir=None) == 2
     assert client.iter_kwargs == {"reverse": True, "min_id": 41}
@@ -73,3 +76,76 @@ async def test_backfill_downloads_photos(conn, pipe, tmp_path):
 async def test_backfill_does_not_alert_by_default(conn, pipe, sent):
     await backfill(FakeClient([fake_msg(42, SIG)]), "grp", conn, pipe, photos_dir=None)
     assert sent == []
+
+
+class InterruptedClient(FakeClient):
+    """Yields messages, lets a live message land midway, then loses the connection."""
+
+    def __init__(self, messages, live_at, live_message, pipe, fail_at):
+        super().__init__(messages)
+        self.live_at, self.live_message, self.pipe, self.fail_at = live_at, live_message, pipe, fail_at
+
+    async def iter_messages(self, entity, **kwargs):
+        self.iter_kwargs = kwargs
+        for m in self.messages:
+            if m.id == self.fail_at:
+                raise ConnectionError("connection lost")
+            if m.id == self.live_at:
+                await self.pipe.on_message(self.live_message)  # the live handler stores a newer message
+            yield m
+
+
+async def test_interrupted_catchup_does_not_leave_a_hole(conn, pipe):  # C1
+    await backfill(FakeClient([fake_msg(i, "m") for i in range(1, 101)]), "grp", conn, pipe, photos_dir=None)
+    client = InterruptedClient(
+        [fake_msg(i, "m") for i in range(101, 301)],
+        live_at=150, live_message=RawMessage(301, T0, SIG, captured_live=True), pipe=pipe, fail_at=200,
+    )
+    with pytest.raises(ConnectionError):
+        await backfill(client, "grp", conn, pipe, photos_dir=None)
+    again = FakeClient([])
+    await backfill(again, "grp", conn, pipe, photos_dir=None)
+    assert again.iter_kwargs["min_id"] == 199  # resumes at the gap, not above the live message
+
+
+async def test_backfill_keeps_going_after_one_bad_message(conn, settings):
+    class Boom:
+        calls = 0
+
+        async def on_message(self, msg, alert=False):
+            Boom.calls += 1
+            if msg.id == 2:
+                raise ValueError("bad message")
+
+    count = await backfill(FakeClient([fake_msg(1, "a"), fake_msg(2, "b"), fake_msg(3, "c")]), "grp", conn, Boom(), None)
+    assert count == 3 and Boom.calls == 3
+
+
+class FakeLiveClient:
+    def __init__(self, gate):
+        self.handlers = []
+        self.gate = gate
+        self.downloaded = False
+
+    def on(self, builder):
+        def register(fn):
+            self.handlers.append(fn)
+            return fn
+        return register
+
+    async def download_media(self, message, file=None):
+        await self.gate.wait()  # a slow / stuck photo download
+        self.downloaded = True
+
+
+async def test_live_alert_is_sent_before_photo_download(pipe, sent, tmp_path):  # I6
+    client = FakeLiveClient(asyncio.Event())
+    register_live(client, "grp", pipe, photos_dir=tmp_path)
+    on_new = client.handlers[0]
+    task = asyncio.create_task(on_new(SimpleNamespace(message=fake_msg(9, SIG, photo=object()))))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(sent) == 1 and "BUY" in sent[0][0] and client.downloaded is False
+    client.gate.set()
+    await task
+    assert client.downloaded is True

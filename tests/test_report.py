@@ -47,3 +47,10 @@ def test_export_labels_writes_jsonl(conn, tmp_path):
     assert export_labels(conn, path) == 2
     lines = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
     assert lines == [{"text": "message 1 ✅", "label": "ignore"}, {"text": "message 2 ✅", "label": "signal"}]
+
+
+def test_coverage_lists_chatter_that_contains_prices(conn):  # I4: what the reader ignored but might matter
+    add(conn, 1, Ignored(), text="Target 2700 tomorrow")
+    add(conn, 2, Ignored(), text="Good morning")
+    text = coverage_report(conn)
+    assert "Target 2700 tomorrow" in text and "Good morning" not in text
