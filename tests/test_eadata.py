@@ -62,3 +62,17 @@ def test_orders_recorded(conn):
     record_order(conn, signal_id=1, ticket=777001, lots=0.01, price=2647.3, sl=2640.0, tp=None, at=T0)
     assert orders_for(conn, 1) == [{"ticket": 777001, "lots": 0.01, "price": 2647.3, "sl": 2640.0, "tp": None, "at": "2026-11-30T08:00:00.000000+00:00"}]
     assert orders_for(conn, 2) == []
+
+
+async def test_export_has_coverage_columns_bom_and_no_formulas(conn, pipe, tmp_path):  # review2 I10 + CSV safety
+    await add(pipe, 1, "=HYPERLINK(\"x\") Gold buy now @ 2645-2650\nSL: 2640\nTP: Open", minutes_ago=5)
+    record_snapshot(conn, 1, 2647.0, 2647.3, T0 - timedelta(minutes=4))
+    update_outcomes(conn, 2648.0, 2648.3, T0 - timedelta(minutes=3))
+    update_outcomes(conn, 2649.0, 2649.3, T0)
+    path = tmp_path / "ea.csv"
+    export_ea_csv(conn, path)
+    raw = path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")  # Excel reads it as UTF-8
+    row = next(csv.DictReader(path.open(encoding="utf-8-sig")))
+    assert row["snapshot_delay_s"] == "60" and row["tracked_from"].startswith("2026-11-30T07:57") and row["tracked_to"].startswith("2026-11-30T08:00")
+    assert row["group_text"].startswith("'=")  # never runs as a formula

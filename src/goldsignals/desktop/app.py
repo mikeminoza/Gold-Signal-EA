@@ -22,6 +22,7 @@ from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
+from goldsignals.desktop import single
 from goldsignals.desktop.setup import SetupFlow
 from goldsignals.desktop.startup import Startup
 from goldsignals.eadata import record_snapshot, update_outcomes
@@ -188,9 +189,17 @@ class Bridge:
         """A live signal just arrived: badge it NEW and keep the market snapshot for the EA data."""
         api.note_new_signal(message_id)
         price = self._price
-        if price:
-            with self._lock:
-                record_snapshot(self._conn, message_id, price["bid"], price["ask"], datetime.now(UTC))
+        if not price:
+            return
+        now = datetime.now(UTC)
+        with self._lock:
+            row = self._conn.execute("SELECT date FROM messages WHERE id = ?", (message_id,)).fetchone()
+            if row is None:
+                return
+            age = (now - datetime.fromisoformat(row[0])).total_seconds()
+            if age > self._settings().late_after_minutes * 60:
+                return  # caught up late: today's price isn't "the price when it arrived"
+            record_snapshot(self._conn, message_id, price["bid"], price["ask"], now)
 
     def _clicked(self, key: str) -> None:
         """A notification was clicked: open the signal it's about."""
@@ -226,6 +235,11 @@ class Bridge:
                 log.exception("MT5 poll failed")
                 self._price = None
             time.sleep(1.0)
+
+    def _before_hide(self) -> None:
+        """The window is going to the tray: if setup had paused the reader, resume it."""
+        if self._paused:
+            self.setup_cancel()
 
     def _close(self) -> None:
         self._closing = True
@@ -412,6 +426,11 @@ def run_app(config_path: Path) -> None:
     from goldsignals.desktop.notify import WindowsToaster
 
     config_path = Path(config_path)
+    instance = single.acquire()
+    if instance is None:  # already running (probably in the tray)
+        WindowsToaster().show("Gold Signals is already running",
+                              ["Open it from the tray icon by the clock."], lambda: None)
+        return
     _setup_logging(config_path.parent / "data")
     bridge = Bridge(config_path, toaster=WindowsToaster())
     window = webview.create_window(
@@ -425,6 +444,7 @@ def run_app(config_path: Path) -> None:
         """Closing the window hides it to the tray: the reader keeps running. Quit from the tray icon."""
         if bridge._quitting or tray is None:
             return True
+        bridge._before_hide()
         window.hide()
         if not told:
             told.append(True)
@@ -440,3 +460,4 @@ def run_app(config_path: Path) -> None:
     bridge._close()
     if tray is not None:
         tray.stop()
+    single.release(instance)

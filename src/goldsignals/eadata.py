@@ -79,9 +79,16 @@ def outcome(conn: sqlite3.Connection, message_id: int) -> dict | None:
 
 COLUMNS = [
     "message_id", "posted_at", "direction", "entry_low", "entry_high", "sl", "tps", "tp_open", "market", "status",
-    "updates", "snap_at", "snap_bid", "snap_ask", "spread", "best", "worst", "mfe", "mae", "sl_hit_at", "tp_hit_at",
-    "group_text",
+    "updates", "snap_at", "snap_bid", "snap_ask", "spread", "snapshot_delay_s", "best", "worst", "mfe", "mae",
+    "sl_hit_at", "tp_hit_at", "tracked_from", "tracked_to", "group_text",
 ]
+
+
+def _cell(value):
+    """Spreadsheet-safe text: a cell starting with = + - @ would run as a formula in Excel."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
 
 
 def export_ea_csv(conn: sqlite3.Connection, path: Path) -> int:
@@ -92,7 +99,7 @@ def export_ea_csv(conn: sqlite3.Connection, path: Path) -> int:
         " ORDER BY m.date, m.id"
     ).fetchall()]
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as f:
+    with path.open("w", encoding="utf-8-sig", newline="") as f:  # the BOM makes Excel read UTF-8
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         for mid in ids:
@@ -100,6 +107,7 @@ def export_ea_csv(conn: sqlite3.Connection, path: Path) -> int:
             s = stored.signal
             snap = conn.execute("SELECT at, bid, ask FROM signal_snapshots WHERE message_id = ?", (mid,)).fetchone()
             out = outcome(conn, mid)
+            span = conn.execute("SELECT started_at, last_at FROM signal_outcomes WHERE message_id = ?", (mid,)).fetchone()
             mid_price = (s.entry_low + s.entry_high) / 2
             buy = s.direction is Direction.BUY
             mfe = mae = ""
@@ -117,17 +125,20 @@ def export_ea_csv(conn: sqlite3.Connection, path: Path) -> int:
                 "tp_open": int(s.tp_open),
                 "market": int(s.market),
                 "status": signal_state(conn, mid),
-                "updates": " | ".join(describe_followup(f) for _, _, f in linked_updates(conn, mid)),
+                "updates": _cell(" | ".join(describe_followup(f) for _, _, f in linked_updates(conn, mid))),
                 "snap_at": snap[0] if snap else "",
                 "snap_bid": snap[1] if snap else "",
                 "snap_ask": snap[2] if snap else "",
                 "spread": round(snap[2] - snap[1], 2) if snap else "",
+                "snapshot_delay_s": int((datetime.fromisoformat(snap[0]) - stored.date).total_seconds()) if snap else "",
+                "tracked_from": span[0] if span else "",
+                "tracked_to": span[1] if span else "",
                 "best": out["best"] if out else "",
                 "worst": out["worst"] if out else "",
                 "mfe": mfe,
                 "mae": mae,
                 "sl_hit_at": (out or {}).get("sl_hit_at") or "",
                 "tp_hit_at": (out or {}).get("tp_hit_at") or "",
-                "group_text": current_text(conn, mid) or "",
+                "group_text": _cell(current_text(conn, mid) or ""),
             })
     return len(ids)

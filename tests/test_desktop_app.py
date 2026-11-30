@@ -289,3 +289,43 @@ def test_start_with_windows_toggle(tmp_path):
     assert "-m goldsignals --config" in command and command.endswith(" app") and str(tmp_path / "config.toml") in command
     b.set_start_with_windows(False)
     assert "Gold Signals" not in store
+
+
+def test_hiding_the_window_resumes_a_paused_reader(tmp_path):  # review2 I8
+    make_ready(tmp_path)
+    RecordingEngine.alive.clear()
+    shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
+    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine, clipboard=lambda t: None,
+               mt5=NullLink(), start_poller=False)
+    b._pause_for_setup()
+    assert b.state()["status"]["state"] == "paused"
+    b._before_hide()
+    assert len([e for e in RecordingEngine.alive if not e.stopped]) == 1
+
+
+def test_no_snapshot_for_a_late_signal(tmp_path):  # review2 I10
+    from datetime import UTC, datetime, timedelta
+
+    from goldsignals.db import connect
+    from goldsignals.models import RawMessage
+    import asyncio
+
+    b, _ = trading_bridge(tmp_path)
+    b._poll_once()
+    late = RawMessage(1, datetime.now(UTC) - timedelta(minutes=30), GOLD, captured_live=True)
+    asyncio.run(b._practice.on_message(late))
+    conn = connect(tmp_path / "data" / "practice.db")
+    assert conn.execute("SELECT COUNT(*) FROM signal_snapshots").fetchone()[0] == 0
+
+
+def test_single_instance():  # review2 I9
+    from goldsignals.desktop.single import acquire, release
+
+    name = "GoldSignalsTest-" + str(id(object()))
+    first = acquire(name)
+    assert first is not None
+    assert acquire(name) is None  # a second copy is refused
+    release(first)
+    again = acquire(name)
+    assert again is not None
+    release(again)
