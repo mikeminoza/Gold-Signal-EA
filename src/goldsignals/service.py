@@ -84,7 +84,11 @@ async def read_group(
 
     # Listen first, then catch up: anything arriving during catch-up is stored once either way.
     register_live(user, entity, pipeline, photos)
-    caught_up = await first_catch_up()
+    pipeline.begin_catch_up()  # alerts missed while offline become one summary
+    try:
+        caught_up = await first_catch_up()
+    finally:
+        await pipeline.end_catch_up()
     await pipeline.retry_pending()
     if on_caught_up is not None:
         await on_caught_up(caught_up)

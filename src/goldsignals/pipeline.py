@@ -91,6 +91,8 @@ class Pipeline:
         self.notifier = notifier
         self.now = now
         self.settings_conn = settings_conn or conn  # where risk / balance live
+        self._batching = False  # catching up after being offline: late alerts become one summary
+        self._missed = {'signal': 0, 'update': 0, 'review': 0}
 
     def _lot(self, signal: Signal) -> LotResult | None:
         return current_lot(self.settings_conn, self.settings, signal)
@@ -128,15 +130,37 @@ class Pipeline:
             delivered += 1
         return delivered
 
-    async def _alert_for(self, msg: RawMessage, result: ParseResult) -> None:
+    def begin_catch_up(self) -> None:
+        """From now until end_catch_up(), late alerts are counted instead of sent one by one."""
+        self._batching = True
+        self._missed = {"signal": 0, "update": 0, "review": 0}
+
+    async def end_catch_up(self) -> None:
+        """Send one "while you were away" summary for everything counted (nothing if nothing was missed)."""
+        self._batching = False
+        m = self._missed
+        if not any(m.values()):
+            return
+        parts = [f"{n} {word}{'' if n == 1 else 's'}" for word, n in
+                 (("signal", m["signal"]), ("update", m["update"]), ("message to review", m["review"])) if n]
+        text = "📬 While you were away: " + ", ".join(parts) + "\nThey're in the list now (marked Late if still open)."
+        await self._send(f"summary:{self.now().isoformat()}", text)
+
+    async def _alert_for(self, msg: RawMessage, result: ParseResult, linked=None) -> None:
         ok, late_by = self._alert_timing(msg)
         if not ok:
+            return
+        kind = {Signal: "signal", FollowUp: "update", Unreadable: "review"}.get(type(result))
+        if kind and self._batching and late_by is not None:
+            key = {"signal": f"sig:{msg.id}", "update": f"fu:{msg.id}", "review": f"rv:{msg.id}"}[kind]
+            if mark_alert_sent(self.conn, key):  # counted once, never re-sent later
+                self._missed[kind] += 1
             return
         if isinstance(result, Signal):
             await self._send(f"sig:{msg.id}", format_signal_alert(result, self._lot(result), late_by))
         elif isinstance(result, FollowUp):
-            linked = link_followup(self.conn, msg)
-            await self._send(f"fu:{msg.id}", format_followup_alert(result, linked, late_by))
+            linked = linked if linked is not None else link_followup(self.conn, msg)
+            await self._send(f"fu:{msg.id}", format_followup_alert(result, linked, late_by, group_text=msg.text))
         elif isinstance(result, Unreadable):
             await self._send(f"rv:{msg.id}", format_review_prompt(msg.text), review_buttons(msg.id))
 
@@ -149,21 +173,23 @@ class Pipeline:
             return None
         result = parse_message(msg.text)
         save_parse(self.conn, msg.id, 0, result)
+        linked = None
         if isinstance(result, FollowUp):
             linked = link_followup(self.conn, msg)
             save_link(self.conn, msg.id, linked.message_id if linked else None)
         elif isinstance(result, Unreadable):
             add_review(self.conn, msg.id)
         if alert:
-            await self._alert_for(msg, result)
+            await self._alert_for(msg, result, linked)
         return result
 
     async def on_edit(self, msg: RawMessage) -> None:
         old = latest_parse(self.conn, msg.id)
         if old is None:
-            # Never seen: store it as a new message, silently. (A stored service message has no
-            # parse either; on_message leaves it alone because it's already stored.)
-            await self.on_message(msg, alert=False)
+            # Never seen (e.g. posted while the app was off, edited during catch-up): treat it as new.
+            # The usual age rules decide whether it alerts. A stored service message has no parse
+            # either; on_message leaves it alone because it's already stored.
+            await self.on_message(msg)
             return
         if current_text(self.conn, msg.id) == msg.text:
             return
@@ -173,6 +199,15 @@ class Pipeline:
         save_parse(self.conn, msg.id, version, new)
         if isinstance(new, Unreadable):
             add_review(self.conn, msg.id)
+        if isinstance(new, FollowUp):  # edited into an update: link it like a new one
+            linked = link_followup(self.conn, msg)
+            save_link(self.conn, msg.id, linked.message_id if linked else None)
+            if not isinstance(old, Signal):
+                ok, late_by = self._alert_timing(msg)
+                if ok:
+                    await self._send(f"edit:{msg.id}:{version}",
+                                     format_followup_alert(new, linked, late_by, group_text=msg.text))
+                return
 
         # Compare with the last time this message read as a signal, not just the previous version,
         # so signal -> unreadable -> corrected signal still relays the correction.
@@ -183,7 +218,9 @@ class Pipeline:
                 if ok:
                     await self._send(f"sig:{msg.id}", format_signal_alert(new, self._lot(new), late_by))
             elif new != before:
-                await self._send(f"edit:{msg.id}:{version}", format_edit_alert(before, new))
+                stored = signal_at(self.conn, msg.id)
+                await self._send(f"edit:{msg.id}:{version}",
+                                 format_edit_alert(before, new, posted_at=stored.date if stored else None))
         elif isinstance(old, Signal):
             # It was a signal a moment ago and isn't one now (cancelled, or changed into something unreadable).
             buttons = review_buttons(msg.id) if isinstance(new, Unreadable) else None

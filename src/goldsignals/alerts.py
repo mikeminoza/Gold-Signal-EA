@@ -98,18 +98,22 @@ def describe_followup(followup: FollowUp) -> str:
     return " · ".join(_action(followup, k) for k in followup.kinds)
 
 
-def format_followup_alert(followup: FollowUp, linked: StoredSignal | None, late_by: timedelta | None = None) -> str:
+def format_followup_alert(followup: FollowUp, linked: StoredSignal | None, late_by: timedelta | None = None,
+                          group_text: str | None = None) -> str:
     if linked is None:
         head = "🔁 Group update (I couldn't match it to a signal)"
     else:
         head = f"🔁 Group update on {_headline(linked.signal)} (posted {_posted(linked)})"
     lines = [head] + _late_line(late_by)
     lines.append(describe_followup(followup))
+    if group_text and group_text.strip():
+        lines.append(f"“{quote(group_text.strip(), 300)}”")  # the group's own words, in case the reading is partial
     return "\n".join(lines)
 
 
-def format_edit_alert(old: Signal, new: Signal) -> str:
-    lines = [f"✏️ Group edited a signal: {_headline(old)}"]
+def format_edit_alert(old: Signal, new: Signal, posted_at=None) -> str:
+    when = f" (posted {posted_at.strftime('%d %b %H:%M UTC')})" if posted_at else ""
+    lines = [f"✏️ Group edited a signal: {_headline(old)}{when}"]
     if old.direction != new.direction:
         lines.append(f"Direction {old.direction.value.upper()} → {new.direction.value.upper()}")
     if (old.entry_low, old.entry_high) != (new.entry_low, new.entry_high):

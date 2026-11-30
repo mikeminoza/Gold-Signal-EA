@@ -164,3 +164,40 @@ async def test_notifier_gets_alert_key(conn, settings):
     await pipe.on_message(RawMessage(1, T0, SIG))
     await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))
     assert n.keys == ["sig:1", "fu:2"]
+
+
+# --- polish: leftovers from the reviews ---------------------------------------------------------
+
+async def test_catch_up_alerts_become_one_summary(pipe, sent):  # M12
+    pipe.begin_catch_up()
+    await pipe.on_message(RawMessage(1, T0 - timedelta(minutes=40), SIG))
+    await pipe.on_message(RawMessage(2, T0 - timedelta(minutes=30), "Move SL to BE", reply_to=1))
+    await pipe.on_message(RawMessage(3, T0, SIG))  # arrives right now: alerted as usual
+    assert len(sent) == 1 and "BUY" in sent[0][0]
+    await pipe.end_catch_up()
+    assert len(sent) == 2 and "While you were away" in sent[1][0] and "1 signal" in sent[1][0] and "1 update" in sent[1][0]
+
+
+async def test_no_summary_when_nothing_was_missed(pipe, sent):
+    pipe.begin_catch_up()
+    await pipe.end_catch_up()
+    assert sent == []
+
+
+async def test_edit_of_an_unseen_recent_message_alerts(pipe, sent):  # M3
+    await pipe.on_edit(RawMessage(9, T0 - timedelta(minutes=20), SIG, edit_date=T0))
+    assert len(sent) == 1 and "BUY" in sent[0][0]
+
+
+async def test_edit_into_an_update_is_linked_and_alerted(pipe, sent, conn):  # M4
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, "hold on", reply_to=1))
+    await pipe.on_edit(RawMessage(2, T0, "Move SL to BE", reply_to=1, edit_date=T0))
+    assert conn.execute("SELECT signal_id FROM links WHERE followup_id = 2").fetchone() == (1,)
+    assert "breakeven" in sent[-1][0]
+
+
+async def test_update_alert_quotes_the_group(pipe, sent):  # M2
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, "Close now and re-enter buy @ 2640", reply_to=1))
+    assert "Close now and re-enter buy @ 2640" in sent[1][0]

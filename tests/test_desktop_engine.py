@@ -114,3 +114,12 @@ async def test_watch_connection_reports_offline_and_back():
         pass
     assert [s["state"] for s in statuses] == ["reading", "offline", "reading"]
     assert statuses[1]["group"] == "Gold VIP"
+
+
+async def test_read_group_summarises_what_was_missed(conn, pipe, sent):  # M12
+    from datetime import timedelta
+
+    old = [SimpleNamespace(id=i, date=T0 - timedelta(minutes=50 - i), message=SIG, reply_to=None, edit_date=None,
+                           photo=None, action=None) for i in (1, 2)]
+    await read_group(FakeUserClient(old), "grp", conn, pipe, None)
+    assert len(sent) == 1 and "While you were away: 2 signals" in sent[0][0]

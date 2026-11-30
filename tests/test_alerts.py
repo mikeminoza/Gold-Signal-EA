@@ -77,3 +77,8 @@ def test_review_prompt_quotes_the_message():
 def test_review_prompt_truncates_long_group_text():  # I1: Telegram rejects messages over 4096 characters
     text = format_review_prompt("buy " + "x" * 5000)
     assert len(text) < 4000 and "…" in text
+
+
+def test_edit_alert_says_when_the_signal_was_posted():  # M2
+    new = Signal(Direction.BUY, 2645.0, 2650.0, 2638.0, (), True, True)
+    assert "posted" in format_edit_alert(BUY, new, posted_at=T0)
