@@ -12,7 +12,7 @@ class FakeBotClient:
     def __init__(self):
         self.sent = []
 
-    async def send_message(self, entity, text, buttons=None):
+    async def send_message(self, entity, text, buttons=None, parse_mode=None):
         self.sent.append((entity, text, buttons))
 
 
@@ -35,10 +35,10 @@ class FakeEvent:
         self.edits = []
         self.answered = False
 
-    async def respond(self, text, buttons=None):
+    async def respond(self, text, buttons=None, parse_mode=None):
         self.responses.append((text, buttons))
 
-    async def edit(self, text, buttons=None):
+    async def edit(self, text, buttons=None, parse_mode=None):
         self.edits.append(text)
 
     async def answer(self, *args, **kwargs):

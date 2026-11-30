@@ -43,6 +43,13 @@ def update_config_value(path: Path, key: str, toml_value: str) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def mark_signed_in(data_dir: Path) -> None:
+    """Record that a Telegram sign-in succeeded (the .session file alone doesn't prove it)."""
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "user.authorized").write_text("signed in", encoding="utf-8")
+
+
 def _friendly(e: Exception) -> str:
     """A message for errors without a specific one."""
     from telethon import errors
@@ -177,7 +184,7 @@ class SetupFlow:
         return self._signed_in(me)
 
     def _signed_in(self, me) -> dict:
-        self._marker().write_text("signed in", encoding="utf-8")
+        mark_signed_in(self._data_dir())
         return {"ok": True, "name": getattr(me, "first_name", "") or ""}
 
     async def list_groups(self) -> dict:

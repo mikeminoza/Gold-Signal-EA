@@ -64,7 +64,7 @@ def make_practice_handlers(
             return
         if text.startswith("/"):
             reply = handle_command(text, conn, settings)
-            await event.respond(reply.text, buttons=inline_buttons(reply.buttons))
+            await event.respond(reply.text, buttons=inline_buttons(reply.buttons), parse_mode=None)
             return
         result = await pipeline(owner).on_message(to_raw(event.message, captured_live=True))
         if isinstance(result, Ignored):
@@ -81,7 +81,7 @@ def make_practice_handlers(
         if owner is None or event.sender_id != owner:
             return
         reply = handle_review_callback(event.data.decode("utf-8", errors="replace"), conn)
-        await event.edit(reply.text)
+        await event.edit(reply.text, parse_mode=None)
         await event.answer()
 
     return on_message, on_edit, on_callback

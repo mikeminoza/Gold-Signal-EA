@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from dataclasses import dataclass
 
 
@@ -32,7 +33,8 @@ def lot_size(
     fits = True
     if lots < min_lot:
         lots, fits = min_lot, False
-    lots = round(lots, 2)
+    decimals = max(2, -Decimal(str(lot_step)).as_tuple().exponent)  # 0.001 steps keep 3 decimals
+    lots = round(lots, decimals)
     risk_amount = round(lots * distance * contract_size, 2)
     return LotResult(
         lots=lots,

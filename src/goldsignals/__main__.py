@@ -62,6 +62,9 @@ async def cmd_login(settings: Settings) -> None:
     client = user_client(settings)
     await client.start()  # asks for phone number, the code Telegram sends, and a 2FA password if set
     me = await client.get_me()
+    from goldsignals.desktop.setup import mark_signed_in
+
+    mark_signed_in(settings.data_dir)  # the desktop app sees this login too
     print(f"Logged in as {me.first_name} (id {me.id}). Session saved in {settings.data_dir}.")
     await client.disconnect()
 

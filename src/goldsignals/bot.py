@@ -7,6 +7,7 @@ who finds the bot gets no reply and changes nothing.
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -77,7 +78,7 @@ def handle_command(text: str, conn: sqlite3.Connection, settings: Settings) -> R
 
     if command == "/balance":
         value = _number(args)
-        if value is None or value <= 0:
+        if value is None or not math.isfinite(value) or value <= 0:
             return Reply("Balance must be a positive number, e.g. /balance 1000")
         set_setting(conn, "balance", str(value))
         return Reply(f"Balance set to ${value:,.2f}.")
@@ -112,14 +113,14 @@ def make_handlers(owner_id: int, conn: sqlite3.Connection, settings: Settings):
         if event.sender_id != owner_id:
             return
         reply = handle_command(event.raw_text, conn, settings)
-        await event.respond(reply.text, buttons=inline_buttons(reply.buttons))
+        await event.respond(reply.text, buttons=inline_buttons(reply.buttons), parse_mode=None)
 
     async def on_callback(event) -> None:
         if event.sender_id != owner_id:
             return
         data = event.data.decode("utf-8", errors="replace")
         reply = handle_review_callback(data, conn)
-        await event.edit(reply.text)
+        await event.edit(reply.text, parse_mode=None)
         await event.answer()
 
     return on_command, on_callback
@@ -137,7 +138,8 @@ class BotNotifier:
         self.owner_id = owner_id
 
     async def send(self, text: str, buttons: list[tuple[str, str]] | None = None, key: str | None = None) -> None:
-        await self.bot.send_message(self.owner_id, text, buttons=inline_buttons(buttons))
+        # Plain text: the group's ** and [links](…) must show as written, not as formatting.
+        await self.bot.send_message(self.owner_id, text, buttons=inline_buttons(buttons), parse_mode=None)
 
 
 def register_bot(bot_client, owner_id: int, conn: sqlite3.Connection, settings: Settings) -> None:

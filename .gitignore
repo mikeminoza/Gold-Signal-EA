@@ -6,3 +6,6 @@ __pycache__/
 .pytest_cache/
 .superpowers/
 config.toml
+*.session
+*.session-journal
+user.authorized

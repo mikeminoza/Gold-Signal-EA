@@ -23,10 +23,10 @@ class FakeEvent:
         self.edits = []
         self.answered = False
 
-    async def respond(self, text, buttons=None):
+    async def respond(self, text, buttons=None, parse_mode=None):
         self.responses.append((text, buttons))
 
-    async def edit(self, text, buttons=None):
+    async def edit(self, text, buttons=None, parse_mode=None):
         self.edits.append(text)
 
     async def answer(self, *args, **kwargs):
@@ -37,7 +37,7 @@ class FakeBotClient:
     def __init__(self):
         self.sent = []
 
-    async def send_message(self, entity, text, buttons=None):
+    async def send_message(self, entity, text, buttons=None, parse_mode=None):
         self.sent.append((entity, text, buttons))
 
 
@@ -155,3 +155,22 @@ async def test_notifier_without_buttons():
 def test_review_callback_reply_fits_telegram_limit(conn):
     queue_review(conn, mid=7, text="buy " + "x" * 5000)
     assert len(handle_review_callback("rv:ignore:7", conn).text) < 4000
+
+
+def test_balance_rejects_infinity_and_nan(conn, settings):  # M1
+    for bad in ("inf", "nan", "-inf"):
+        assert "positive" in handle_command(f"/balance {bad}", conn, settings).text
+    assert get_setting(conn, "balance") is None
+
+
+async def test_bot_messages_are_sent_as_plain_text():  # M6
+    class Client:
+        def __init__(self):
+            self.kwargs = None
+
+        async def send_message(self, entity, text, buttons=None, parse_mode="md"):
+            self.kwargs = {"parse_mode": parse_mode}
+
+    c = Client()
+    await BotNotifier(c, 1).send("** entry slowly [x](http://y)")
+    assert c.kwargs == {"parse_mode": None}

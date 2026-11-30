@@ -21,3 +21,8 @@ def test_lot_size(balance, risk, sl, lots, amount, fits):
 def test_sell_uses_furthest_entry_from_sl():
     r = lot_size(1000, 1.0, 2655.0, 2660.0, 2665.0)  # furthest entry 2655 -> $10 away
     assert (r.lots, r.risk_amount, r.risk_pct) == (0.01, 10.0, 1.0)
+
+
+def test_fine_lot_steps_never_round_up():  # M8
+    r = lot_size(1000, 1.0, 2645.0, 2645.0, 2641.0, lot_step=0.001, min_lot=0.001)
+    assert (r.lots, r.risk_amount, r.fits) == (0.025, 10.0, True)

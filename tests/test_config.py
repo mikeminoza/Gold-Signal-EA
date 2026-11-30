@@ -39,3 +39,19 @@ def test_missing_api_id_names_the_variable(tmp_path, monkeypatch):
 def test_bot_token_is_optional(tmp_path):  # the desktop app doesn't use the Telegram bot
     s = load_settings(*write(tmp_path, "", env="TG_API_ID=123\nTG_API_HASH=abc\n"))
     assert s.bot_token == ""
+
+
+def test_bad_numbers_are_explained(tmp_path):
+    with pytest.raises(ConfigError, match="contract_size"):
+        load_settings(*write(tmp_path, "contract_size = 0\n"))
+    with pytest.raises(ConfigError, match="lot_step"):
+        load_settings(*write(tmp_path, "lot_step = -1\n"))
+
+
+def test_download_photos_as_text(tmp_path):
+    assert load_settings(*write(tmp_path, 'download_photos = "false"\n')).download_photos is False
+
+
+def test_broken_config_file_is_explained(tmp_path):
+    with pytest.raises(ConfigError, match="config.toml"):
+        load_settings(*write(tmp_path, "group = \n"))

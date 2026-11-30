@@ -151,3 +151,11 @@ async def test_unexpected_errors_become_messages(tmp_path):  # review I4
     assert r["ok"] is False
     g = await f.list_groups()
     assert g["ok"] is False and "internet" in g["error"].lower()
+
+
+def test_cli_login_counts_as_signed_in(tmp_path):
+    from goldsignals.desktop.setup import mark_signed_in
+
+    data = tmp_path / "data"
+    mark_signed_in(data)
+    assert (data / "user.authorized").exists()

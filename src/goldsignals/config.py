@@ -59,6 +59,13 @@ def _group(raw: object) -> int | str | None:
         return text
 
 
+def _flag(value) -> bool:
+    """true/false in config.toml, also when written as text ("false", "no", "0")."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "no", "0", "off", "")
+    return bool(value)
+
+
 def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
     config_path = Path(config_path)
     env: dict[str, str | None] = {**os.environ}
@@ -73,10 +80,16 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
 
     config: dict = {}
     if config_path.exists():
-        with config_path.open("rb") as f:
-            config = tomllib.load(f)
+        try:
+            with config_path.open("rb") as f:
+                config = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"config.toml can't be read ({e}). Fix that line, or copy config.example.toml again.") from None
 
     balance = config.get("balance")
+    for key in ("contract_size", "min_lot", "lot_step"):
+        if key in config and not (isinstance(config[key], (int, float)) and config[key] > 0):
+            raise ConfigError(f"{key} in config.toml must be a number above 0, got {config[key]!r}.")
     return Settings(
         api_id=api_id,
         api_hash=_secret(env, "TG_API_HASH"),
@@ -90,5 +103,5 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
         lot_step=float(config.get("lot_step", 0.01)),
         late_after_minutes=int(config.get("late_after_minutes", 5)),
         catchup_alert_hours=int(config.get("catchup_alert_hours", 12)),
-        download_photos=bool(config.get("download_photos", True)),
+        download_photos=_flag(config.get("download_photos", True)),
     )
