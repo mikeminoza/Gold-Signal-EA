@@ -63,6 +63,20 @@ def current_balance(conn: sqlite3.Connection, settings: Settings) -> float | Non
     return float(value) if value is not None else settings.balance
 
 
+RISK_MIN, RISK_MAX = 0.1, 5.0  # risk per trade, % of balance
+
+
+def current_lot(conn: sqlite3.Connection, settings: Settings, signal: Signal) -> LotResult | None:
+    """The lot for a signal at the user's current risk and balance; None until a balance is set."""
+    balance = current_balance(conn, settings)
+    if balance is None:
+        return None
+    return lot_size(
+        balance, current_risk_pct(conn, settings), signal.entry_low, signal.entry_high, signal.sl,
+        settings.contract_size, settings.min_lot, settings.lot_step,
+    )
+
+
 class Pipeline:
     def __init__(
         self,
@@ -77,14 +91,7 @@ class Pipeline:
         self.now = now
 
     def _lot(self, signal: Signal) -> LotResult | None:
-        balance = current_balance(self.conn, self.settings)
-        if balance is None:
-            return None
-        s = self.settings
-        return lot_size(
-            balance, current_risk_pct(self.conn, s), signal.entry_low, signal.entry_high, signal.sl,
-            s.contract_size, s.min_lot, s.lot_step,
-        )
+        return current_lot(self.conn, self.settings, signal)
 
     # --- alerting --------------------------------------------------------------------------
 

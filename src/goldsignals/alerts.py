@@ -93,13 +93,18 @@ def _action(f: FollowUp, kind: FollowUpKind) -> str:
     return kind.value
 
 
+def describe_followup(followup: FollowUp) -> str:
+    """The update in plain words, e.g. "Close half · Move SL to breakeven"."""
+    return " · ".join(_action(followup, k) for k in followup.kinds)
+
+
 def format_followup_alert(followup: FollowUp, linked: StoredSignal | None, late_by: timedelta | None = None) -> str:
     if linked is None:
         head = "🔁 Group update (I couldn't match it to a signal)"
     else:
         head = f"🔁 Group update on {_headline(linked.signal)} (posted {_posted(linked)})"
     lines = [head] + _late_line(late_by)
-    lines.append(" · ".join(_action(followup, k) for k in followup.kinds))
+    lines.append(describe_followup(followup))
     return "\n".join(lines)
 
 

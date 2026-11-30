@@ -289,6 +289,59 @@ def signal_at(conn: sqlite3.Connection, message_id: int) -> StoredSignal | None:
     return StoredSignal(message_id, _dt(row[0]), result, _is_closed(conn, message_id))
 
 
+def recent_signal_ids(conn: sqlite3.Connection, limit: int = 100) -> list[int]:
+    """Messages whose latest reading is a signal, newest first."""
+    rows = conn.execute(
+        "SELECT m.id FROM messages m JOIN parses p ON p.message_id = m.id"
+        " WHERE p.kind = 'signal' AND p.version = (SELECT MAX(version) FROM parses WHERE message_id = m.id)"
+        " ORDER BY m.date DESC, m.id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def linked_updates(conn: sqlite3.Connection, signal_message_id: int) -> list[tuple[int, datetime, FollowUp]]:
+    """Follow-ups linked to a signal, oldest first: (message id, posted at, reading)."""
+    rows = conn.execute(
+        "SELECT m.id, m.date FROM links l JOIN messages m ON m.id = l.followup_id"
+        " WHERE l.signal_id = ? ORDER BY m.date, m.id",
+        (signal_message_id,),
+    ).fetchall()
+    found = []
+    for mid, date in rows:
+        result = latest_parse(conn, mid)
+        if isinstance(result, FollowUp):
+            found.append((mid, _dt(date), result))
+    return found
+
+
+def signal_state(conn: sqlite3.Connection, message_id: int) -> str:
+    """'deleted', 'cancelled', 'closed' or 'open'."""
+    row = conn.execute("SELECT deleted_at FROM messages WHERE id = ?", (message_id,)).fetchone()
+    if row and row[0]:
+        return "deleted"
+    kinds = {k for _, _, f in linked_updates(conn, message_id) for k in f.kinds}
+    if FollowUpKind.CANCEL in kinds:
+        return "cancelled"
+    if kinds & {FollowUpKind.CLOSE, FollowUpKind.SL_HIT}:
+        return "closed"
+    return "open"
+
+
+def count_since(conn: sqlite3.Connection, kind: str, since: datetime) -> int:
+    """Messages since `since` whose latest reading is `kind` ('signal', 'followup', ...)."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM messages m JOIN parses p ON p.message_id = m.id"
+        " WHERE p.kind = ? AND m.date >= ?"
+        " AND p.version = (SELECT MAX(version) FROM parses WHERE message_id = m.id)",
+        (kind, _iso(since)),
+    ).fetchone()[0]
+
+
+def version_count(conn: sqlite3.Connection, message_id: int) -> int:
+    return conn.execute("SELECT COUNT(*) FROM versions WHERE message_id = ?", (message_id,)).fetchone()[0]
+
+
 def open_signals(
     conn: sqlite3.Connection, before: datetime, within: timedelta, before_id: int | None = None
 ) -> list[StoredSignal]:
