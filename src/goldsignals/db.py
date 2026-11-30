@@ -337,13 +337,18 @@ def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
-def stats(conn: sqlite3.Connection) -> dict[str, int | str | None]:
-    """Counts for /status. Signals and follow-ups count each message's latest reading."""
-    kinds = dict(conn.execute(
+def latest_kind_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many messages' latest reading is each kind: signal, followup, ignored, unreadable."""
+    return dict(conn.execute(
         "SELECT kind, COUNT(*) FROM parses p"
         " WHERE version = (SELECT MAX(version) FROM parses WHERE message_id = p.message_id)"
         " GROUP BY kind"
     ).fetchall())
+
+
+def stats(conn: sqlite3.Connection) -> dict[str, int | str | None]:
+    """Counts for /status. Signals and follow-ups count each message's latest reading."""
+    kinds = latest_kind_counts(conn)
     messages, deleted, last = conn.execute(
         "SELECT COUNT(*), COUNT(deleted_at), MAX(date) FROM messages"
     ).fetchone()
@@ -355,6 +360,15 @@ def stats(conn: sqlite3.Connection) -> dict[str, int | str | None]:
         "deleted": deleted,
         "last_message_at": last,
     }
+
+
+def id_gaps(conn: sqlite3.Connection) -> int:
+    """Missing message numbers between the first and last stored message.
+
+    In supergroups and channels, message numbers run 1, 2, 3..., so a gap is a deleted message.
+    """
+    low, high, count = conn.execute("SELECT MIN(id), MAX(id), COUNT(*) FROM messages").fetchone()
+    return 0 if not count else (high - low + 1) - count
 
 
 def mark_alert_sent(conn: sqlite3.Connection, key: str) -> bool:
