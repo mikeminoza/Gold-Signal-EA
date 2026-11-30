@@ -133,3 +133,15 @@ def test_refuses_when_not_logged_in():
 def test_no_gold_symbol():
     s = Mt5Link(FakeMt5(symbols=("EURUSD",))).status()
     assert s["state"] == "no_symbol"
+
+
+def test_never_launches_mt5_when_it_is_not_running():
+    fake = FakeMt5()
+    calls = []
+    fake.initialize = lambda: calls.append("initialize") or True
+    s = Mt5Link(fake, terminal_running=lambda: False).status()
+    assert s["state"] == "not_running" and calls == []  # initialize() would start the terminal
+
+
+def test_real_package_blocked_in_tests():
+    assert Mt5Link().status()["state"] == "not_installed"

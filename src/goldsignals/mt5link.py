@@ -18,10 +18,30 @@ DEVIATION = 20  # max slippage in points for market orders
 _SYMBOL_FILLING_FOK, _SYMBOL_FILLING_IOC = 1, 2  # bits in symbol_info().filling_mode
 
 
+def terminal_is_open() -> bool:
+    """Is MetaTrader 5 (terminal64.exe) already open? A read-only process check that starts nothing."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq terminal64.exe", "/NH", "/FO", "CSV"],
+            capture_output=True, text=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "terminal64.exe" in out.lower()
+
+
 class Mt5Link:
-    def __init__(self, module=None, symbol_override: str | None = None):
-        """module: the MetaTrader5 package (default: imported lazily); False means 'not installed' (tests)."""
+    def __init__(self, module=None, symbol_override: str | None = None, terminal_running=None):
+        """module: the MetaTrader5 package (default: imported lazily); False means 'not installed' (tests).
+
+        terminal_running: how to tell whether MT5 is already open. MetaTrader5.initialize() LAUNCHES the
+        terminal when it isn't running, so the app only connects to an MT5 the user opened themselves.
+        A stand-in module (tests) counts as open unless told otherwise.
+        """
         self._module = module
+        self._terminal_running = terminal_running or (terminal_is_open if module is None else (lambda: True))
         self._symbol_override = symbol_override
         self._lock = threading.RLock()
         self._ready = False
@@ -50,6 +70,8 @@ class Mt5Link:
         if self._ready and mt5.account_info() is not None:
             return "ready", ""
         self._ready = False
+        if not self._terminal_running():  # never let initialize() start MT5 by itself
+            return "not_running", "MT5 isn't open. Open MetaTrader 5 and log in; Gold Signals connects by itself."
         if not mt5.initialize():
             code, message = mt5.last_error()
             if code == -6:

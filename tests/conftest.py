@@ -44,3 +44,11 @@ def pipe(conn, settings, notifier):
     from goldsignals.pipeline import Pipeline
 
     return Pipeline(conn, settings, notifier, now=lambda: T0)
+
+
+@pytest.fixture(autouse=True)
+def no_real_mt5(monkeypatch):
+    """Tests must never reach the user's MetaTrader 5: importing the package would let it launch the terminal."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "MetaTrader5", None)  # makes `import MetaTrader5` fail

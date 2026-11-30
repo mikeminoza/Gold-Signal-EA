@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 import shutil
 import threading
 import webbrowser
 from collections.abc import Callable
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -20,6 +23,9 @@ from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.setup import SetupFlow
+from goldsignals.desktop.startup import Startup
+from goldsignals.eadata import record_snapshot, update_outcomes
+from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
 from goldsignals.service import live_db_path
 
@@ -38,6 +44,8 @@ class Bridge:
         engine_factory: Callable[..., Engine] = Engine,
         clipboard: Callable[[str], None] = set_clipboard,
         setup_client_factory=None,
+        mt5=None,
+        start_poller: bool = True,
     ):
         self._config_path = Path(config_path)
         self._ensure_config()
@@ -55,6 +63,12 @@ class Bridge:
         self._settings_conn = connect(self._settings_db, shared=True)
         self._carry_over_settings(data_dir)
         self._db_path: Path | None = None
+        self._mt5 = mt5 or Mt5Link()
+        self._price: dict | None = None  # latest gold price from MT5 (the poller refreshes it)
+        self._mt5_status: dict = {'state': 'checking', 'detail': 'Looking for MT5…', 'account': None, 'symbol': None}
+        self._mt5_checked = 0.0
+        self._closing = False
+        self._startup = Startup(self._config_path)
         self._window = None
         self._engine = None
         self._conn = None
@@ -65,6 +79,8 @@ class Bridge:
         self._loop = asyncio.new_event_loop()  # Telegram setup keeps one client across calls, on one loop
         threading.Thread(target=self._loop.run_forever, daemon=True, name="gold-signals-setup").start()
         self._open(None)
+        if start_poller:
+            threading.Thread(target=self._poll_forever, daemon=True, name='gold-signals-mt5').start()
 
     # --- plumbing ----------------------------------------------------------------------------
 
@@ -101,7 +117,7 @@ class Bridge:
                     break
 
     def _notifier(self, conn, api: DesktopApi) -> DesktopNotifier:
-        return DesktopNotifier(self._toaster, conn, on_new_signal=api.note_new_signal,
+        return DesktopNotifier(self._toaster, conn, on_new_signal=lambda mid: self._on_new_signal(api, mid),
                                bring_to_front=self._bring_to_front, on_click=self._clicked)
 
     def _stop_engine(self) -> None:
@@ -125,7 +141,8 @@ class Bridge:
                 self._db_path = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
                 self._conn = connect(self._db_path, shared=True)
                 api = DesktopApi(self._conn, settings, status_source=self._status,
-                                 settings_conn=self._settings_conn, lock=self._lock)
+                                 settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
+                                 market=lambda: self._price, mt5_status=lambda: self._mt5_status)
                 self._api, self._mode, self._practice, self._paused = api, mode, None, False
                 if mode == "practice":
                     self._practice = Pipeline(self._conn, settings, self._notifier(self._settings_conn, api),
@@ -165,16 +182,60 @@ class Bridge:
         except Exception:
             log.exception("could not bring the window to the front")
 
+    def _on_new_signal(self, api: DesktopApi, message_id: int) -> None:
+        """A live signal just arrived: badge it NEW and keep the market snapshot for the EA data."""
+        api.note_new_signal(message_id)
+        price = self._price
+        if price:
+            with self._lock:
+                record_snapshot(self._conn, message_id, price["bid"], price["ask"], datetime.now(UTC))
+
     def _clicked(self, key: str) -> None:
-        if key.startswith("sig:"):
-            self._select = int(key.split(":")[1])
+        """A notification was clicked: open the signal it's about."""
+        kind, _, rest = key.partition(":")
+        message_id = int(rest.split(":")[0]) if rest.split(":")[0].isdigit() else None
+        if kind == "fu" and message_id is not None:
+            with self._lock:
+                row = self._conn.execute("SELECT signal_id FROM links WHERE followup_id = ?", (message_id,)).fetchone()
+            message_id = row[0] if row and row[0] is not None else None
+        if kind in ("sig", "fu", "edit", "del") and message_id is not None:
+            self._select = message_id
         self._bring_to_front()
+
+    def _poll_once(self) -> None:
+        """Refresh MT5's status (every 5 s) and gold's price; feed open signals' outcome tracking."""
+        now = time.monotonic()
+        interval = 5 if self._mt5_status["state"] == "ready" else 30  # gentle while MT5 is closed or logged out
+        if now - self._mt5_checked >= interval or self._mt5_status["state"] == "checking":
+            self._mt5_status = self._mt5.status()
+            self._mt5_checked = now
+        price = self._mt5.price() if self._mt5_status["state"] == "ready" else None
+        self._price = price
+        if price:
+            with self._lock:
+                if self._conn is not None:
+                    update_outcomes(self._conn, price["bid"], price["ask"], datetime.now(UTC))
+
+    def _poll_forever(self) -> None:
+        while not self._closing:
+            try:
+                self._poll_once()
+            except Exception:
+                log.exception("MT5 poll failed")
+                self._price = None
+            time.sleep(1.0)
+
+    def _close(self) -> None:
+        self._closing = True
+        with self._lifecycle:
+            self._stop_engine()
 
     # --- called by the page ------------------------------------------------------------------
 
     def state(self) -> dict:
         s = self._api.state()
-        s.update({"mode": self._mode, "setup": self._setup.status(), "select": self._select})
+        s.update({"mode": self._mode, "setup": self._setup.status(), "select": self._select,
+                  "start_with_windows": self._startup.is_enabled()})
         self._select = None
         return s
 
@@ -227,6 +288,34 @@ class Bridge:
                 return {"ok": False, "error": "Set up Telegram first, then switch to Live."}
             if mode != self._mode or (mode == "live" and self._engine is None):
                 self._open(mode)
+        return {"ok": True}
+
+    def prepare_order(self, message_id):
+        return self._api.prepare_order(message_id)
+
+    def place_order(self, message_id, lots):
+        return self._api.place_order(message_id, lots)
+
+    def lot_for_fill(self, message_id, fill_price):
+        return self._api.lot_for_fill(message_id, fill_price)
+
+    def set_max_lot(self, value):
+        return self._api.set_max_lot(value)
+
+    def export_ea(self):
+        return self._api.export_ea(self._settings().data_dir / "exports")
+
+    def open_exports(self):
+        folder = self._settings().data_dir / "exports"
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)  # Windows Explorer
+        return {"ok": True}
+
+    def set_start_with_windows(self, on):
+        try:
+            self._startup.set_enabled(bool(on))
+        except OSError as e:
+            return {"ok": False, "error": f"Couldn't change the Windows setting: {e}"}
         return {"ok": True}
 
     def setup_save_keys(self, api_id, api_hash):

@@ -15,6 +15,16 @@ class FakeToaster:
         self.shown.append((title, lines, on_click))
 
 
+class NullLink:
+    """Tests never touch the real MT5 terminal."""
+
+    def status(self):
+        return {"state": "not_installed", "detail": "", "account": None, "symbol": None}
+
+    def price(self):
+        return None
+
+
 class FakeEngine:
     started = 0
 
@@ -39,6 +49,8 @@ def bridge(tmp_path, copied=None):
         toaster=toaster,
         engine_factory=FakeEngine,
         clipboard=(lambda text: copied.append(text)) if copied is not None else (lambda text: None),
+        mt5=NullLink(),
+        start_poller=False,
     )
     return b, toaster
 
@@ -163,7 +175,7 @@ def test_setup_pauses_the_reader_first(tmp_path):  # review I2
 
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine,
-               clipboard=lambda t: None, setup_client_factory=SetupClient)
+               clipboard=lambda t: None, setup_client_factory=SetupClient, mt5=NullLink(), start_poller=False)
     assert b.setup_send_code("+639171234567")["ok"] is True
     assert events == [("client", [True])]  # the reader was stopped before the setup client existed
     assert b.state()["status"]["state"] == "paused"
@@ -175,7 +187,8 @@ def test_double_click_starts_one_reader(tmp_path):  # review I5
     import threading
 
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
-    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine, clipboard=lambda t: None)
+    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine, clipboard=lambda t: None,
+               mt5=NullLink(), start_poller=False)
     make_ready(tmp_path)
     RecordingEngine.alive.clear()
     threads = [threading.Thread(target=b.set_mode, args=("live",)) for _ in range(2)]
@@ -184,3 +197,95 @@ def test_double_click_starts_one_reader(tmp_path):  # review I5
     for t in threads:
         t.join()
     assert len([e for e in RecordingEngine.alive if not e.stopped]) == 1
+
+
+class FakeLink:
+    def __init__(self, bid=2646.8, ask=2647.0):
+        self.bid, self.ask = bid, ask
+        self.placed = []
+
+    def status(self):
+        return {"state": "ready", "detail": "", "symbol": "XAUUSD",
+                "account": {"login": "•••567", "server": "Demo", "currency": "USD", "balance": 1000.0, "demo": True, "hedging": True}}
+
+    def price(self):
+        return {"bid": self.bid, "ask": self.ask, "time": 0}
+
+    def place_order(self, direction, lots, sl, tp=None, comment=""):
+        self.placed.append((direction, lots, sl, tp))
+        return {"ok": True, "ticket": 9001, "price": self.ask}
+
+
+GOLD = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
+
+
+def trading_bridge(tmp_path, link=None):
+    shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
+    toaster = FakeToaster()
+    b = Bridge(tmp_path / "config.toml", toaster=toaster, engine_factory=FakeEngine, clipboard=lambda t: None,
+               mt5=link or FakeLink(), start_poller=False)
+    b.set_balance(1000)
+    return b, toaster
+
+
+def test_snapshot_taken_when_a_signal_arrives(tmp_path):
+    from goldsignals.db import connect
+
+    b, _ = trading_bridge(tmp_path)
+    b._poll_once()  # the poller has a price
+    b.practice_post(GOLD)
+    conn = connect(tmp_path / "data" / "practice.db")
+    assert conn.execute("SELECT bid, ask FROM signal_snapshots WHERE message_id = 1").fetchone() == (2646.8, 2647.0)
+
+
+def test_poll_feeds_entry_check_and_outcomes(tmp_path):
+    from goldsignals.db import connect
+    from goldsignals.eadata import outcome
+
+    link = FakeLink()
+    b, _ = trading_bridge(tmp_path, link)
+    b.practice_post(GOLD)
+    link.bid, link.ask = 2655.8, 2656.0
+    b._poll_once()
+    assert b.state()["signals"][0]["check"]["state"] == "late"
+    assert outcome(connect(tmp_path / "data" / "practice.db"), 1)["best"] == 2655.8
+
+
+def test_clicking_an_update_toast_selects_its_signal(tmp_path):
+    b, toaster = trading_bridge(tmp_path)
+    b.practice_post(GOLD)
+    b.practice_post("Move SL to BE")
+    toaster.shown[-1][2]()  # the update's notification
+    assert b.state()["select"] == 1
+
+
+def test_place_order_through_the_bridge(tmp_path):
+    link = FakeLink()
+    b, _ = trading_bridge(tmp_path, link)
+    b.practice_post(GOLD)
+    assert b.prepare_order(1)["order"]["lots"] == 0.01
+    assert b.place_order(1, 0.01) == {"ok": True, "ticket": 9001, "price": 2647.0}
+    assert link.placed == [("buy", 0.01, 2640.0, None)]
+
+
+def test_export_ea_writes_into_data_exports(tmp_path):
+    b, _ = trading_bridge(tmp_path)
+    b.practice_post(GOLD)
+    r = b.export_ea()
+    assert r["ok"] and r["rows"] == 1 and "exports" in r["path"]
+
+
+def test_start_with_windows_toggle(tmp_path):
+    from goldsignals.desktop import startup
+
+    store = {}
+    reg = startup.FakeRegistry(store)
+    b, _ = trading_bridge(tmp_path)
+    b._startup = startup.Startup(tmp_path / "config.toml", registry=reg)
+    assert b.state()["start_with_windows"] is False
+    b.set_start_with_windows(True)
+    assert b.state()["start_with_windows"] is True
+    command = store["Gold Signals"]
+    assert "-m goldsignals --config" in command and command.endswith(" app") and str(tmp_path / "config.toml") in command
+    b.set_start_with_windows(False)
+    assert "Gold Signals" not in store
