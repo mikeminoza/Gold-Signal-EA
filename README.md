@@ -1,10 +1,49 @@
 # Gold Signals
 
-Reads your Telegram gold-signal group through your own account, saves its full history, and sends each signal to
-your phone through your own private bot, cleaned up and with a lot size for your risk setting.
+A Windows desktop app that reads your Telegram gold-signal group through your own account and saves its full history.
+It shows each signal with **Copy** buttons (lot, SL, TP, entry) and a Windows notification, so you can enter trades
+without opening Telegram. With MT5 open, it adds a live price check and **Place in MT5**, and it never places an order
+without your confirmation. It also collects the data for building your own EA later.
 
-This is Phase 1 of the design in `docs/superpowers/specs/2026-11-30-gold-signal-ea-design.md`. It never places
-trades.
+Design documents are in `docs/superpowers/specs/`.
+
+## Install on a new PC (or another laptop)
+
+**You need:**
+- Windows 10 or 11
+- **Python 3.12 or newer** from python.org (tick **"Add python.exe to PATH"** while installing)
+- **Git**
+
+WebView2, which the window uses, already comes with Windows.
+
+In a terminal:
+
+```
+git clone https://github.com/mikeminoza/Gold-Signal-EA.git
+cd Gold-Signal-EA
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e .
+```
+
+Then double-click **`Gold Signals.bat`** in that folder. The **Getting started** guide opens, and practice mode works
+straight away, without any keys.
+
+**To also run the automated tests** (they never touch MT5 or Telegram):
+
+```
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+```
+
+**Worth knowing:**
+- **Your data isn't in the repo,** on purpose: history, settings and the Telegram login stay on each PC (`data/`). A
+  new PC starts fresh.
+- **To bring your history to the new PC:** if it uses the same OneDrive account, unzip the newest file from
+  `OneDrive\Gold Signals backups\` into the new `data` folder before opening the app. Then sign in to Telegram again
+  (Settings › Set up Telegram), because the login isn't in backups.
+- **Two PCs at once is fine for reading signals:** each keeps its own copy. But **place MT5 orders from one PC only**,
+  so the same signal can't be ordered twice.
+- **If something goes wrong,** the details are in `data\logs\desktop.log`.
 
 ## What it does
 
