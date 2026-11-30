@@ -1,0 +1,98 @@
+from datetime import timedelta
+
+from conftest import T0
+from goldsignals.db import current_text, latest_parse, pending_review_count, set_setting
+from goldsignals.models import RawMessage, Signal
+
+SIG = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
+
+
+async def test_live_signal_alerts_once(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, SIG, captured_live=True))
+    assert len(sent) == 1 and "BUY" in sent[0][0] and "0.01 lots" in sent[0][0]
+
+
+async def test_duplicate_message_no_second_alert(pipe, sent):
+    m = RawMessage(1, T0, SIG)
+    await pipe.on_message(m)
+    assert await pipe.on_message(m) is None
+    assert len(sent) == 1
+
+
+async def test_backfill_never_alerts(pipe, sent, conn):
+    await pipe.on_message(RawMessage(1, T0, SIG), alert=False)
+    assert sent == [] and isinstance(latest_parse(conn, 1), Signal)
+
+
+async def test_catchup_recent_message_marked_late(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0 - timedelta(minutes=30), SIG))
+    assert "Late" in sent[0][0]
+
+
+async def test_catchup_old_message_stored_silently(pipe, sent, conn):
+    await pipe.on_message(RawMessage(1, T0 - timedelta(hours=13), SIG))
+    assert sent == [] and isinstance(latest_parse(conn, 1), Signal)
+
+
+async def test_unreadable_goes_to_review_with_buttons(pipe, sent, conn):
+    await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"))
+    assert pending_review_count(conn) == 1
+    assert [b[1] for b in sent[0][1]] == ["rv:signal:5", "rv:followup:5", "rv:ignore:5"]
+
+
+async def test_backfilled_unreadable_queued_without_prompt(pipe, sent, conn):
+    await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"), alert=False)
+    assert pending_review_count(conn) == 1 and sent == []
+
+
+async def test_followup_reply_alert_names_signal(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))
+    assert "2645.00" in sent[1][0] and "breakeven" in sent[1][0]
+
+
+async def test_edit_changing_sl_alerts(pipe, sent, conn):
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    edited = SIG.replace("SL: 2640", "SL: 2638")
+    await pipe.on_edit(RawMessage(1, T0, edited, edit_date=T0 + timedelta(minutes=1)))
+    assert len(sent) == 2 and "2640.00" in sent[1][0] and "2638.00" in sent[1][0]
+    assert current_text(conn, 1) == edited
+
+
+async def test_edit_with_same_text_no_alert(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_edit(RawMessage(1, T0, SIG, edit_date=T0 + timedelta(minutes=1)))
+    assert len(sent) == 1
+
+
+async def test_edit_turning_chatter_into_signal_alerts_as_signal(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, "get ready"))
+    await pipe.on_edit(RawMessage(1, T0, SIG, edit_date=T0 + timedelta(minutes=1)))
+    assert len(sent) == 1 and "group signal" in sent[0][0]
+
+
+async def test_edit_of_unknown_message_is_saved(pipe, conn):
+    await pipe.on_edit(RawMessage(9, T0, SIG, edit_date=T0))
+    assert isinstance(latest_parse(conn, 9), Signal)
+
+
+async def test_deleted_signal_alerts(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_deleted([1, 99])
+    assert len(sent) == 2 and "deleted" in sent[1][0]
+
+
+async def test_balance_setting_overrides_config(pipe, sent, conn):
+    set_setting(conn, "balance", "3000")
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    assert "0.03 lots" in sent[0][0]
+
+
+async def test_ignored_message_no_alert(pipe, sent):
+    await pipe.on_message(RawMessage(1, T0, "Good morning traders"))
+    assert sent == []
+
+
+async def test_service_message_stored_only(pipe, sent, conn):
+    await pipe.on_message(RawMessage(1, T0, "", is_service=True))
+    assert sent == [] and latest_parse(conn, 1) is None

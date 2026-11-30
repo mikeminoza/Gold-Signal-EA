@@ -12,3 +12,35 @@ def conn():
     c = connect(":memory:")
     yield c
     c.close()
+
+
+class FakeNotifier:
+    def __init__(self):
+        self.sent: list[tuple[str, list[tuple[str, str]] | None]] = []
+
+    async def send(self, text, buttons=None):
+        self.sent.append((text, buttons))
+
+
+@pytest.fixture
+def settings(tmp_path):
+    from goldsignals.config import Settings
+
+    return Settings(api_id=1, api_hash="x", bot_token="x", group=None, data_dir=tmp_path, balance=1000.0)
+
+
+@pytest.fixture
+def notifier():
+    return FakeNotifier()
+
+
+@pytest.fixture
+def sent(notifier):
+    return notifier.sent
+
+
+@pytest.fixture
+def pipe(conn, settings, notifier):
+    from goldsignals.pipeline import Pipeline
+
+    return Pipeline(conn, settings, notifier, now=lambda: T0)
