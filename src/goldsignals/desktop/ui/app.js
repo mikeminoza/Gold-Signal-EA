@@ -366,9 +366,21 @@ function guideSteps() {
       body: "See how a signal shows up: the notification, the lot size and the <b>Copy</b> buttons. Practice never touches the real group or your money.",
       actions: live ? [["practice-mode", "Switch to Practice"]] : [["sample", "Try a sample signal"], ["update", "…then a sample update"]] },
     { done: g.keys_saved, title: "Get your Telegram keys (free)",
-      body: `<ol><li>Open <a data-url="https://my.telegram.org">my.telegram.org</a> and log in with your phone number. The code arrives in your Telegram app.</li>
-        <li>Click <b>API development tools</b>.</li><li>Create an app: any title and short name, platform <b>Desktop</b>.</li>
-        <li>Keep that page open: the next step asks for its <b>api_id</b> and <b>api_hash</b>.</li></ol>`,
+      body: `<ol><li>Open <a data-url="https://my.telegram.org">my.telegram.org</a> and log in with your phone number, with the country code (e.g. +63 917 123 4567).
+          The code arrives <b>inside your Telegram app</b>, as a message from "Telegram", not by SMS.</li>
+        <li>Click <b>API development tools</b>.</li>
+        <li>Fill in the form: <b>App title</b> anything (e.g. Gold Signals); <b>Short name</b> 5–32 letters and numbers only (e.g. goldsignals1);
+          URL empty; <b>Platform: Desktop</b>. Then click <b>Create application</b>.</li>
+        <li>The page shows two keys: <b>App api_id</b>, a number like 1234567, and <b>App api_hash</b>, 32 letters and digits.
+          Keep the page open: the next step asks for both.</li></ol>
+        <p style="margin-top:8px"><b>Having trouble?</b></p>
+        <ul style="margin:4px 0 0 18px">
+          <li><b>"ERROR" after Create application</b> is common on that site: turn off any VPN or ad blocker, try another browser
+            (Chrome or Edge), and check the short name has only letters and numbers.</li>
+          <li><b>No login code?</b> Open Telegram on your phone or PC and look for a chat from "Telegram": the code is there.</li>
+          <li><b>Keep the keys private.</b> They're tied to your Telegram account. Gold Signals keeps them only in the .env file
+            on this PC, never on GitHub or in backups.</li>
+        </ul>`,
       actions: [["telegram-site", "Open my.telegram.org"]] },
     { done: g.telegram_ready, title: "Connect your signal group",
       body: "Paste the two keys, sign in with the code Telegram sends you, then choose the group. The first time, Gold Signals saves the group's <b>whole history</b> (the status shows the progress); new signals appear right away.",
