@@ -112,7 +112,7 @@ def _win32():
 
 
 def _open_clipboard(user32) -> None:
-    for _ in range(20):  # another program may hold it for a moment
+    for _ in range(50):  # another program may hold it for a moment (up to ~1 s)
         if user32.OpenClipboard(None):
             return
         time.sleep(0.02)

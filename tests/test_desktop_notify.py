@@ -69,7 +69,10 @@ async def test_review_prompt_toast(conn, settings):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 def test_clipboard_round_trip():
-    original = get_clipboard()  # put the user's clipboard back afterwards
+    try:
+        original = get_clipboard()  # put the user's clipboard back afterwards
+    except OSError:
+        pytest.skip("another program is holding the clipboard right now")
     try:
         set_clipboard("4175.00")
         assert get_clipboard() == "4175.00"
