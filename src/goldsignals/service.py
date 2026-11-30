@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from goldsignals.collector import BACKFILL_MARK, backfill, register_live
+from goldsignals.collector import BACKFILL_MARK, backfill, register_live, retry_photos
 from goldsignals.config import Settings
 from goldsignals.db import get_setting
 from goldsignals.pipeline import Pipeline
@@ -75,7 +75,9 @@ async def read_group(
 
     async def catch_up() -> int:
         async with lock:
-            return await backfill(user, entity, conn, pipeline, photos, alert=True, on_progress=on_progress)
+            count = await backfill(user, entity, conn, pipeline, photos, alert=True, on_progress=on_progress)
+            await retry_photos(user, entity, conn, photos)  # photos that failed earlier
+            return count
 
     async def first_catch_up() -> int:
         async with lock:

@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS orders (
     tp        REAL,
     PRIMARY KEY (signal_id, ticket)
 );
+CREATE TABLE IF NOT EXISTS photo_retry (
+    message_id INTEGER PRIMARY KEY,
+    attempts   INTEGER NOT NULL DEFAULT 1
+);
 CREATE INDEX IF NOT EXISTS messages_date ON messages (date);
 CREATE INDEX IF NOT EXISTS links_signal ON links (signal_id);
 """

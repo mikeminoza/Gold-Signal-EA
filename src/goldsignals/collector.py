@@ -39,14 +39,42 @@ def to_raw(msg, captured_live: bool) -> RawMessage:
     )
 
 
-async def _save_photo(client, msg, photos_dir: Path | None) -> None:
+PHOTO_ATTEMPTS = 5
+
+
+async def _save_photo(client, msg, photos_dir: Path | None, conn: sqlite3.Connection | None = None) -> bool:
+    """Download a message's photo. A failure is remembered (in `conn`) so the sweep can try again."""
     if photos_dir is None or getattr(msg, "photo", None) is None:
-        return
+        return True
     photos_dir.mkdir(parents=True, exist_ok=True)
     try:
         await client.download_media(msg, file=str(photos_dir / f"{msg.id}.jpg"))
     except Exception:  # a failed photo must never stop the text from being saved
         log.exception("could not download photo for message %s", msg.id)
+        if conn is not None:
+            conn.execute(
+                "INSERT INTO photo_retry (message_id) VALUES (?)"
+                " ON CONFLICT (message_id) DO UPDATE SET attempts = attempts + 1",
+                (msg.id,),
+            )
+        return False
+    if conn is not None:
+        conn.execute("DELETE FROM photo_retry WHERE message_id = ?", (msg.id,))
+    return True
+
+
+async def retry_photos(client, entity, conn: sqlite3.Connection, photos_dir: Path | None) -> int:
+    """Try failed photo downloads again (each up to PHOTO_ATTEMPTS times). Returns how many succeeded."""
+    if photos_dir is None:
+        return 0
+    ids = [r[0] for r in conn.execute("SELECT message_id FROM photo_retry WHERE attempts < ?", (PHOTO_ATTEMPTS,))]
+    if not ids:
+        return 0
+    done = 0
+    for msg in await client.get_messages(entity, ids=ids) or []:
+        if msg is not None and await _save_photo(client, msg, photos_dir, conn):
+            done += 1
+    return done
 
 
 BACKFILL_MARK = "backfill_last_id"  # the last message backfill itself has processed, in order
@@ -64,7 +92,7 @@ async def backfill(
     count = 0
     start = int(get_setting(conn, BACKFILL_MARK) or 0)
     async for msg in client.iter_messages(entity, reverse=True, min_id=start):
-        await _save_photo(client, msg, photos_dir)
+        await _save_photo(client, msg, photos_dir, conn)
         try:
             await pipeline.on_message(to_raw(msg, captured_live=False), alert=alert)
         except Exception:  # one bad message must not stop the rest of the history
@@ -84,7 +112,7 @@ def register_live(client, entity, pipeline: Pipeline, photos_dir: Path | None) -
         try:
             # Alert first: a slow or stuck photo download must never delay a signal.
             await pipeline.on_message(to_raw(event.message, captured_live=True))
-            await _save_photo(client, event.message, photos_dir)
+            await _save_photo(client, event.message, photos_dir, pipeline.conn)
         except Exception:
             log.exception("failed to handle new message %s", event.message.id)
 

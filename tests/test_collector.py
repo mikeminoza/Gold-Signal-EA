@@ -173,3 +173,27 @@ async def test_first_catch_up_skips_history_photos(conn, pipe, tmp_path):  # rev
     later = Client([fake_msg(2, "chart", photo=object())])
     await read_group(later, "grp", conn, pipe, tmp_path)
     assert later.downloads == [str(tmp_path / "2.jpg")]
+
+
+async def test_failed_photos_are_retried(conn, pipe, tmp_path):  # M5
+    from goldsignals.collector import retry_photos
+
+    class Flaky(FakeClient):
+        fails = 1
+
+        async def download_media(self, message, file=None):
+            if Flaky.fails:
+                Flaky.fails -= 1
+                raise ConnectionError("network blip")
+            self.downloads.append(file)
+            return file
+
+        async def get_messages(self, entity, ids=None):
+            return [m for m in self.messages if m.id in ids]
+
+    client = Flaky([fake_msg(42, "chart", photo=object())])
+    await backfill(client, "grp", conn, pipe, photos_dir=tmp_path)
+    assert client.downloads == []
+    assert await retry_photos(client, "grp", conn, tmp_path) == 1
+    assert client.downloads == [str(tmp_path / "42.jpg")]
+    assert await retry_photos(client, "grp", conn, tmp_path) == 0  # nothing left to retry
