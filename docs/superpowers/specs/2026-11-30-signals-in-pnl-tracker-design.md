@@ -1,7 +1,7 @@
 # Signals in PnL Tracker — Design
 
 Date: 2026-11-30
-Status: draft, awaiting approval
+Status: **approved by the user on 2026-11-30**
 Builds on: `2026-11-30-gold-signal-ea-design.md` (the signal app) and its Phase 1 code in this repo.
 Visual reference: `mockups/2026-11-30-app-in-pnl-tracker.html` (approved screens; open it in a browser).
 
