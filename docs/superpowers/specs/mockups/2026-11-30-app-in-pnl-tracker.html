@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signals inside PnL tracker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #0B0B0C; --surface: #151517; --raised: #232326; --sunken: #111113; --glow: #2A2A2F;
+    --ink: #F4F4F5; --muted: #8D8D94; --dim: #5E5E66; --rule: #242428;
+    --gain: #2FD27F; --loss: #F2566B; --accent: #1FB26F;
+    --gain-soft: rgba(47,210,127,0.14); --loss-soft: rgba(242,86,107,0.14);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #060607; color: var(--ink); font-family: Inter, system-ui, sans-serif; padding: 32px 16px 64px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .page-head { max-width: 1520px; margin: 0 auto 28px; }
+  .page-head h1 { font-size: 22px; font-weight: 600; }
+  .page-head p { color: var(--muted); font-size: 14px; margin-top: 6px; line-height: 1.5; max-width: 900px; }
+  .phones { display: flex; flex-wrap: wrap; gap: 26px; justify-content: center; max-width: 1560px; margin: 0 auto; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .phone-label { color: var(--muted); font-size: 13px; font-weight: 500; text-align: center; max-width: 340px; line-height: 1.4; }
+  .phone-label b { color: var(--ink); font-weight: 600; }
+  .phone {
+    width: 350px; height: 700px; border-radius: 46px; border: 1px solid var(--rule); overflow: hidden; position: relative;
+    background: radial-gradient(120% 40% at 50% 0%, var(--glow) 0%, var(--paper) 60%);
+    box-shadow: 0 30px 80px rgba(0,0,0,0.6);
+  }
+  .screen { position: absolute; inset: 0; padding: 14px 18px 104px; overflow: hidden; }
+  .status { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; padding: 2px 8px 14px; }
+  .hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .hdr h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.2px; }
+  .live { display: inline-flex; align-items: center; gap: 6px; background: var(--raised); border-radius: 999px; padding: 5px 10px; font-size: 11.5px; font-weight: 500; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gain); box-shadow: 0 0 8px var(--gain); }
+  .dot.red { background: var(--loss); box-shadow: 0 0 8px var(--loss); }
+  .banner { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  .banner span:first-child { display: inline-flex; align-items: center; gap: 8px; }
+  .banner .chev { color: var(--muted); }
+  .seg { display: flex; background: var(--surface); border: 1px solid var(--rule); border-radius: 999px; padding: 3px; margin-bottom: 12px; }
+  .seg div { flex: 1; text-align: center; padding: 7px 0; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); }
+  .seg .on { background: var(--raised); color: var(--ink); font-weight: 600; }
+  .seg small { font-size: 9.5px; color: var(--dim); margin-left: 4px; }
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 20px; padding: 14px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; }
+  .pill { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.3px; }
+  .buy { color: var(--gain); background: var(--gain-soft); }
+  .sell { color: var(--loss); background: var(--loss-soft); }
+  .grey { color: var(--muted); background: var(--raised); }
+  .sym { font-size: 13px; font-weight: 600; margin-left: 6px; }
+  .time { font-size: 12px; color: var(--muted); }
+  .entry { font-size: 22px; font-weight: 600; margin: 8px 0 6px; }
+  .meta { font-size: 12.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .meta b { color: var(--ink); font-weight: 500; }
+  .fu { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--muted); display: flex; justify-content: space-between; }
+  .fu span:first-child::before { content: "↳ "; color: var(--gain); }
+  .warn { margin-top: 8px; font-size: 11.5px; color: var(--loss); background: var(--loss-soft); border-radius: 10px; padding: 6px 9px; }
+  .today .label, .sect { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; }
+  .today .big { font-size: 28px; font-weight: 600; margin: 4px 0 2px; }
+  .today .sub { font-size: 12.5px; color: var(--muted); }
+  .sect { margin: 6px 2px 8px; display: flex; align-items: center; gap: 6px; }
+  .new { color: var(--gain); background: var(--gain-soft); border-radius: 999px; padding: 1px 7px; font-size: 9.5px; letter-spacing: 0.4px; }
+
+  /* PnL tracker's floating tab bar: round icon buttons, green + in the middle */
+  .tabbar { position: absolute; left: 14px; right: 14px; bottom: 16px; height: 62px; border-radius: 999px; background: #18181B; border: 1px solid rgba(255,255,255,0.07); display: flex; align-items: center; justify-content: space-between; padding: 0 7px; }
+  .tab { width: 46px; height: 46px; border-radius: 50%; display: flex; align-items: center; justify-content: center; position: relative; color: var(--muted); }
+  .tab.on { background: var(--raised); color: var(--ink); }
+  .tab.log { width: 50px; height: 50px; background: var(--accent); color: #fff; }
+  .tab svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .tab.on svg { stroke-width: 2.2; }
+  .tab.new-tab::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px dashed var(--gain); opacity: 0.7; }
+  .badge { position: absolute; top: 4px; right: 4px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--loss); color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 4px; }
+
+  .back { width: 36px; height: 36px; border-radius: 50%; background: var(--raised); display: flex; align-items: center; justify-content: center; }
+  .back svg { width: 18px; height: 18px; stroke: var(--ink); fill: none; stroke-width: 2.2; stroke-linecap: round; }
+  .hero { font-size: 32px; font-weight: 600; letter-spacing: -0.5px; margin: 6px 0 14px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+  .cell { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 12px; }
+  .cell .k { font-size: 11px; color: var(--muted); }
+  .cell .v { font-size: 16px; font-weight: 600; margin-top: 3px; }
+  .tl { position: relative; padding-left: 18px; margin-bottom: 14px; }
+  .tl::before { content: ""; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 1px; background: var(--rule); }
+  .tl div { position: relative; font-size: 12.5px; padding: 5px 0; display: flex; justify-content: space-between; }
+  .tl div::before { content: ""; position: absolute; left: -18px; top: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--gain); }
+  .tl span:last-child { color: var(--muted); }
+  .quote { background: var(--sunken); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 12px; font-size: 12.5px; color: var(--muted); line-height: 1.55; white-space: pre-line; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  .btn { flex: 1; text-align: center; border-radius: 999px; padding: 11px 0; font-size: 13px; font-weight: 600; background: var(--raised); }
+  .btn.wide { flex: none; width: 100%; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+  .set { background: var(--surface); border: 1px solid var(--rule); border-radius: 20px; margin-bottom: 12px; }
+  .set.newsec { border-color: rgba(47,210,127,0.45); }
+  .set .item { display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+  .set .item:last-child { border-bottom: none; }
+  .set .item .v { color: var(--muted); font-size: 13px; }
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .stepper i { font-style: normal; width: 26px; height: 26px; border-radius: 50%; background: var(--raised); display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .stepper b { font-weight: 600; min-width: 40px; text-align: center; }
+  .toggle { width: 40px; height: 24px; border-radius: 12px; background: var(--accent); position: relative; }
+  .toggle::after { content: ""; position: absolute; right: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; }
+  .disabled { opacity: 0.45; }
+  .mini-seg { display: flex; background: var(--sunken); border-radius: 999px; padding: 2px; font-size: 11px; }
+  .mini-seg span { padding: 4px 8px; border-radius: 999px; color: var(--muted); }
+  .mini-seg .on { background: var(--raised); color: var(--ink); }
+  .secbtn { text-align: center; border-radius: 999px; padding: 11px 0; font-size: 13.5px; font-weight: 600; background: var(--raised); margin-bottom: 12px; }
+
+  .question { max-width: 900px; margin: 44px auto 0; }
+  .question h3 { font-size: 18px; font-weight: 600; }
+  .question p.sub { color: var(--muted); font-size: 14px; margin: 6px 0 16px; line-height: 1.5; }
+  .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .opt { background: var(--surface); border: 1px solid var(--rule); border-radius: 20px; padding: 16px; cursor: pointer; }
+  .opt:hover { border-color: var(--dim); }
+  .opt.selected { border-color: var(--gain); box-shadow: 0 0 0 1px var(--gain); }
+  .opt h4 { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .opt p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .opt .tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--gain); margin-bottom: 8px; }
+  @media (max-width: 640px) { .opts { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 6-8 3 3"/><path d="M3 21h18"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke-width="2.5"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+    <symbol id="i-signals" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-account" viewBox="0 0 24 24"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-3.9 3.6-6.5 8-6.5s8 2.6 8 6.5"/></symbol>
+  </defs>
+</svg>
+
+<div class="page-head">
+  <h1>Signals, inside PnL tracker</h1>
+  <p>The same app you already use, with one new tab: <b>Signals</b> (⚡, dashed outline). Review opens from a banner at the top of Signals, with a red badge on the tab when something needs an answer. Signal settings are a new section in the <b>Account</b> tab, next to "Connect MetaTrader 5". The numbers are made-up examples.</p>
+</div>
+
+<div class="phones">
+
+  <!-- 1. SIGNALS TAB -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="screen">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="hdr"><h2>Signals</h2><span class="live"><span class="dot"></span>PC online</span></div>
+      <div class="banner"><span><span class="dot red"></span>1 message to review</span><span class="chev">›</span></div>
+      <div class="seg"><div class="on">Group</div><div>AI<small>later</small></div></div>
+      <div class="card today">
+        <div class="label">Today</div>
+        <div class="big num">3 signals</div>
+        <div class="sub">1 update · last message 08:56</div>
+      </div>
+      <div class="card">
+        <div class="row"><div><span class="pill buy">BUY</span><span class="sym">XAUUSD</span></div><span class="time num">08:55</span></div>
+        <div class="entry num">4180.00 – 4185.00</div>
+        <div class="meta num"><span>SL <b>4175.00</b></span><span>TP <b>Open</b></span><span><b>0.01</b> lots · <b>$10</b></span></div>
+        <div class="fu num"><span>Move SL to breakeven</span><span>08:56</span></div>
+      </div>
+      <div class="card">
+        <div class="row"><div><span class="pill sell">SELL</span><span class="sym">XAUUSD</span></div><span class="time num">07:40</span></div>
+        <div class="entry num">4205.00 – 4210.00</div>
+        <div class="meta num"><span>SL <b>4225.00</b></span><span>TP <b>Open</b></span><span><b>0.01</b> lots · <b>$20</b></span></div>
+        <div class="warn">⚠ Over your 1.0% limit even at 0.01 lots</div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab"><svg><use href="#i-overview"/></svg></div>
+      <div class="tab"><svg><use href="#i-calendar"/></svg></div>
+      <div class="tab log"><svg><use href="#i-plus"/></svg></div>
+      <div class="tab"><svg><use href="#i-list"/></svg></div>
+      <div class="tab on new-tab"><svg><use href="#i-signals"/></svg><span class="badge">1</span></div>
+      <div class="tab"><svg><use href="#i-account"/></svg></div>
+    </div></div>
+    <div class="phone-label"><b>1 · Signals tab</b> (new). Tab bar: Overview, Calendar, +, Trades, <b>Signals</b>, Account</div>
+  </div>
+
+  <!-- 2. SIGNAL DETAIL -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="screen" style="padding-bottom:24px">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="hdr"><span class="back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><span class="pill buy">BUY · XAUUSD</span></div>
+      <div class="time num">Group signal · 30 Nov 08:55</div>
+      <div class="hero num">4180.00 – 4185.00</div>
+      <div class="grid num">
+        <div class="cell"><div class="k">Stop loss</div><div class="v">4175.00</div></div>
+        <div class="cell"><div class="k">Take profit</div><div class="v">Open</div></div>
+        <div class="cell"><div class="k">Lot size</div><div class="v">0.01</div></div>
+        <div class="cell"><div class="k">Risk</div><div class="v">$10 · 1.0%</div></div>
+      </div>
+      <div class="sect">Timeline</div>
+      <div class="tl num">
+        <div><span>Signal posted</span><span>08:55</span></div>
+        <div><span>Move SL to breakeven</span><span>08:56</span></div>
+        <div><span>TP1 hit · +50 pips</span><span>09:20</span></div>
+      </div>
+      <div class="sect">What the group wrote</div>
+      <div class="quote">Gold buy now @ 4180-4185
+
+SL: 4175
+TP: Open
+
+** entry slowly
+** manage your risk</div>
+    </div></div>
+    <div class="phone-label"><b>2 · Signal details</b>: opens over the tabs, like a trade does today</div>
+  </div>
+
+  <!-- 3. REVIEW -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="screen" style="padding-bottom:24px">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="hdr"><span class="back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><span class="live">1 left</span></div>
+      <div class="hdr" style="margin-top:-4px"><h2>Review</h2></div>
+      <div class="hint" style="margin:0 0 12px">Messages the reader couldn't understand. Your answer teaches it.</div>
+      <div class="card">
+        <div class="row"><span class="pill grey">GROUP MESSAGE</span><span class="time num">09:02</span></div>
+        <div class="quote" style="margin-top:10px">buy again if price comes back to 4160</div>
+        <div class="hint">What is it?</div>
+        <div class="btns"><div class="btn">Signal</div><div class="btn">Update</div></div>
+        <div class="btns" style="margin-top:8px"><div class="btn wide">Not a trade</div></div>
+      </div>
+      <div class="sect" style="margin-top:16px">Answered</div>
+      <div class="set">
+        <div class="item"><span>“markets close early friday”</span><span class="v">Not a trade</span></div>
+        <div class="item"><span>“tp2 smashed 🔥”</span><span class="v">Update</span></div>
+      </div>
+    </div></div>
+    <div class="phone-label"><b>3 · Review</b>: opens from the banner on Signals</div>
+  </div>
+
+  <!-- 4. ACCOUNT TAB -->
+  <div class="phone-wrap">
+    <div class="phone"><div class="screen">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="hdr"><h2>Account</h2></div>
+      <div class="set">
+        <div class="item"><span>Signed in as</span><span class="v">you@email.com</span></div>
+        <div class="item"><span>Trades in your account</span><span class="v num">214</span></div>
+      </div>
+      <div class="secbtn">Connect MetaTrader 5</div>
+      <div class="sect">Signals <span class="new">NEW</span></div>
+      <div class="set newsec num">
+        <div class="item"><span>PC program</span><span class="live"><span class="dot"></span>Online</span></div>
+        <div class="item"><span>Risk per trade</span><span class="stepper"><i>−</i><b>1.0%</b><i>+</i></span></div>
+        <div class="item"><span>Balance for lot sizes</span><span class="v">$1,000.00 ›</span></div>
+        <div class="item"><span>Telegram pings</span><span class="toggle"></span></div>
+        <div class="item"><span>Reader understands</span><span class="v">97% of 4,812</span></div>
+      </div>
+      <div class="sect">Auto-trade <span class="pill grey">STAGE 2</span></div>
+      <div class="set disabled">
+        <div class="item"><span>Group signals</span><span class="mini-seg"><span class="on">Off</span><span>Ask</span><span>Auto</span></span></div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab"><svg><use href="#i-overview"/></svg></div>
+      <div class="tab"><svg><use href="#i-calendar"/></svg></div>
+      <div class="tab log"><svg><use href="#i-plus"/></svg></div>
+      <div class="tab"><svg><use href="#i-list"/></svg></div>
+      <div class="tab new-tab"><svg><use href="#i-signals"/></svg><span class="badge">1</span></div>
+      <div class="tab on"><svg><use href="#i-account"/></svg></div>
+    </div></div>
+    <div class="phone-label"><b>4 · Account tab</b>: a new "Signals" section under your existing settings</div>
+  </div>
+
+</div>
+
+<div class="question">
+  <h3>One choice: what should the top of the Signals tab show?</h3>
+  <p class="sub">Click one, then tell me in the terminal what you think: anything to change, add or remove. Six buttons in the tab bar is tight but fits on normal phone widths, as shown.</p>
+  <div class="opts">
+    <div class="opt" data-choice="today-card" onclick="toggleSelect(this)">
+      <span class="tag">AS SHOWN ABOVE</span>
+      <h4>A · "Today" card, then the feed</h4>
+      <p>A summary card first, like the Today card on your Overview: signals today, updates and the last message time. One or two fewer signals fit without scrolling.</p>
+    </div>
+    <div class="opt" data-choice="feed-only" onclick="toggleSelect(this)">
+      <span class="tag">MORE ON SCREEN</span>
+      <h4>B · Straight into the feed</h4>
+      <p>No summary card: the newest signals start right under the Group / AI toggle. Today's totals move into Account › Signals.</p>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>
