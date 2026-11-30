@@ -1,0 +1,146 @@
+"""Reads a group message: a signal, a follow-up, chatter, or something to ask the user about.
+
+Rules are deliberately strict. A message that looks like trading but doesn't match a rule (or
+fails a sanity check) becomes Unreadable and goes to the review list, rather than being guessed.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from goldsignals.models import (
+    Direction,
+    FollowUp,
+    FollowUpKind,
+    Ignored,
+    ParseResult,
+    Signal,
+    Unreadable,
+)
+
+MAX_RANGE_PCT = 1.5  # entry range width, as % of its mid price
+MAX_SL_PCT = 5.0  # SL distance from the furthest entry, as % of the mid entry
+
+_NUM = r"(\d+(?:\.\d+)?)"
+_SYMBOL = r"(?:gold|xauusd|xau)"
+
+_SIGNAL_RE = re.compile(
+    rf"\b(?:{_SYMBOL}\s*(?P<dir1>buy|sell)|(?P<dir2>buy|sell)\s*{_SYMBOL})\b"
+    rf"\s*(?:(?P<pending>limit|stop)\b)?[^@\d]{{0,20}}@\s*{_NUM}(?:\s*[-/]\s*{_NUM})?"
+)
+_SL_RE = re.compile(rf"\bsl\b\s*[:=]?\s*{_NUM}")
+_TP_RE = re.compile(rf"\btp\s*\d?\s*[:=]?\s*(open|{_NUM})")
+
+_FOLLOWUP_RES: list[tuple[FollowUpKind, re.Pattern[str]]] = [
+    (FollowUpKind.TP_HIT, re.compile(r"\btp\s*(?P<idx>\d)?\s*(?:hit|reached|done|✅)")),
+    (FollowUpKind.SL_HIT, re.compile(r"\bsl\s*(?:hit|reached)\b|\bstopped out\b")),
+    (
+        FollowUpKind.PARTIAL_CLOSE,
+        re.compile(r"\bclose\s*(?:half|partials?|50\s*%)|\btake partials?\b|\bsecure (?:some )?profits?\b"),
+    ),
+    (FollowUpKind.CLOSE, re.compile(r"\bclose\s+(?:now|all|full|it|trade|position)\b|^close(?:\s+now)?$")),
+    (
+        FollowUpKind.MOVE_SL,
+        re.compile(rf"\b(?:move|set)\s*sl\s*(?:to\s*)?(?P<to>be|breakeven|break\s*even|entry|{_NUM})\b"),
+    ),
+    (FollowUpKind.CANCEL, re.compile(r"\bcancel(?:led)?\b|\bignore (?:this|the) signal\b")),
+]
+_PIPS_RE = re.compile(rf"\+?\s*{_NUM}\s*pips?\b")
+_TRADING_WORD_RE = re.compile(r"\b(?:buy|sell|sl|tp\d?|close|pips?|entry)\b")
+
+_KEEP = {"✅"}
+_DROP = {"️", "︎", "‍"}  # emoji variation selectors and joiner
+
+
+def _normalize(text: str) -> str:
+    chars = []
+    for ch in text.lower():
+        if ch in _KEEP:
+            chars.append(ch)
+        elif ch in _DROP or ch in "*_" or unicodedata.category(ch) in ("So", "Sk", "Cs"):
+            chars.append(" ")
+        else:
+            chars.append(ch)
+    out = "".join(chars)
+    out = re.sub(r"(?<=\d),(?=\d{3}\b)", "", out)  # 2,645 -> 2645
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
+    direction = Direction(m.group("dir1") or m.group("dir2"))
+    first = float(m.group(4))
+    second = float(m.group(5)) if m.group(5) else first
+    low, high = min(first, second), max(first, second)
+    mid = (low + high) / 2
+
+    rest = text[m.end():]
+    sl_match = _SL_RE.search(rest)
+    if sl_match is None:
+        return Unreadable("signal has no SL")
+    sl = float(sl_match.group(1))
+
+    if (high - low) / mid * 100 > MAX_RANGE_PCT:
+        return Unreadable(f"entry range {low:g}-{high:g} is too wide")
+    if direction is Direction.BUY and sl >= low:
+        return Unreadable("SL is not below the entry for a buy")
+    if direction is Direction.SELL and sl <= high:
+        return Unreadable("SL is not above the entry for a sell")
+    if max(abs(low - sl), abs(high - sl)) / mid * 100 > MAX_SL_PCT:
+        return Unreadable("SL is too far from the entry")
+
+    tps: list[float] = []
+    tp_open = False
+    for tp in _TP_RE.finditer(rest):
+        if tp.group(1) == "open":
+            tp_open = True
+        else:
+            tps.append(float(tp.group(2)))
+
+    return Signal(direction, low, high, sl, tuple(tps), tp_open, market=m.group("pending") is None)
+
+
+def _parse_followup(text: str) -> FollowUp | None:
+    found: list[tuple[int, FollowUpKind]] = []
+    new_sl: float | None = None
+    to_breakeven = False
+    tp_index: int | None = None
+
+    for kind, pattern in _FOLLOWUP_RES:
+        m = pattern.search(text)
+        if m is None:
+            continue
+        found.append((m.start(), kind))
+        if kind is FollowUpKind.TP_HIT and m.group("idx"):
+            tp_index = int(m.group("idx"))
+        if kind is FollowUpKind.MOVE_SL:
+            target = m.group("to")
+            if re.fullmatch(_NUM, target):
+                new_sl = float(target)
+            else:
+                to_breakeven = True
+
+    if not found:
+        return None
+    kinds = tuple(dict.fromkeys(kind for _, kind in sorted(found, key=lambda f: f[0])))
+    pips_match = _PIPS_RE.search(text)
+    return FollowUp(
+        kinds=kinds,
+        new_sl=new_sl,
+        to_breakeven=to_breakeven,
+        pips=float(pips_match.group(1)) if pips_match else None,
+        tp_index=tp_index,
+    )
+
+
+def parse_message(text: str) -> ParseResult:
+    norm = _normalize(text or "")
+    signal_match = _SIGNAL_RE.search(norm)
+    if signal_match is not None:
+        return _parse_signal(norm, signal_match)
+    followup = _parse_followup(norm)
+    if followup is not None:
+        return followup
+    if _TRADING_WORD_RE.search(norm):
+        return Unreadable("no rule matched")
+    return Ignored()

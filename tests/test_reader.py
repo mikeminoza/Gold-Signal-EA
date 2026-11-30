@@ -1,0 +1,111 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from goldsignals.models import Direction, FollowUp, FollowUpKind, Ignored, Signal, Unreadable
+from goldsignals.reader import parse_message
+
+
+def test_buy_signal_from_the_group():
+    text = "Gold buy now @ 2645-2650\n\nSL: 2640\nTP: Open\n\n** entry slowly\n** manage your risk"
+    assert parse_message(text) == Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True)
+
+
+def test_sell_signal_range_written_high_to_low():
+    assert parse_message("Gold sell now @ 2660-2655\n\nSL: 2668\nTP: Open") == Signal(
+        Direction.SELL, 2655.0, 2660.0, 2668.0, (), True, True
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GOLD BUY NOW @ 2645 - 2650\nSL: 2640\nTP: Open",
+        "🟢 XAUUSD Buy now @2645/2650\nsl 2640\ntp open",
+        "**Gold buy now @ 2,645-2,650**\nSL:2640\nTP: Open",
+    ],
+)
+def test_format_variants(text):
+    r = parse_message(text)
+    assert isinstance(r, Signal)
+    assert (r.direction, r.entry_low, r.entry_high, r.sl) == (Direction.BUY, 2645.0, 2650.0, 2640.0)
+
+
+def test_single_entry_and_numeric_tp():
+    r = parse_message("Gold buy now @ 2645\nSL: 2640\nTP: 2655")
+    assert r == Signal(Direction.BUY, 2645.0, 2645.0, 2640.0, (2655.0,), False, True)
+
+
+def test_multiple_tps_with_open_last():
+    r = parse_message("Gold sell now @ 2660-2655\nSL: 2668\nTP1: 2650\nTP2: 2645\nTP3: Open")
+    assert r == Signal(Direction.SELL, 2655.0, 2660.0, 2668.0, (2650.0, 2645.0), True, True)
+
+
+def test_pending_order_not_market():
+    r = parse_message("Gold buy limit @ 2640-2638\nSL: 2632\nTP: Open")
+    assert isinstance(r, Signal) and r.market is False
+
+
+def test_buy_with_sl_above_entry_is_unreadable():
+    r = parse_message("Gold buy now @ 2645-2650\nSL: 2655\nTP: Open")
+    assert isinstance(r, Unreadable) and "SL" in r.reason
+
+
+def test_sell_with_sl_below_entry_is_unreadable():
+    r = parse_message("Gold sell now @ 2655-2660\nSL: 2650\nTP: Open")
+    assert isinstance(r, Unreadable) and "SL" in r.reason
+
+
+def test_placeholder_example_is_unreadable():
+    assert isinstance(parse_message("Gold buy now @ 1234-5678\n\nSL: 1234\nTP: Open"), Unreadable)
+
+
+def test_sl_too_far_is_unreadable():
+    assert isinstance(parse_message("Gold buy now @ 2645-2650\nSL: 2400\nTP: Open"), Unreadable)
+
+
+def test_signal_without_sl_is_unreadable():
+    assert isinstance(parse_message("Gold buy now @ 2645-2650\nTP: Open"), Unreadable)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("TP1 hit ✅ +50 pips", FollowUp((FollowUpKind.TP_HIT,), tp_index=1, pips=50.0)),
+        ("TP hit", FollowUp((FollowUpKind.TP_HIT,))),
+        ("SL hit", FollowUp((FollowUpKind.SL_HIT,))),
+        ("Close now", FollowUp((FollowUpKind.CLOSE,))),
+        (
+            "Close half and move SL to BE",
+            FollowUp((FollowUpKind.PARTIAL_CLOSE, FollowUpKind.MOVE_SL), to_breakeven=True),
+        ),
+        ("Move SL to 2648", FollowUp((FollowUpKind.MOVE_SL,), new_sl=2648.0)),
+        ("Cancel this signal", FollowUp((FollowUpKind.CANCEL,))),
+    ],
+)
+def test_followups(text, expected):
+    assert parse_message(text) == expected
+
+
+@pytest.mark.parametrize("text", ["Good morning traders! ☀️", "✅✅✅", "Join our VIP channel", ""])
+def test_chatter_is_ignored(text):
+    assert parse_message(text) == Ignored()
+
+
+def test_trading_words_without_rule_go_to_review():
+    assert isinstance(parse_message("buy gold above 2650 maybe"), Unreadable)
+    assert not isinstance(parse_message("Markets close early on Friday"), FollowUp)
+
+
+LABELLED = [
+    json.loads(line)
+    for line in Path(__file__).with_name("fixtures").joinpath("labelled_messages.jsonl").read_text("utf-8").splitlines()
+    if line.strip()
+]
+KIND = {"signal": Signal, "followup": FollowUp, "ignore": Ignored}
+
+
+@pytest.mark.parametrize("item", LABELLED, ids=lambda i: i["text"][:30])
+def test_labelled_messages(item):  # filled by `export-labels`: the user's own labels
+    assert isinstance(parse_message(item["text"]), KIND[item["label"]])
