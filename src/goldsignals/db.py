@@ -1,0 +1,343 @@
+"""Append-only SQLite storage.
+
+A saved message's original text is never changed: edits are stored as new versions, and
+deletions only set a timestamp. Datetimes are stored as fixed-format UTC strings, so they
+sort correctly as text, and are read back timezone-aware.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from goldsignals.models import (
+    CLOSING_KINDS,
+    Direction,
+    FollowUp,
+    FollowUpKind,
+    Ignored,
+    ParseResult,
+    RawMessage,
+    Signal,
+    StoredSignal,
+    Unreadable,
+)
+
+LABELS = ("signal", "followup", "ignore")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS messages (
+    id            INTEGER PRIMARY KEY,
+    date          TEXT NOT NULL,
+    text          TEXT NOT NULL,
+    reply_to      INTEGER,
+    edit_date     TEXT,
+    has_photo     INTEGER NOT NULL DEFAULT 0,
+    is_service    INTEGER NOT NULL DEFAULT 0,
+    captured_live INTEGER NOT NULL DEFAULT 0,
+    deleted_at    TEXT
+);
+CREATE TABLE IF NOT EXISTS versions (
+    message_id INTEGER NOT NULL,
+    version    INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    PRIMARY KEY (message_id, version)
+);
+CREATE TABLE IF NOT EXISTS parses (
+    message_id INTEGER NOT NULL,
+    version    INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    data       TEXT NOT NULL,
+    PRIMARY KEY (message_id, version)
+);
+CREATE TABLE IF NOT EXISTS links (
+    followup_id INTEGER PRIMARY KEY,
+    signal_id   INTEGER
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    message_id  INTEGER PRIMARY KEY,
+    label       TEXT,
+    labelled_at TEXT
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    key TEXT PRIMARY KEY,
+    at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_date ON messages (date);
+CREATE INDEX IF NOT EXISTS links_signal ON links (signal_id);
+"""
+
+
+# --- helpers -----------------------------------------------------------------------------------
+
+def _iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        raise ValueError("naive datetime: every stored time must be timezone-aware UTC")
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+
+
+def _dt(text: str | None) -> datetime | None:
+    return datetime.fromisoformat(text) if text else None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _encode(result: ParseResult) -> tuple[str, str]:
+    match result:
+        case Signal():
+            return "signal", json.dumps({
+                "direction": result.direction.value,
+                "entry_low": result.entry_low,
+                "entry_high": result.entry_high,
+                "sl": result.sl,
+                "tps": list(result.tps),
+                "tp_open": result.tp_open,
+                "market": result.market,
+            })
+        case FollowUp():
+            return "followup", json.dumps({
+                "kinds": [k.value for k in result.kinds],
+                "new_sl": result.new_sl,
+                "to_breakeven": result.to_breakeven,
+                "pips": result.pips,
+                "tp_index": result.tp_index,
+            })
+        case Ignored():
+            return "ignored", "{}"
+        case Unreadable():
+            return "unreadable", json.dumps({"reason": result.reason})
+    raise TypeError(f"not a parse result: {result!r}")
+
+
+def _decode(kind: str, data: str) -> ParseResult:
+    d = json.loads(data)
+    if kind == "signal":
+        return Signal(
+            direction=Direction(d["direction"]),
+            entry_low=d["entry_low"],
+            entry_high=d["entry_high"],
+            sl=d["sl"],
+            tps=tuple(d["tps"]),
+            tp_open=d["tp_open"],
+            market=d["market"],
+        )
+    if kind == "followup":
+        return FollowUp(
+            kinds=tuple(FollowUpKind(k) for k in d["kinds"]),
+            new_sl=d["new_sl"],
+            to_breakeven=d["to_breakeven"],
+            pips=d["pips"],
+            tp_index=d["tp_index"],
+        )
+    if kind == "ignored":
+        return Ignored()
+    if kind == "unreadable":
+        return Unreadable(d["reason"])
+    raise ValueError(f"unknown parse kind {kind!r}")
+
+
+# --- connection --------------------------------------------------------------------------------
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    """Open (and create if needed) the database. ":memory:" is allowed."""
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), isolation_level=None)  # autocommit: every write lands at once
+    if str(path) != ":memory:":
+        conn.execute("PRAGMA journal_mode=WAL")  # lets `coverage` read while `run` writes
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+# --- messages ----------------------------------------------------------------------------------
+
+def save_message(conn: sqlite3.Connection, msg: RawMessage) -> bool:
+    """Store a message once. Returns True if it was new; an existing row is never modified."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO messages (id, date, text, reply_to, edit_date, has_photo, is_service, captured_live)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            msg.id,
+            _iso(msg.date),
+            msg.text,
+            msg.reply_to,
+            _iso(msg.edit_date) if msg.edit_date else None,
+            int(msg.has_photo),
+            int(msg.is_service),
+            int(msg.captured_live),
+        ),
+    )
+    if cur.rowcount != 1:
+        return False
+    conn.execute(
+        "INSERT INTO versions (message_id, version, text, at) VALUES (?, 0, ?, ?)",
+        (msg.id, msg.text, _iso(msg.date)),
+    )
+    return True
+
+
+def _current_version(conn: sqlite3.Connection, message_id: int) -> tuple[int, str] | None:
+    row = conn.execute(
+        "SELECT version, text FROM versions WHERE message_id = ? ORDER BY version DESC LIMIT 1",
+        (message_id,),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def save_version(conn: sqlite3.Connection, message_id: int, text: str, edited_at: datetime) -> int:
+    """Store an edit as a new version. Identical text keeps the current version number."""
+    current = _current_version(conn, message_id)
+    if current is None:
+        raise KeyError(f"message {message_id} is not stored")
+    version, current_text_ = current
+    if text == current_text_:
+        return version
+    conn.execute(
+        "INSERT INTO versions (message_id, version, text, at) VALUES (?, ?, ?, ?)",
+        (message_id, version + 1, text, _iso(edited_at)),
+    )
+    return version + 1
+
+
+def current_text(conn: sqlite3.Connection, message_id: int) -> str | None:
+    current = _current_version(conn, message_id)
+    return current[1] if current else None
+
+
+def mark_deleted(conn: sqlite3.Connection, message_ids: list[int], at: datetime) -> list[int]:
+    """Record deletions. Returns the ids we had stored."""
+    known: list[int] = []
+    for mid in message_ids:
+        cur = conn.execute(
+            "UPDATE messages SET deleted_at = COALESCE(deleted_at, ?) WHERE id = ?", (_iso(at), mid)
+        )
+        if cur.rowcount == 1:
+            known.append(mid)
+    return known
+
+
+def last_message_id(conn: sqlite3.Connection) -> int | None:
+    return conn.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+
+
+# --- parses and links --------------------------------------------------------------------------
+
+def save_parse(conn: sqlite3.Connection, message_id: int, version: int, result: ParseResult) -> None:
+    kind, data = _encode(result)
+    conn.execute(
+        "INSERT OR REPLACE INTO parses (message_id, version, kind, data) VALUES (?, ?, ?, ?)",
+        (message_id, version, kind, data),
+    )
+
+
+def latest_parse(conn: sqlite3.Connection, message_id: int) -> ParseResult | None:
+    row = conn.execute(
+        "SELECT kind, data FROM parses WHERE message_id = ? ORDER BY version DESC LIMIT 1",
+        (message_id,),
+    ).fetchone()
+    return _decode(row[0], row[1]) if row else None
+
+
+def save_link(conn: sqlite3.Connection, followup_message_id: int, signal_message_id: int | None) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO links (followup_id, signal_id) VALUES (?, ?)",
+        (followup_message_id, signal_message_id),
+    )
+
+
+def _is_closed(conn: sqlite3.Connection, signal_message_id: int) -> bool:
+    rows = conn.execute("SELECT followup_id FROM links WHERE signal_id = ?", (signal_message_id,)).fetchall()
+    for (followup_id,) in rows:
+        result = latest_parse(conn, followup_id)
+        if isinstance(result, FollowUp) and CLOSING_KINDS.intersection(result.kinds):
+            return True
+    return False
+
+
+def signal_at(conn: sqlite3.Connection, message_id: int) -> StoredSignal | None:
+    result = latest_parse(conn, message_id)
+    if not isinstance(result, Signal):
+        return None
+    row = conn.execute("SELECT date FROM messages WHERE id = ?", (message_id,)).fetchone()
+    return StoredSignal(message_id, _dt(row[0]), result, _is_closed(conn, message_id))
+
+
+def open_signals(conn: sqlite3.Connection, before: datetime, within: timedelta) -> list[StoredSignal]:
+    """Signals dated in [before - within, before) that aren't closed, newest first."""
+    rows = conn.execute(
+        "SELECT id FROM messages WHERE date >= ? AND date < ? ORDER BY date DESC, id DESC",
+        (_iso(before - within), _iso(before)),
+    ).fetchall()
+    found: list[StoredSignal] = []
+    for (mid,) in rows:
+        stored = signal_at(conn, mid)
+        if stored is not None and not stored.closed:
+            found.append(stored)
+    return found
+
+
+# --- review list -------------------------------------------------------------------------------
+
+def add_review(conn: sqlite3.Connection, message_id: int) -> None:
+    conn.execute("INSERT OR IGNORE INTO reviews (message_id) VALUES (?)", (message_id,))
+
+
+def next_review(conn: sqlite3.Connection) -> tuple[int, str] | None:
+    row = conn.execute(
+        "SELECT r.message_id FROM reviews r JOIN messages m ON m.id = r.message_id"
+        " WHERE r.label IS NULL ORDER BY m.date, m.id LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    return row[0], current_text(conn, row[0]) or ""
+
+
+def label_review(conn: sqlite3.Connection, message_id: int, label: str) -> None:
+    if label not in LABELS:
+        raise ValueError(f"label must be one of {LABELS}, got {label!r}")
+    conn.execute(
+        "INSERT INTO reviews (message_id, label, labelled_at) VALUES (?, ?, ?)"
+        " ON CONFLICT (message_id) DO UPDATE SET label = excluded.label, labelled_at = excluded.labelled_at",
+        (message_id, label, _iso(_now())),
+    )
+
+
+def pending_review_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM reviews WHERE label IS NULL").fetchone()[0]
+
+
+def labelled_messages(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    rows = conn.execute(
+        "SELECT r.message_id, r.label FROM reviews r JOIN messages m ON m.id = r.message_id"
+        " WHERE r.label IS NOT NULL ORDER BY m.date, m.id"
+    ).fetchall()
+    return [(current_text(conn, mid) or "", label) for mid, label in rows]
+
+
+# --- settings and alerts -----------------------------------------------------------------------
+
+def get_setting(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def mark_alert_sent(conn: sqlite3.Connection, key: str) -> bool:
+    """True the first time a key is seen: the caller should send. False means already sent."""
+    cur = conn.execute("INSERT OR IGNORE INTO alerts (key, at) VALUES (?, ?)", (key, _iso(_now())))
+    return cur.rowcount == 1
