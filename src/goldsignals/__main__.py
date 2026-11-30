@@ -34,16 +34,18 @@ def _setup_logging(settings: Settings) -> None:
     logging.getLogger("telethon").setLevel(logging.WARNING)
 
 
-def _user_client(settings: Settings):
+def _user_client(settings: Settings, keep_retrying: bool = False):
+    """keep_retrying: reconnect forever (for `run`); one-off commands fail fast instead of hanging."""
     from telethon import TelegramClient
 
+    retries = {"connection_retries": None, "retry_delay": 5} if keep_retrying else {}
     return TelegramClient(
-        str(settings.data_dir / "user"), settings.api_id, settings.api_hash, flood_sleep_threshold=300
+        str(settings.data_dir / "user"), settings.api_id, settings.api_hash, flood_sleep_threshold=300, **retries
     )
 
 
-async def _connected_user(settings: Settings):
-    client = _user_client(settings)
+async def _connected_user(settings: Settings, keep_retrying: bool = False):
+    client = _user_client(settings, keep_retrying)
     await client.connect()
     if not await client.is_user_authorized():
         await client.disconnect()
@@ -95,34 +97,60 @@ async def cmd_backfill(settings: Settings) -> None:
     print(coverage_report(conn))
 
 
-async def cmd_run(settings: Settings) -> None:
+SWEEP_SECONDS = 180  # how often run re-checks for missed messages and retries undelivered alerts
+
+
+async def _run_once(settings: Settings) -> None:
     from telethon import TelegramClient
 
     from goldsignals.bot import BotNotifier, register_bot
     from goldsignals.collector import backfill, register_live
     from goldsignals.pipeline import Pipeline
+    from goldsignals.supervisor import sweep_forever
 
     group = _require_group(settings)
     conn = connect(settings.data_dir / "gold.db")
-    user = await _connected_user(settings)
+    user = await _connected_user(settings, keep_retrying=True)
     bot = TelegramClient(
-        str(settings.data_dir / "bot"), settings.api_id, settings.api_hash, flood_sleep_threshold=300
+        str(settings.data_dir / "bot"), settings.api_id, settings.api_hash,
+        flood_sleep_threshold=300, connection_retries=None, retry_delay=5,
     )
-    await bot.start(bot_token=settings.bot_token)
+    sweeper: asyncio.Task | None = None
+    try:
+        await bot.start(bot_token=settings.bot_token)
+        owner_id = (await user.get_me()).id
+        entity = await user.get_entity(group)
+        pipeline = Pipeline(conn, settings, BotNotifier(bot, owner_id))
+        photos = _photos_dir(settings)
+        lock = asyncio.Lock()  # one backfill at a time: catch-up and sweeps share the resume mark
 
-    owner_id = (await user.get_me()).id
-    entity = await user.get_entity(group)
-    pipeline = Pipeline(conn, settings, BotNotifier(bot, owner_id))
-    photos = _photos_dir(settings)
+        async def catch_up() -> int:
+            async with lock:
+                return await backfill(user, entity, conn, pipeline, photos, alert=True)
 
-    # Listen first, then catch up: anything arriving during catch-up is stored once either way.
-    register_live(user, entity, pipeline, photos)
-    register_bot(bot, owner_id, conn, settings)
-    caught_up = await backfill(user, entity, conn, pipeline, photos, alert=True)
-    log.info("running: caught up %d messages, listening for new ones", caught_up)
-    await bot.send_message(owner_id, f"✅ Gold Signals is running. Caught up {caught_up} message(s) since last time.")
+        # Listen first, then catch up: anything arriving during catch-up is stored once either way.
+        register_live(user, entity, pipeline, photos)
+        register_bot(bot, owner_id, conn, settings)
+        caught_up = await catch_up()
+        await pipeline.retry_pending()
+        log.info("running: caught up %d messages, listening for new ones", caught_up)
+        await bot.send_message(
+            owner_id, f"✅ Gold Signals is running. Caught up {caught_up} message(s) since last time."
+        )
+        sweeper = asyncio.create_task(sweep_forever(catch_up, pipeline.retry_pending, every=SWEEP_SECONDS))
+        await asyncio.gather(user.run_until_disconnected(), bot.run_until_disconnected())
+    finally:
+        if sweeper is not None:
+            sweeper.cancel()
+        await user.disconnect()
+        await bot.disconnect()
+        conn.close()
 
-    await asyncio.gather(user.run_until_disconnected(), bot.run_until_disconnected())
+
+async def cmd_run(settings: Settings) -> None:
+    from goldsignals.supervisor import keep_running
+
+    await keep_running(lambda: _run_once(settings))
 
 
 async def cmd_practice(settings: Settings) -> None:
