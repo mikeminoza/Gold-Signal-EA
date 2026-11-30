@@ -68,6 +68,7 @@ class Bridge:
         self._mt5_status: dict = {'state': 'checking', 'detail': 'Looking for MT5…', 'account': None, 'symbol': None}
         self._mt5_checked = 0.0
         self._closing = False
+        self._quitting = False  # set by the tray's Quit: then closing the window really quits
         self._startup = Startup(self._config_path)
         self._window = None
         self._engine = None
@@ -362,6 +363,48 @@ def _setup_logging(data_dir: Path) -> None:
     logging.getLogger("telethon").setLevel(logging.WARNING)
 
 
+def _tray_image():
+    """A small gold coin with a dark ring, drawn at runtime (no image files to ship)."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((2, 2, 62, 62), fill=(233, 196, 106, 255))
+    d.ellipse((16, 16, 48, 48), outline=(11, 11, 12, 255), width=6)
+    d.rectangle((33, 29, 48, 35), fill=(11, 11, 12, 255))
+    return img
+
+
+def _start_tray(bridge: Bridge, window):
+    """Tray icon by the clock: Open, Start with Windows, Quit. Returns the icon, or None without pystray."""
+    try:
+        import pystray
+    except ImportError:
+        return None
+
+    def show(icon=None, item=None):
+        window.restore()
+        window.show()
+
+    def toggle_startup(icon, item):
+        bridge.set_start_with_windows(not bridge._startup.is_enabled())
+
+    def quit_app(icon, item):
+        bridge._quitting = True
+        icon.stop()
+        window.destroy()
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Open Gold Signals", show, default=True),
+        pystray.MenuItem("Start with Windows", toggle_startup, checked=lambda item: bridge._startup.is_enabled()),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Quit Gold Signals", quit_app),
+    )
+    icon = pystray.Icon("gold-signals", _tray_image(), "Gold Signals", menu)
+    icon.run_detached()
+    return icon
+
+
 def run_app(config_path: Path) -> None:
     import webview
 
@@ -374,6 +417,25 @@ def run_app(config_path: Path) -> None:
         "Gold Signals", url=str(UI), js_api=bridge, width=1280, height=800, min_size=(1000, 640), background_color="#0B0B0C",
     )
     bridge._window = window
+    tray = _start_tray(bridge, window)
+    told = []
+
+    def on_closing():
+        """Closing the window hides it to the tray: the reader keeps running. Quit from the tray icon."""
+        if bridge._quitting or tray is None:
+            return True
+        window.hide()
+        if not told:
+            told.append(True)
+            bridge._toaster.show(
+                "Gold Signals is still running",
+                ["It keeps reading the group in the background.", "Open it or quit from the tray icon by the clock."],
+                bridge._bring_to_front,
+            )
+        return False
+
+    window.events.closing += on_closing
     webview.start()
-    if bridge._engine is not None:
-        bridge._engine.stop()
+    bridge._close()
+    if tray is not None:
+        tray.stop()

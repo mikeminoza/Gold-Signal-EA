@@ -138,3 +138,25 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .steps { display: flex; gap: 6px; }
 .steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--raised); }
 .steps span.on { background: var(--gain); }
+
+/* round 2: live price, ordering, fill calculator */
+.pricebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 9px 12px; font-size: 13px; }
+.pricebar .px { font-weight: 600; font-size: 15px; }
+.pricebar .ok { color: var(--gain); }
+.pricebar .bad { color: var(--loss); }
+.pricebar .muted { color: var(--muted); }
+.actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.btn.buy-btn { background: var(--accent); color: #fff; }
+.btn.sell-btn { background: var(--loss); color: #fff; }
+.placed { font-size: 12.5px; color: var(--gain); }
+.fillcalc { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.fillcalc input { width: 110px; background: var(--sunken); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; outline: none; }
+.order-rows .it b { font-weight: 600; }
+.acct { display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+.acct.demo { color: var(--gain); background: var(--gain-soft); }
+.acct.real { color: #fff; background: var(--loss); }
+.warnlist { display: flex; flex-direction: column; gap: 6px; }
+.warnlist div { font-size: 12.5px; color: var(--loss); background: var(--loss-soft); border-radius: 10px; padding: 7px 10px; }
+.success { font-size: 14px; color: var(--gain); background: var(--gain-soft); border-radius: 12px; padding: 12px 14px; }
+.btn:disabled, .copy:disabled, .chip:disabled { cursor: default; }
+.links { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
