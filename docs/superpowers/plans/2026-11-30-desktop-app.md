@@ -102,3 +102,10 @@ is the user's.
     - a live price box and the "Place in MT5" button with its confirm sheet in the details
     - Settings › MT5: status, symbol, max lot, and the Start with Windows switch
     - screenshots through `dev.html`
+14. **EA data recorder.** The user said "especially the EA, from data gathered in the Telegram, to be used in the
+    future". On each live signal, when MT5 is ready:
+    - store a market snapshot (bid, ask, spread, time) in `signal_snapshots`
+    - track the outcome while the signal is open (best and worst price reached, whether and when the SL or first TP
+      was hit) in `signal_outcomes`, updated by the price poller
+    - an "Export EA data" button in Settings writes a CSV joining signals, updates, snapshots and outcomes
+    - Calls: a CSV in `data/exports/`; tracking stops 48 h after the signal or when it closes
