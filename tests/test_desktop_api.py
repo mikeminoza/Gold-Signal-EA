@@ -98,7 +98,7 @@ def test_settings_validation(conn, settings):
     assert api.set_balance(-5)["ok"] is False
     assert api.set_balance(float("inf"))["ok"] is False
     api.set_bring_to_front(True)
-    assert api.state()["settings"] == {"risk_pct": 0.5, "balance": 1000.0, "bring_to_front": True}
+    assert api.state()["settings"] == {"risk_pct": 0.5, "balance": 1000.0, "bring_to_front": True, "max_lot": 0.1}
 
 
 def test_status_comes_from_source(conn, settings):

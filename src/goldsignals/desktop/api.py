@@ -11,6 +11,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from goldsignals.alerts import REVIEW_BUTTONS, describe_followup
 from goldsignals.config import Settings
@@ -21,7 +22,9 @@ from goldsignals.db import (
     label_review,
     linked_updates,
     next_review,
+    orders_for,
     pending_review_count,
+    record_order,
     recent_signal_ids,
     set_setting,
     signal_at,
@@ -29,10 +32,14 @@ from goldsignals.db import (
     stats,
     version_count,
 )
+from goldsignals.eadata import export_ea_csv
+from goldsignals.entry import entry_check
 from goldsignals.models import FollowUpKind, StoredSignal
 from goldsignals.pipeline import RISK_MAX, RISK_MIN, current_balance, current_lot, current_risk_pct
+from goldsignals.risk import lot_size
 
 LABEL_NAMES = {value: label for label, value in REVIEW_BUTTONS}
+DEFAULT_MAX_LOT = 0.10  # safety cap for one-click orders; changeable in Settings
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -48,6 +55,9 @@ class DesktopApi:
         status_source: Callable[[], dict] | None = None,
         settings_conn: sqlite3.Connection | None = None,
         lock: threading.RLock | None = None,
+        mt5=None,
+        market: Callable[[], dict | None] | None = None,
+        mt5_status: Callable[[], dict] | None = None,
     ):
         self.conn = conn
         self.settings = settings
@@ -56,6 +66,9 @@ class DesktopApi:
         self.settings_conn = settings_conn or conn  # risk, balance and preferences (shared by every mode)
         self._lock = lock or threading.RLock()
         self._new: set[int] = set()
+        self.mt5 = mt5  # Mt5Link (or a stand-in): places orders, only after the user confirms
+        self.market = market or (lambda: None)  # latest gold price from MT5, cached by the window
+        self.mt5_status = mt5_status or (lambda: {'state': 'not_installed', 'detail': '', 'account': None, 'symbol': None})
 
     # --- reading ---------------------------------------------------------------------------
 
@@ -80,7 +93,15 @@ class DesktopApi:
             },
             "is_new": stored.message_id in self._new,
             "latest_update": None if latest is None else {"text": describe_followup(latest[2]), "at": _iso(latest[1])},
+            "check": self._check(s) if signal_state(self.conn, stored.message_id) == "open" else None,
+            "orders": orders_for(self.conn, stored.message_id),
         }
+
+    def _check(self, s, price: dict | None = None) -> dict | None:
+        price = price or self.market()
+        if not price:
+            return None
+        return entry_check(s.direction.value, s.entry_low, s.entry_high, s.sl, price['bid'], price['ask'])
 
     def state(self) -> dict:
         with self._lock:
@@ -100,6 +121,7 @@ class DesktopApi:
                 "signals": signals,
                 "reviews_pending": pending_review_count(self.conn),
                 "settings": self._settings(),
+                "mt5": self.mt5_status(),
             }
 
     def signal_detail(self, message_id: int) -> dict | None:
@@ -144,7 +166,12 @@ class DesktopApi:
             "risk_pct": current_risk_pct(self.settings_conn, self.settings),
             "balance": current_balance(self.settings_conn, self.settings),
             "bring_to_front": get_setting(self.settings_conn, "bring_to_front") == "1",
+            "max_lot": self._max_lot(),
         }
+
+    def _max_lot(self) -> float:
+        value = get_setting(self.settings_conn, "max_lot")
+        return float(value) if value is not None else DEFAULT_MAX_LOT
 
     # --- actions ---------------------------------------------------------------------------
 
@@ -193,3 +220,120 @@ class DesktopApi:
     def next_review(self) -> tuple[int, str] | None:
         with self._lock:
             return next_review(self.conn)
+
+    # --- trading (each order only after the user confirms it in the window) --------------------
+
+    def prepare_order(self, message_id: int) -> dict:
+        """Everything the confirm box shows, or why the order can't be placed."""
+        with self._lock:
+            stored = signal_at(self.conn, int(message_id))
+            if stored is None:
+                return {"ok": False, "error": "That signal isn't here any more."}
+            state = signal_state(self.conn, stored.message_id)
+            if state != "open":
+                return {"ok": False, "error": f"This signal is {state}: the group has ended it."}
+            lot = current_lot(self.settings_conn, self.settings, stored.signal)
+            if lot is None:
+                return {"ok": False, "error": "Set your account balance in Settings first, so the lot can be worked out."}
+            placed = orders_for(self.conn, stored.message_id)
+            max_lot = self._max_lot()
+        if self.mt5 is None:
+            return {"ok": False, "error": "MT5 isn't connected."}
+        status = self.mt5.status()
+        if status["state"] != "ready":
+            return {"ok": False, "error": f"MT5 isn't ready: {status['detail']}"}
+        price = self.mt5.price()
+        if not price:
+            return {"ok": False, "error": "MT5 has no price for gold right now (market closed?)."}
+        s = stored.signal
+        check = self._check(s, price)
+        if check["state"] == "past_sl":
+            return {"ok": False, "error": f"Price ({check['price']:.2f}) is already past the SL ({s.sl:.2f}): this signal is no longer valid."}
+
+        warnings = []
+        if check["state"] == "late":
+            warnings.append(f"Price is ${check['distance']:.2f} past the entry range: a late entry.")
+        if check["state"] == "better":
+            warnings.append(f"Price is ${check['distance']:.2f} outside the range on the other side, closer to your SL.")
+        if not lot.fits:
+            warnings.append(f"Even {lot.lots:.2f} lots risks ${lot.risk_amount:.2f} ({lot.risk_pct:.1f}%), over your limit.")
+        account = status["account"]
+        if not account["demo"]:
+            warnings.append("This is a REAL money account.")
+        if not account["hedging"]:
+            warnings.append("Your account is a netting account: this merges with any open gold position.")
+        if placed:
+            warnings.append(f"You already placed this signal (ticket #{placed[-1]['ticket']}).")
+        buy = s.direction.value == "buy"
+        return {
+            "ok": True,
+            "order": {
+                "signal_id": stored.message_id,
+                "direction": s.direction.value,
+                "symbol": status["symbol"],
+                "lots": min(lot.lots, max_lot),
+                "sl": s.sl,
+                "tp": s.tps[0] if s.tps else None,
+                "price": price["ask"] if buy else price["bid"],
+            },
+            "check": check,
+            "account": account,
+            "warnings": warnings,
+            "max_lot": max_lot,
+        }
+
+    def place_order(self, message_id: int, lots) -> dict:
+        try:
+            lots = float(lots)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "The lot must be a number, e.g. 0.01."}
+        max_lot = self._max_lot()
+        if not (math.isfinite(lots) and 0 < lots <= max_lot + 1e-9):
+            return {"ok": False, "error": f"The lot must be above 0 and at most your max lot ({max_lot:g}). Change the max lot in Settings."}
+        prepared = self.prepare_order(message_id)  # fresh checks right before sending
+        if not prepared["ok"]:
+            return prepared
+        o = prepared["order"]
+        result = self.mt5.place_order(o["direction"], lots, o["sl"], o["tp"], comment=f"Gold Signals #{o['signal_id']}")
+        if result.get("ok"):
+            with self._lock:
+                record_order(self.conn, o["signal_id"], result["ticket"], lots, result["price"], o["sl"], o["tp"], self.now())
+        return result
+
+    def lot_for_fill(self, message_id: int, fill_price) -> dict:
+        """Your real risk if you got filled at `fill_price` instead of the range."""
+        try:
+            fill = float(fill_price)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Type the price you got filled at, e.g. 2648.50."}
+        with self._lock:
+            stored = signal_at(self.conn, int(message_id))
+            balance = current_balance(self.settings_conn, self.settings)
+            risk = current_risk_pct(self.settings_conn, self.settings)
+        if stored is None or balance is None:
+            return {"ok": False, "error": "Set your account balance in Settings first."}
+        s = stored.signal
+        if (s.direction.value == "buy" and fill <= s.sl) or (s.direction.value == "sell" and fill >= s.sl):
+            return {"ok": False, "error": "That price is past the SL."}
+        st = self.settings
+        r = lot_size(balance, risk, fill, fill, s.sl, st.contract_size, st.min_lot, st.lot_step)
+        return {"ok": True, "lots": r.lots, "risk_amount": r.risk_amount, "risk_pct": r.risk_pct, "fits": r.fits}
+
+    def set_max_lot(self, value) -> dict:
+        try:
+            lots = float(value)
+        except (TypeError, ValueError):
+            lots = math.nan
+        if not (math.isfinite(lots) and 0.01 <= lots <= 100):
+            return {"ok": False, "error": "Max lot must be between 0.01 and 100."}
+        with self._lock:
+            set_setting(self.settings_conn, "max_lot", str(lots))
+        return {"ok": True, "max_lot": lots}
+
+    def export_ea(self, folder) -> dict:
+        """Every signal with its snapshot and outcome, as a CSV for building an EA."""
+        folder = Path(folder)
+        path = folder / f"gold-signals-ea-{self.now().astimezone():%Y-%m-%d-%H%M}.csv"
+        with self._lock:
+            rows = export_ea_csv(self.conn, path)
+        return {"ok": True, "path": str(path), "rows": rows}
