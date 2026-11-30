@@ -78,6 +78,32 @@ CREATE TABLE IF NOT EXISTS pending_alerts (
     attempts   INTEGER NOT NULL DEFAULT 1,
     last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS signal_snapshots (
+    message_id INTEGER PRIMARY KEY,
+    at         TEXT NOT NULL,
+    bid        REAL NOT NULL,
+    ask        REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signal_outcomes (
+    message_id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    last_at    TEXT NOT NULL,
+    best       REAL NOT NULL,
+    worst      REAL NOT NULL,
+    sl_hit_at  TEXT,
+    tp_hit_at  TEXT,
+    done       INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS orders (
+    signal_id INTEGER NOT NULL,
+    ticket    INTEGER NOT NULL,
+    at        TEXT NOT NULL,
+    lots      REAL NOT NULL,
+    price     REAL NOT NULL,
+    sl        REAL NOT NULL,
+    tp        REAL,
+    PRIMARY KEY (signal_id, ticket)
+);
 CREATE INDEX IF NOT EXISTS messages_date ON messages (date);
 CREATE INDEX IF NOT EXISTS links_signal ON links (signal_id);
 """
@@ -93,6 +119,9 @@ def _iso(dt: datetime) -> str:
 
 def _dt(text: str | None) -> datetime | None:
     return datetime.fromisoformat(text) if text else None
+
+
+to_iso = _iso
 
 
 def _now() -> datetime:
@@ -484,3 +513,20 @@ def remove_pending_alert(conn: sqlite3.Connection, key: str) -> None:
 
 def pending_alert_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM pending_alerts").fetchone()[0]
+
+
+# --- orders placed from the desktop app ------------------------------------------------------------
+
+def record_order(conn: sqlite3.Connection, signal_id: int, ticket: int, lots: float, price: float,
+                 sl: float, tp: float | None, at: datetime) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO orders (signal_id, ticket, at, lots, price, sl, tp) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (signal_id, ticket, _iso(at), lots, price, sl, tp),
+    )
+
+
+def orders_for(conn: sqlite3.Connection, signal_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT ticket, lots, price, sl, tp, at FROM orders WHERE signal_id = ? ORDER BY at", (signal_id,)
+    ).fetchall()
+    return [{"ticket": t, "lots": lots, "price": price, "sl": sl, "tp": tp, "at": at} for t, lots, price, sl, tp, at in rows]
