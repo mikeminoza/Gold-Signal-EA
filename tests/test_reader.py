@@ -109,3 +109,85 @@ KIND = {"signal": Signal, "followup": FollowUp, "ignore": Ignored}
 @pytest.mark.parametrize("item", LABELLED, ids=lambda i: i["text"][:30])
 def test_labelled_messages(item):  # filled by `export-labels`: the user's own labels
     assert isinstance(parse_message(item["text"]), KIND[item["label"]])
+
+
+# --- final review fixes --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Gold buy now @ 2645–2650\nSL: 2640\nTP: Open",  # en dash
+        "Gold buy now @ 2645—2650\nSL: 2640\nTP: Open",  # em dash
+        "Gold buy now @ 2645~2650\nSL: 2640\nTP: Open",
+        "Gold buy now @ 2645 to 2650\nSL: 2640\nTP: Open",
+    ],
+)
+def test_entry_range_separators(text):  # C2
+    r = parse_message(text)
+    assert isinstance(r, Signal) and (r.entry_low, r.entry_high) == (2645.0, 2650.0)
+
+
+def test_two_prices_without_separator_is_unreadable():  # C2: never read as a single price
+    assert isinstance(parse_message("Gold buy now @ 2645 2650\nSL: 2640\nTP: Open"), Unreadable)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "❌ CANCEL ❌\nGold buy limit @ 2640-2638\nSL: 2632\nTP: Open",
+        "Cancel this signal: Gold buy now @ 2645-2650 SL: 2640",
+        "Gold buy now @ 2645-2650 SL 2640 closed +80 pips ✅",
+        "Don't close now, hold",
+        "Don’t close now, hold",  # curly apostrophe
+        "Signal not cancelled, still valid",
+        "Do not move SL to BE yet",
+    ],
+)
+def test_mixed_or_negated_messages_go_to_review(text):  # I3
+    assert isinstance(parse_message(text), Unreadable)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "𝐆𝐎𝐋𝐃 𝐁𝐔𝐘 𝐍𝐎𝐖 @ 𝟐𝟔𝟒𝟓-𝟐𝟔𝟓𝟎\n𝐒𝐋: 𝟐𝟔𝟒𝟎\n𝐓𝐏: 𝐎𝐩𝐞𝐧",  # unicode bold
+        "ＧＯＬＤ ＢＵＹ ＮＯＷ ＠ ２６４５-２６５０\nＳＬ: ２６４０\nＴＰ: Ｏｐｅｎ",  # full width
+    ],
+)
+def test_fancy_fonts_parse(text):  # I4
+    r = parse_message(text)
+    assert isinstance(r, Signal) and (r.entry_low, r.entry_high, r.sl) == (2645.0, 2650.0, 2640.0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Move stop loss to breakeven", "Take profit 1 hit", "Gold long now 2645-2650 stop loss 2640"],
+)
+def test_trading_messages_never_silently_ignored(text):  # I4
+    assert not isinstance(parse_message(text), Ignored)
+
+
+def test_gold_commentary_without_prices_is_chatter():
+    assert parse_message("Gold looking bullish today, wait for my signal") == Ignored()
+
+
+@pytest.mark.parametrize(
+    "tp_text,tps,tp_open",
+    [
+        ("TP 2655", (2655.0,), False),
+        ("TP2655", (2655.0,), False),
+        ("TP1 - 2655", (2655.0,), False),
+        ("TP1 @ 2655", (2655.0,), False),
+        ("TP1 2655\nTP2 2660", (2655.0, 2660.0), False),
+        ("TP: 2655, 2660, 2665", (2655.0, 2660.0, 2665.0), False),
+        ("TP1: 2655\nTP2: Open", (2655.0,), True),
+    ],
+)
+def test_tp_formats(tp_text, tps, tp_open):  # I5
+    r = parse_message(f"Gold buy now @ 2645-2650\nSL: 2640\n{tp_text}")
+    assert isinstance(r, Signal) and (r.tps, r.tp_open) == (tps, tp_open)
+
+
+def test_tp_on_wrong_side_is_unreadable():  # I5
+    r = parse_message("Gold buy now @ 2645-2650\nSL: 2640\nTP: 2600")
+    assert isinstance(r, Unreadable) and "TP" in r.reason
