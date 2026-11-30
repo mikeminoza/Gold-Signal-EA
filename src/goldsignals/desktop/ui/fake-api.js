@@ -21,7 +21,7 @@
     2: { updates: [], group_text: "Gold sell now @ 4210-4205\nSL: 4225\nTP1: 4190\nTP2: 4180\nTP3: Open", edited: false, current_sl: { value: 4225, breakeven: false } },
     1: { updates: [{ text: "TP1 hit (+50 pips)", at: at(60 * 19) }, { text: "Close the trade", at: at(60 * 18) }], group_text: "Gold buy now @ 4150-4155\nSL: 4145\nTP: Open", edited: false, current_sl: { value: 4145, breakeven: false } },
   };
-  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, max_lot: 0.1 };
+  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, max_lot: 0.1, late_after_minutes: 5 };
   const reviews = { pending: [{ id: 9, text: "buy again if price comes back to 4160", posted_at: at(3) }],
     answered: [{ id: 7, text: "markets close early friday", label: "ignore", label_name: "Not a trade" }] };
   const account = { login: "•••567", server: "Broker-Demo", currency: "USD", balance: 1000, demo: true, hedging: true };
@@ -38,7 +38,7 @@
         setup: { has_keys: view !== "setup", logged_in: view !== "setup", group: view === "setup" ? null : -1001, ready: view !== "setup" && view !== "practice" },
         today: { signals: 2, updates: 1, last_message_at: at(3) },
         signals, reviews_pending: reviews.pending.length, settings, mt5, select: null, start_with_windows: true,
-        backup: { dir: "C:\Users\you\OneDrive\Gold Signals backups", last_at: at(60 * 5), error: null },
+        backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({}, signals.find((s) => s.id === id), details[id])),
       reviews: () => Promise.resolve(reviews),

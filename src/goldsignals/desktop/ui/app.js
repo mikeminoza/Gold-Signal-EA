@@ -9,7 +9,6 @@ const pct = (n) => `${Number(n).toFixed(1)}%`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const COPY_ICON = '<svg><use href="#i-copy"/></svg>';
 const CHECK_ICON = '<svg><use href="#i-check"/></svg>';
-const LATE_AFTER_MIN = 5;
 
 let api = null;
 let S = null; // last state from Python
@@ -151,7 +150,7 @@ function detailHtml(d) {
   const lot = d.lot;
   const firstTp = d.tps.length ? d.tps[0] : null;
   const moreTps = d.tps.slice(1).map((tp, i) => copyButton(`tp${i + 1}`, price(tp), price(tp))).join("");
-  const late = d.status === "open" && (Date.now() - new Date(d.posted_at).getTime()) / 60000 > LATE_AFTER_MIN;
+  const late = d.status === "open" && (Date.now() - new Date(d.posted_at).getTime()) / 60000 > (S.settings.late_after_minutes ?? 5);
   return `
     <div class="dhead"><span class="pill ${d.direction}" style="font-size:12px;padding:3px 10px">${d.direction.toUpperCase()} · XAUUSD</span>
       ${late ? `<span class="pill grey">LATE · ${ago(d.posted_at)}</span>` : ""}

@@ -77,3 +77,21 @@ def test_clipboard_round_trip():
         assert get_clipboard() == "0.01"
     finally:
         set_clipboard(original)
+
+
+async def test_desktop_toasts_use_app_wording(conn, tmp_path):
+    from goldsignals.config import Settings
+
+    no_balance = Settings(api_id=1, api_hash="x", bot_token="", group=None, data_dir=tmp_path)
+    api, toaster, pipe = make(conn, no_balance)
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))
+    shown = " ".join([t for t, _, _ in toaster.shown] + [" ".join(l) for _, l, _ in toaster.shown])
+    assert "/balance" not in shown and "Settings" in shown
+    assert "UTC" not in shown
+
+
+def test_windows_shutdown_check():
+    from goldsignals.desktop.single import windows_is_shutting_down
+
+    assert windows_is_shutting_down() is False  # not shutting down while the tests run

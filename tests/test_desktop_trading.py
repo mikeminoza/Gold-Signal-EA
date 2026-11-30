@@ -207,3 +207,10 @@ async def test_partial_fill_is_recorded_with_its_volume(conn, settings, pipe):  
     api = make(conn, settings, FakeMt5(result={"ok": True, "ticket": 5, "price": 2647.0, "volume": 0.01, "partial": True}))
     assert api.place_order(1, 0.01, api.prepare_order(1)["confirm"])["ok"] is True
     assert api.state()["signals"][0]["orders"][0]["lots"] == 0.01
+
+
+async def test_two_exports_in_one_minute_both_survive(conn, settings, pipe, tmp_path):
+    await add(pipe, 1, SIG)
+    api = make(conn, settings, FakeMt5())
+    first, second = api.export_ea(tmp_path)["path"], api.export_ea(tmp_path)["path"]
+    assert first != second and len(list(tmp_path.glob("*.csv"))) == 2

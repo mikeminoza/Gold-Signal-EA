@@ -27,6 +27,15 @@ def acquire(name: str = "Local\\GoldSignalsDesktop"):
     return handle
 
 
+def windows_is_shutting_down() -> bool:
+    """True while Windows is shutting down or logging off: the app must close then, not hide."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.user32.GetSystemMetrics(0x2000))  # SM_SHUTTINGDOWN
+
+
 def release(handle) -> None:
     if sys.platform != "win32" or handle is None:
         return

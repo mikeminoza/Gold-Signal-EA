@@ -188,6 +188,7 @@ class DesktopApi:
             "balance": current_balance(self.settings_conn, self.settings),
             "bring_to_front": get_setting(self.settings_conn, "bring_to_front") == "1",
             "max_lot": self._max_lot(),
+            "late_after_minutes": self.settings.late_after_minutes,
         }
 
     def _max_lot(self) -> float:
@@ -338,7 +339,8 @@ class DesktopApi:
             lots = float(lots)
         except (TypeError, ValueError):
             return {"ok": False, "error": "The lot must be a number, e.g. 0.01."}
-        max_lot = self._max_lot()
+        with self._lock:
+            max_lot = self._max_lot()
         if not (math.isfinite(lots) and 0 < lots <= max_lot + 1e-9):
             return {"ok": False, "error": f"The lot must be above 0 and at most your max lot ({max_lot:g}). Change the max lot in Settings."}
         prepared = self.prepare_order(message_id)  # fresh checks right before sending
@@ -398,7 +400,12 @@ class DesktopApi:
     def export_ea(self, folder) -> dict:
         """Every signal with its snapshot and outcome, as a CSV for building an EA."""
         folder = Path(folder)
-        path = folder / f"gold-signals-ea-{self.now().astimezone():%Y-%m-%d-%H%M}.csv"
+        stamp = f"{self.now().astimezone():%Y-%m-%d-%H%M%S}"
+        path = folder / f"gold-signals-ea-{stamp}.csv"
+        n = 2
+        while path.exists():  # two exports in the same second
+            path = folder / f"gold-signals-ea-{stamp}-{n}.csv"
+            n += 1
         with self._lock:
             rows = export_ea_csv(self.conn, path)
         return {"ok": True, "path": str(path), "rows": rows}

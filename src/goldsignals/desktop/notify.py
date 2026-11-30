@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import sqlite3
 import sys
 import time
@@ -37,7 +38,7 @@ class DesktopNotifier:
         self.on_click = on_click
 
     async def send(self, text: str, buttons: list[tuple[str, str]] | None = None, key: str | None = None) -> None:
-        lines = [line for line in text.splitlines() if line.strip()]
+        lines = [_desktop_wording(line) for line in text.splitlines() if line.strip()]
         if key and key.startswith("rv:"):
             title = "❓ A message needs your answer"
             body = [lines[1][:120] if len(lines) > 1 else "", "Open Review in Gold Signals"]
@@ -57,6 +58,13 @@ class DesktopNotifier:
         self.toaster.show(title, body, clicked)
         if key and key.startswith("sig:") and self.bring_to_front and get_setting(self.conn, "bring_to_front") == "1":
             self.bring_to_front()
+
+
+def _desktop_wording(line: str) -> str:
+    """Alerts are shared with the Telegram bot: swap bot wording for the app's, drop UTC stamps."""
+    if "/balance" in line:
+        return "Lot: set your balance in Settings to see it"
+    return re.sub(r" \(posted [^)]*UTC\)", "", line)
 
 
 class WindowsToaster:

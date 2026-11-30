@@ -34,7 +34,7 @@ class FakeEngine:
     def start(self):
         FakeEngine.started += 1
 
-    def stop(self):
+    def stop(self, timeout=5.0):
         pass
 
     def join(self, timeout=None):

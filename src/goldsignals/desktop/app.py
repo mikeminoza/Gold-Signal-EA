@@ -127,7 +127,9 @@ class Bridge:
 
     def _stop_engine(self) -> None:
         if self._engine is not None:
-            self._engine.stop()  # waits for the reader to disconnect (releases the Telegram session)
+            self._engine.stop(timeout=15.0)  # wait for the reader to disconnect (releases the Telegram session)
+            if getattr(self._engine, "is_alive", lambda: False)():
+                log.warning("the reader is still stopping after 15 s")
             self._engine = None
 
     def _open(self, mode: str | None) -> None:
@@ -506,8 +508,8 @@ def run_app(config_path: Path) -> None:
 
     def on_closing():
         """Closing the window hides it to the tray: the reader keeps running. Quit from the tray icon."""
-        if bridge._quitting or tray is None:
-            return True
+        if bridge._quitting or tray is None or single.windows_is_shutting_down():
+            return True  # quitting from the tray, or Windows is shutting down: really close
         bridge._before_hide()
         window.hide()
         if not told:
@@ -520,8 +522,10 @@ def run_app(config_path: Path) -> None:
         return False
 
     window.events.closing += on_closing
-    webview.start()
-    bridge._close()
-    if tray is not None:
-        tray.stop()
-    single.release(instance)
+    try:
+        webview.start()
+    finally:
+        bridge._close()
+        if tray is not None:
+            tray.stop()
+        single.release(instance)
