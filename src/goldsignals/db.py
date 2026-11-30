@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS alerts (
     key TEXT PRIMARY KEY,
     at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_alerts (
+    key        TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    buttons    TEXT,
+    created_at TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 1,
+    last_error TEXT
+);
 CREATE INDEX IF NOT EXISTS messages_date ON messages (date);
 CREATE INDEX IF NOT EXISTS links_signal ON links (signal_id);
 """
@@ -247,6 +255,16 @@ def latest_parse(conn: sqlite3.Connection, message_id: int) -> ParseResult | Non
     return _decode(row[0], row[1]) if row else None
 
 
+def previous_signal(conn: sqlite3.Connection, message_id: int, before_version: int) -> Signal | None:
+    """The most recent Signal reading of this message from a version before `before_version`."""
+    row = conn.execute(
+        "SELECT kind, data FROM parses WHERE message_id = ? AND version < ? AND kind = 'signal'"
+        " ORDER BY version DESC LIMIT 1",
+        (message_id, before_version),
+    ).fetchone()
+    return _decode(row[0], row[1]) if row else None
+
+
 def save_link(conn: sqlite3.Connection, followup_message_id: int, signal_message_id: int | None) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO links (followup_id, signal_id) VALUES (?, ?)",
@@ -271,11 +289,18 @@ def signal_at(conn: sqlite3.Connection, message_id: int) -> StoredSignal | None:
     return StoredSignal(message_id, _dt(row[0]), result, _is_closed(conn, message_id))
 
 
-def open_signals(conn: sqlite3.Connection, before: datetime, within: timedelta) -> list[StoredSignal]:
-    """Signals dated in [before - within, before) that aren't closed, newest first."""
+def open_signals(
+    conn: sqlite3.Connection, before: datetime, within: timedelta, before_id: int | None = None
+) -> list[StoredSignal]:
+    """Signals dated in [before - within, before) that aren't closed, newest first.
+
+    With `before_id`, signals posted in the same second as `before` count too, as long as their
+    message id is lower (Telegram dates have one-second resolution; ids always increase).
+    """
     rows = conn.execute(
-        "SELECT id FROM messages WHERE date >= ? AND date < ? ORDER BY date DESC, id DESC",
-        (_iso(before - within), _iso(before)),
+        "SELECT id FROM messages WHERE date >= ? AND (date < ? OR (date = ? AND id < ?))"
+        " ORDER BY date DESC, id DESC",
+        (_iso(before - within), _iso(before), _iso(before), before_id if before_id is not None else -1),
     ).fetchall()
     found: list[StoredSignal] = []
     for (mid,) in rows:
@@ -375,3 +400,28 @@ def mark_alert_sent(conn: sqlite3.Connection, key: str) -> bool:
     """True the first time a key is seen: the caller should send. False means already sent."""
     cur = conn.execute("INSERT OR IGNORE INTO alerts (key, at) VALUES (?, ?)", (key, _iso(_now())))
     return cur.rowcount == 1
+
+
+# --- alerts that failed to send, kept until they go through -----------------------------------
+
+def add_pending_alert(
+    conn: sqlite3.Connection, key: str, text: str, buttons: list[tuple[str, str]] | None, error: str
+) -> None:
+    conn.execute(
+        "INSERT INTO pending_alerts (key, text, buttons, created_at, last_error) VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT (key) DO UPDATE SET attempts = attempts + 1, last_error = excluded.last_error",
+        (key, text, json.dumps(buttons) if buttons else None, _iso(_now()), error),
+    )
+
+
+def pending_alerts(conn: sqlite3.Connection) -> list[tuple[str, str, list[tuple[str, str]] | None]]:
+    rows = conn.execute("SELECT key, text, buttons FROM pending_alerts ORDER BY created_at, key").fetchall()
+    return [(key, text, [tuple(b) for b in json.loads(buttons)] if buttons else None) for key, text, buttons in rows]
+
+
+def remove_pending_alert(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM pending_alerts WHERE key = ?", (key,))
+
+
+def pending_alert_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM pending_alerts").fetchone()[0]

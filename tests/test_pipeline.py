@@ -1,7 +1,8 @@
 from datetime import timedelta
 
 from conftest import T0
-from goldsignals.db import current_text, latest_parse, pending_review_count, set_setting
+from goldsignals.db import current_text, latest_parse, pending_alert_count, pending_review_count, set_setting
+from goldsignals.pipeline import Pipeline
 from goldsignals.models import RawMessage, Signal
 
 SIG = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
@@ -96,3 +97,55 @@ async def test_ignored_message_no_alert(pipe, sent):
 async def test_service_message_stored_only(pipe, sent, conn):
     await pipe.on_message(RawMessage(1, T0, "", is_service=True))
     assert sent == [] and latest_parse(conn, 1) is None
+
+
+class FlakyNotifier:
+    def __init__(self, fail_times):
+        self.fail_times = fail_times
+        self.sent = []
+
+    async def send(self, text, buttons=None):
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise ConnectionError("network down")
+        self.sent.append((text, buttons))
+
+
+async def test_failed_send_is_retried_not_lost(conn, settings):  # I1
+    flaky = FlakyNotifier(fail_times=1)
+    pipe = Pipeline(conn, settings, flaky, now=lambda: T0)
+    await pipe.on_message(RawMessage(1, T0, SIG))  # must not raise
+    assert flaky.sent == [] and pending_alert_count(conn) == 1
+    await pipe.retry_pending()
+    assert len(flaky.sent) == 1 and "BUY" in flaky.sent[0][0] and pending_alert_count(conn) == 0
+    await pipe.retry_pending()
+    assert len(flaky.sent) == 1  # never twice
+
+
+async def test_retry_keeps_alert_while_still_failing(conn, settings):  # I1
+    flaky = FlakyNotifier(fail_times=2)
+    pipe = Pipeline(conn, settings, flaky, now=lambda: T0)
+    await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"))
+    await pipe.retry_pending()
+    assert pending_alert_count(conn) == 1
+    await pipe.retry_pending()
+    assert pending_alert_count(conn) == 0 and flaky.sent[0][1] is not None  # buttons kept
+
+
+async def test_signal_edited_into_cancel_alerts(pipe, sent):  # I7
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_edit(RawMessage(1, T0, "❌ CANCELLED ❌", edit_date=T0 + timedelta(minutes=1)))
+    assert len(sent) == 2 and "CANCELLED" in sent[1][0] and "2645.00" in sent[1][0]
+
+
+async def test_signal_edited_into_unreadable_alerts_with_buttons(pipe, sent):  # I7
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2655"), edit_date=T0))
+    assert len(sent) == 2 and [b[1] for b in sent[1][1]] == ["rv:signal:1", "rv:followup:1", "rv:ignore:1"]
+
+
+async def test_corrected_signal_after_unreadable_edit_is_relayed(pipe, sent):  # I7
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2655"), edit_date=T0))
+    await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2638"), edit_date=T0))
+    assert len(sent) == 3 and "2640.00" in sent[2][0] and "2638.00" in sent[2][0]

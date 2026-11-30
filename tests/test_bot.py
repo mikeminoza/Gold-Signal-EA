@@ -150,3 +150,8 @@ async def test_notifier_without_buttons():
     bot = FakeBotClient()
     await BotNotifier(bot, 111).send("hi")
     assert bot.sent[0][2] is None
+
+
+def test_review_callback_reply_fits_telegram_limit(conn):
+    queue_review(conn, mid=7, text="buy " + "x" * 5000)
+    assert len(handle_review_callback("rv:ignore:7", conn).text) < 4000

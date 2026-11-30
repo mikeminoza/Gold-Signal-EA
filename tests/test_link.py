@@ -53,3 +53,10 @@ def test_reply_to_non_signal_falls_back_to_open_signal(conn):
     save_parse(conn, 2, 0, Ignored())
     msg = RawMessage(3, T0 + timedelta(minutes=10), "tp hit", reply_to=2)
     assert link_followup(conn, msg).message_id == 1
+
+
+def test_same_second_signal_is_linked(conn):  # preview finding: follow-up in the same second as its signal
+    add_signal(conn, 1, -5)
+    add_signal(conn, 2, 0)
+    msg = RawMessage(3, T0, "tp hit")
+    assert link_followup(conn, msg).message_id == 2

@@ -13,7 +13,7 @@ from datetime import datetime
 
 from telethon import Button, events
 
-from goldsignals.alerts import REVIEW_BUTTONS, format_review_prompt, review_buttons
+from goldsignals.alerts import REVIEW_BUTTONS, format_review_prompt, quote, review_buttons
 from goldsignals.config import Settings
 from goldsignals.db import current_text, label_review, next_review, pending_review_count, set_setting, stats
 from goldsignals.pipeline import current_balance, current_risk_pct
@@ -104,7 +104,7 @@ def handle_review_callback(data: str, conn: sqlite3.Connection) -> Reply:
     label_review(conn, message_id, value)
     text = current_text(conn, message_id) or ""
     left = pending_review_count(conn)
-    return Reply(f"{text}\n\n✔️ Saved as '{label}'. {left} left to review.")
+    return Reply(f"{quote(text)}\n\n✔️ Saved as '{label}'. {left} left to review.")
 
 
 def make_handlers(owner_id: int, conn: sqlite3.Connection, settings: Settings):

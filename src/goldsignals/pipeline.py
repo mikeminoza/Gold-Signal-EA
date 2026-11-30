@@ -18,16 +18,21 @@ from goldsignals.alerts import (
     format_followup_alert,
     format_review_prompt,
     format_signal_alert,
+    format_signal_changed_alert,
     review_buttons,
 )
 from goldsignals.config import Settings
 from goldsignals.db import (
+    add_pending_alert,
     add_review,
     current_text,
     get_setting,
     latest_parse,
     mark_alert_sent,
     mark_deleted,
+    pending_alerts,
+    previous_signal,
+    remove_pending_alert,
     save_link,
     save_message,
     save_parse,
@@ -92,8 +97,27 @@ class Pipeline:
         return True, late_by
 
     async def _send(self, key: str, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
-        if mark_alert_sent(self.conn, key):
+        """Send once per key. A failed send is kept in pending_alerts and retried, never lost."""
+        if not mark_alert_sent(self.conn, key):
+            return
+        try:
             await self.notifier.send(text, buttons)
+        except Exception as e:  # network, bot not started, Telegram limits...
+            log.warning("alert %s not delivered (%s); will retry", key, e)
+            add_pending_alert(self.conn, key, text, buttons, repr(e))
+
+    async def retry_pending(self) -> int:
+        """Try every undelivered alert again. Returns how many went through."""
+        delivered = 0
+        for key, text, buttons in pending_alerts(self.conn):
+            try:
+                await self.notifier.send(text, buttons)
+            except Exception as e:
+                add_pending_alert(self.conn, key, text, buttons, repr(e))
+                continue
+            remove_pending_alert(self.conn, key)
+            delivered += 1
+        return delivered
 
     async def _alert_for(self, msg: RawMessage, result: ParseResult) -> None:
         ok, late_by = self._alert_timing(msg)
@@ -141,13 +165,20 @@ class Pipeline:
         if isinstance(new, Unreadable):
             add_review(self.conn, msg.id)
 
-        if isinstance(new, Signal) and isinstance(old, Signal):
-            if new != old:
-                await self._send(f"edit:{msg.id}:{version}", format_edit_alert(old, new))
-        elif isinstance(new, Signal):
-            ok, late_by = self._alert_timing(msg)
-            if ok:
-                await self._send(f"sig:{msg.id}", format_signal_alert(new, self._lot(new), late_by))
+        # Compare with the last time this message read as a signal, not just the previous version,
+        # so signal -> unreadable -> corrected signal still relays the correction.
+        before = previous_signal(self.conn, msg.id, version)
+        if isinstance(new, Signal):
+            if before is None:
+                ok, late_by = self._alert_timing(msg)
+                if ok:
+                    await self._send(f"sig:{msg.id}", format_signal_alert(new, self._lot(new), late_by))
+            elif new != before:
+                await self._send(f"edit:{msg.id}:{version}", format_edit_alert(before, new))
+        elif isinstance(old, Signal):
+            # It was a signal a moment ago and isn't one now (cancelled, or changed into something unreadable).
+            buttons = review_buttons(msg.id) if isinstance(new, Unreadable) else None
+            await self._send(f"edit:{msg.id}:{version}", format_signal_changed_alert(old, msg.text), buttons)
 
     async def on_deleted(self, message_ids: list[int]) -> None:
         known = mark_deleted(self.conn, message_ids, self.now())

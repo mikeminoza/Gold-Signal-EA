@@ -11,6 +11,14 @@ from goldsignals.risk import LotResult
 REVIEW_BUTTONS = [("Signal", "signal"), ("Update", "followup"), ("Not a trade", "ignore")]
 
 
+QUOTE_LIMIT = 3500  # Telegram rejects messages over 4096 characters; leave room for our own lines
+
+
+def quote(text: str, limit: int = QUOTE_LIMIT) -> str:
+    """Group text to show inside one of our messages, cut short if it's very long."""
+    return text if len(text) <= limit else text[:limit].rstrip() + " …"
+
+
 def review_buttons(message_id: int) -> list[tuple[str, str]]:
     """(label, callback data) pairs for a review prompt: data is "rv:<value>:<message id>"."""
     return [(label, f"rv:{value}:{message_id}") for label, value in REVIEW_BUTTONS]
@@ -110,9 +118,14 @@ def format_edit_alert(old: Signal, new: Signal) -> str:
     return "\n".join(lines)
 
 
+def format_signal_changed_alert(old: Signal, new_text: str) -> str:
+    """A signal was edited into something that's no longer a signal I can read."""
+    return f"✏️ Group edited a signal: {_headline(old)}\nIt now says:\n\n{quote(new_text)}"
+
+
 def format_deleted_alert(stored: StoredSignal) -> str:
     return f"🗑 Group deleted its signal: {_headline(stored.signal)} (posted {_posted(stored)})"
 
 
 def format_review_prompt(text: str) -> str:
-    return f"❓ I couldn't read this message from the group:\n\n{text}\n\nWhat is it?"
+    return f"❓ I couldn't read this message from the group:\n\n{quote(text)}\n\nWhat is it?"

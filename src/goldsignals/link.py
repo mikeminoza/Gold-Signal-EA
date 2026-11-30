@@ -17,5 +17,5 @@ def link_followup(
         replied = signal_at(conn, msg.reply_to)
         if replied is not None:
             return replied
-    candidates = open_signals(conn, before=msg.date, within=window)
+    candidates = open_signals(conn, before=msg.date, within=window, before_id=msg.id)
     return candidates[0] if candidates else None

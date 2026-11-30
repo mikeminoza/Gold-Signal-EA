@@ -72,3 +72,8 @@ def test_deleted_alert():
 def test_review_prompt_quotes_the_message():
     assert "buy maybe" in format_review_prompt("buy maybe")
     assert [v for _, v in REVIEW_BUTTONS] == ["signal", "followup", "ignore"]
+
+
+def test_review_prompt_truncates_long_group_text():  # I1: Telegram rejects messages over 4096 characters
+    text = format_review_prompt("buy " + "x" * 5000)
+    assert len(text) < 4000 and "…" in text
