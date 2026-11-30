@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gold Signals</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+</defs></svg>
+
+<div class="app">
+  <aside class="left">
+    <div class="row"><span class="h1">Signals</span><span id="status" class="live"><span class="dot pulse"></span>Starting…</span></div>
+    <div id="practice" class="practice hidden">
+      <div class="row"><span class="label" style="color:var(--gain)">Practice</span><a id="practice-setup" class="hint" style="cursor:pointer">Set up Telegram ›</a></div>
+      <textarea id="practice-text" placeholder="Paste a message as if the group had posted it, e.g.&#10;Gold buy now @ 4180-4185&#10;SL: 4175&#10;TP: Open"></textarea>
+      <div class="row"><span id="practice-result" class="result"></span><button id="practice-send" class="btn primary" style="padding:7px 16px">Try it</button></div>
+    </div>
+    <button id="review-banner" class="banner hidden"><span><span class="dot red"></span><span id="review-banner-text"></span></span><span style="color:var(--muted)">›</span></button>
+    <div id="today" class="card today"></div>
+    <div id="list" class="list"></div>
+  </aside>
+
+  <main class="right">
+    <div id="detail" class="detail"></div>
+    <footer class="footer">
+      <span id="settings-summary" class="num"></span>
+      <span class="set">
+        <button id="open-review" class="chip">Review</button>
+        <button id="open-settings" class="chip">Settings</button>
+      </span>
+    </footer>
+  </main>
+</div>
+
+<div id="overlay" class="overlay hidden"><div id="sheet" class="sheet"></div></div>
+
+<script src="app.js"></script>
+</body>
+</html>
