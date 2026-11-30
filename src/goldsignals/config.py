@@ -80,7 +80,7 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
     return Settings(
         api_id=api_id,
         api_hash=_secret(env, "TG_API_HASH"),
-        bot_token=_secret(env, "TG_BOT_TOKEN"),
+        bot_token=(env.get("TG_BOT_TOKEN") or "").strip(),  # only the Telegram bot commands need it
         group=_group(config.get("group")),
         data_dir=config_path.parent / config.get("data_dir", "data"),
         risk_pct=float(config.get("risk_pct", 1.0)),

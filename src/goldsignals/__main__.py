@@ -12,6 +12,7 @@ from pathlib import Path
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.db import connect
 from goldsignals.report import coverage_report, export_labels
+from goldsignals.service import connected_user, photos_dir, read_group, user_client
 
 log = logging.getLogger("goldsignals")
 
@@ -34,23 +35,11 @@ def _setup_logging(settings: Settings) -> None:
     logging.getLogger("telethon").setLevel(logging.WARNING)
 
 
-def _user_client(settings: Settings, keep_retrying: bool = False):
-    """keep_retrying: reconnect forever (for `run`); one-off commands fail fast instead of hanging."""
-    from telethon import TelegramClient
-
-    retries = {"connection_retries": None, "retry_delay": 5} if keep_retrying else {}
-    return TelegramClient(
-        str(settings.data_dir / "user"), settings.api_id, settings.api_hash, flood_sleep_threshold=300, **retries
-    )
-
-
 async def _connected_user(settings: Settings, keep_retrying: bool = False):
-    client = _user_client(settings, keep_retrying)
-    await client.connect()
-    if not await client.is_user_authorized():
-        await client.disconnect()
-        raise SystemExit("Not logged in to Telegram yet. Run: python -m goldsignals login")
-    return client
+    try:
+        return await connected_user(settings, keep_retrying)
+    except SystemExit:
+        raise SystemExit("Not logged in to Telegram yet. Run: python -m goldsignals login") from None
 
 
 def _require_group(settings: Settings) -> int | str:
@@ -61,12 +50,16 @@ def _require_group(settings: Settings) -> int | str:
     return settings.group
 
 
-def _photos_dir(settings: Settings) -> Path | None:
-    return settings.data_dir / "photos" if settings.download_photos else None
+def _require_bot_token(settings: Settings) -> None:
+    if not settings.bot_token:
+        raise SystemExit(
+            "TG_BOT_TOKEN is missing from .env. Only the Telegram bot commands (run, practice) need it; "
+            "the desktop app (python -m goldsignals app) doesn't."
+        )
 
 
 async def cmd_login(settings: Settings) -> None:
-    client = _user_client(settings)
+    client = user_client(settings)
     await client.start()  # asks for phone number, the code Telegram sends, and a 2FA password if set
     me = await client.get_me()
     print(f"Logged in as {me.first_name} (id {me.id}). Session saved in {settings.data_dir}.")
@@ -92,21 +85,16 @@ async def cmd_backfill(settings: Settings) -> None:
         entity = await client.get_entity(group)
         pipeline = Pipeline(conn, settings, _Silent())
         print("Downloading the group's history. This can take a while the first time; it's safe to stop and re-run.")
-        count = await backfill(client, entity, conn, pipeline, _photos_dir(settings))
+        count = await backfill(client, entity, conn, pipeline, photos_dir(settings))
     print(f"Saved {count} new messages.\n")
     print(coverage_report(conn))
-
-
-SWEEP_SECONDS = 180  # how often run re-checks for missed messages and retries undelivered alerts
 
 
 async def _run_once(settings: Settings) -> None:
     from telethon import TelegramClient
 
     from goldsignals.bot import BotNotifier, register_bot
-    from goldsignals.collector import backfill, register_live
     from goldsignals.pipeline import Pipeline
-    from goldsignals.supervisor import sweep_forever
 
     group = _require_group(settings)
     conn = connect(settings.data_dir / "gold.db")
@@ -115,33 +103,22 @@ async def _run_once(settings: Settings) -> None:
         str(settings.data_dir / "bot"), settings.api_id, settings.api_hash,
         flood_sleep_threshold=300, connection_retries=None, retry_delay=5,
     )
-    sweeper: asyncio.Task | None = None
     try:
         await bot.start(bot_token=settings.bot_token)
         owner_id = (await user.get_me()).id
         entity = await user.get_entity(group)
         pipeline = Pipeline(conn, settings, BotNotifier(bot, owner_id))
-        photos = _photos_dir(settings)
-        lock = asyncio.Lock()  # one backfill at a time: catch-up and sweeps share the resume mark
-
-        async def catch_up() -> int:
-            async with lock:
-                return await backfill(user, entity, conn, pipeline, photos, alert=True)
-
-        # Listen first, then catch up: anything arriving during catch-up is stored once either way.
-        register_live(user, entity, pipeline, photos)
         register_bot(bot, owner_id, conn, settings)
-        caught_up = await catch_up()
-        await pipeline.retry_pending()
-        log.info("running: caught up %d messages, listening for new ones", caught_up)
-        await bot.send_message(
-            owner_id, f"✅ Gold Signals is running. Caught up {caught_up} message(s) since last time."
+
+        async def caught_up(count: int) -> None:
+            log.info("running: caught up %d messages, listening for new ones", count)
+            await bot.send_message(owner_id, f"✅ Gold Signals is running. Caught up {count} message(s) since last time.")
+
+        await asyncio.gather(
+            read_group(user, entity, conn, pipeline, photos_dir(settings), caught_up),
+            bot.run_until_disconnected(),
         )
-        sweeper = asyncio.create_task(sweep_forever(catch_up, pipeline.retry_pending, every=SWEEP_SECONDS))
-        await asyncio.gather(user.run_until_disconnected(), bot.run_until_disconnected())
     finally:
-        if sweeper is not None:
-            sweeper.cancel()
         await user.disconnect()
         await bot.disconnect()
         conn.close()
@@ -150,6 +127,7 @@ async def _run_once(settings: Settings) -> None:
 async def cmd_run(settings: Settings) -> None:
     from goldsignals.supervisor import keep_running
 
+    _require_bot_token(settings)
     await keep_running(lambda: _run_once(settings))
 
 
@@ -158,6 +136,7 @@ async def cmd_practice(settings: Settings) -> None:
 
     from goldsignals.practice import practice_owner, register_practice
 
+    _require_bot_token(settings)
     conn = connect(settings.data_dir / "practice.db")
     bot = TelegramClient(
         str(settings.data_dir / "practice-bot"), settings.api_id, settings.api_hash, flood_sleep_threshold=300

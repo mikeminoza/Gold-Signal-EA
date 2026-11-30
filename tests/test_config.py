@@ -34,3 +34,8 @@ def test_missing_api_id_names_the_variable(tmp_path, monkeypatch):
     paths = write(tmp_path, "", env="TG_API_HASH=abc\nTG_BOT_TOKEN=1:xyz\n")
     with pytest.raises(ConfigError, match="TG_API_ID"):
         load_settings(*paths)
+
+
+def test_bot_token_is_optional(tmp_path):  # the desktop app doesn't use the Telegram bot
+    s = load_settings(*write(tmp_path, "", env="TG_API_ID=123\nTG_API_HASH=abc\n"))
+    assert s.bot_token == ""

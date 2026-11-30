@@ -155,11 +155,17 @@ def _decode(kind: str, data: str) -> ParseResult:
 
 # --- connection --------------------------------------------------------------------------------
 
-def connect(path: Path | str) -> sqlite3.Connection:
-    """Open (and create if needed) the database. ":memory:" is allowed."""
+def connect(path: Path | str, shared: bool = False) -> sqlite3.Connection:
+    """Open (and create if needed) the database. ":memory:" is allowed.
+
+    shared: the connection may be used from several threads (the desktop window); the caller
+    serialises access, as DesktopApi does with its lock.
+    """
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), isolation_level=None)  # autocommit: every write lands at once
+    # autocommit: every write lands at once
+    conn = sqlite3.connect(str(path), isolation_level=None, check_same_thread=not shared)
+    conn.execute("PRAGMA busy_timeout = 5000")  # wait for the other writer (reader thread vs window)
     if str(path) != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")  # lets `coverage` read while `run` writes
     conn.executescript(_SCHEMA)

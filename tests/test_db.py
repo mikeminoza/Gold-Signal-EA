@@ -132,3 +132,18 @@ def test_last_message_id_and_mark_deleted(conn):
     save_message(conn, RawMessage(3, T0, "b"))
     assert last_message_id(conn) == 3
     assert mark_deleted(conn, [1, 99], T0) == [1]
+
+
+def test_shared_connection_works_from_another_thread(tmp_path):  # the desktop window calls in from its own threads
+    import threading
+
+    from goldsignals.db import connect
+
+    conn = connect(tmp_path / "gold.db", shared=True)
+    save_message(conn, RawMessage(1, T0, "a"))
+    errors = []
+    t = threading.Thread(target=lambda: errors.append(None) if current_text(conn, 1) == "a" else errors.append("bad"))
+    t.start()
+    t.join()
+    assert errors == [None]
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
