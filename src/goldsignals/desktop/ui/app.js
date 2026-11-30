@@ -24,6 +24,7 @@ let lastDetailKey = "";
 let lastReviewKey = "";
 let fillResult = "";
 let exportResult = null;
+let backupResult = "";
 const copied = {}; // copy-button key -> time it was clicked
 
 /* ---------- formatting ---------- */
@@ -260,6 +261,7 @@ function renderSettings(error = "") {
   const exp = exportResult
     ? `<div class="hint num">${exportResult.ok ? `Saved ${plural(exportResult.rows, "signal")} to ${esc(exportResult.path)}` : esc(exportResult.error)}</div>`
     : "";
+  const bk = S.backup || {};
   $("sheet").innerHTML = `${head("Settings")}
     <div class="scroll">
       <div class="sect">Lot sizes</div>
@@ -288,6 +290,14 @@ function renderSettings(error = "") {
       <div class="sect">Data for your future EA</div>
       <p class="hint">Every signal, its updates, the market price when it arrived and how it played out, as a CSV file.</p>
       <div class="btns"><button class="btn" data-action="export">Export EA data</button>${exportResult && exportResult.ok ? '<button class="btn" data-action="open-exports">Open folder</button>' : ""}</div>${exp}
+      <div class="sect">Backups</div>
+      <p class="hint">Once a day, a copy of your signal history goes to this folder (the last 14 are kept). Your Telegram login is never included.</p>
+      <div class="setlist num">
+        <div class="it"><span>Folder</span><span class="inline-input"><input id="backup-dir" style="width:280px;text-align:left" value="${esc(bk.dir || "")}" placeholder="a folder, e.g. on OneDrive"><button class="chip" data-action="save-backup-dir">Save</button></span></div>
+        <div class="it"><span>Last backup</span><span class="v">${bk.last_at ? fmtTime(bk.last_at) : "not yet"}</span></div>
+      </div>
+      ${bk.error ? `<div class="error">${esc(bk.error)}</div>` : ""}${backupResult ? `<div class="hint">${esc(backupResult)}</div>` : ""}
+      <div class="btns"><button class="btn" data-action="backup-now">Back up now</button><button class="btn" data-action="open-backups">Open folder</button></div>
       <div class="error">${esc(error)}</div>
     </div>`;
 }
@@ -492,7 +502,7 @@ document.addEventListener("click", async (e) => {
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
     case "open-review": case "review-banner": return openSheet("review");
-    case "open-settings": exportResult = null; return openSheet("settings");
+    case "open-settings": exportResult = null; backupResult = ""; return openSheet("settings");
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
     case "confirm-order": {
@@ -558,6 +568,31 @@ document.addEventListener("click", async (e) => {
       return renderSettings();
     }
     case "open-exports": return api.open_exports();
+    case "save-backup-dir": {
+      const r = await api.set_backup_dir($("backup-dir").value);
+      backupResult = r.ok ? "Backup folder saved." : "";
+      await refresh();
+      return renderSettings(r.ok ? "" : r.error);
+    }
+    case "backup-now": {
+      if (busy) return;
+      busy = true;
+      t.disabled = true;
+      t.textContent = "Backing up…";
+      let r;
+      try {
+        r = await api.backup_now();
+      } finally {
+        busy = false;
+      }
+      backupResult = r.ok ? `Backed up to ${r.path}` : "";
+      await refresh();
+      return renderSettings(r.ok ? "" : r.error);
+    }
+    case "open-backups": {
+      const r = await api.open_backups();
+      return r.ok ? undefined : renderSettings(r.error);
+    }
     case "practice-send": return sendPractice();
   }
 });

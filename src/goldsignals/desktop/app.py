@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from goldsignals.backup import backup_data, default_backup_dir, due
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
@@ -71,6 +72,7 @@ class Bridge:
         self._closing = False
         self._quitting = False  # set by the tray's Quit: then closing the window really quits
         self._startup = Startup(self._config_path)
+        self._backup_error: str | None = None
         self._window = None
         self._engine = None
         self._conn = None
@@ -83,6 +85,7 @@ class Bridge:
         self._open(None)
         if start_poller:
             threading.Thread(target=self._poll_forever, daemon=True, name='gold-signals-mt5').start()
+            threading.Thread(target=self._backup_forever, daemon=True, name='gold-signals-backup').start()
 
     # --- plumbing ----------------------------------------------------------------------------
 
@@ -241,6 +244,28 @@ class Bridge:
         if self._paused:
             self.setup_cancel()
 
+    def _backup_dir(self) -> Path | None:
+        with self._lock:
+            chosen = get_setting(self._settings_conn, "backup_dir")
+        return Path(chosen) if chosen else default_backup_dir()
+
+    def _backup_if_due(self) -> bool:
+        """Back up when the last backup is a day old (or there's none). True if one was made."""
+        with self._lock:
+            last = get_setting(self._settings_conn, "last_backup_at")
+        if not due(last, datetime.now(UTC)) or self._backup_dir() is None:
+            return False
+        return self.backup_now()["ok"]
+
+    def _backup_forever(self) -> None:
+        time.sleep(60)  # let the app start first
+        while not self._closing:
+            try:
+                self._backup_if_due()
+            except Exception:
+                log.exception("scheduled backup failed")
+            time.sleep(30 * 60)
+
     def _close(self) -> None:
         self._closing = True
         with self._lifecycle:
@@ -250,8 +275,12 @@ class Bridge:
 
     def state(self) -> dict:
         s = self._api.state()
+        folder = self._backup_dir()
+        with self._lock:
+            last_backup = get_setting(self._settings_conn, "last_backup_at")
         s.update({"mode": self._mode, "setup": self._setup.status(), "select": self._select,
-                  "start_with_windows": self._startup.is_enabled()})
+                  "start_with_windows": self._startup.is_enabled(),
+                  "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
         self._select = None
         return s
 
@@ -325,6 +354,41 @@ class Bridge:
         folder = self._settings().data_dir / "exports"
         folder.mkdir(parents=True, exist_ok=True)
         os.startfile(folder)  # Windows Explorer
+        return {"ok": True}
+
+    def backup_now(self):
+        folder = self._backup_dir()
+        if folder is None:
+            return {"ok": False, "error": "Choose a backup folder first (this PC has no OneDrive folder)."}
+        try:
+            path = backup_data(self._settings().data_dir, folder, datetime.now(UTC))
+        except Exception as e:
+            self._backup_error = f"The last backup failed: {e}"
+            log.exception("backup failed")
+            return {"ok": False, "error": self._backup_error}
+        self._backup_error = None
+        with self._lock:
+            set_setting(self._settings_conn, "last_backup_at", datetime.now(UTC).isoformat())
+        return {"ok": True, "path": str(path)}
+
+    def set_backup_dir(self, path):
+        folder = Path(str(path)).expanduser()
+        if not folder.is_absolute():
+            return {"ok": False, "error": "Give the full path of a folder, e.g. D:\\Backups\\Gold Signals."}
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return {"ok": False, "error": f"Couldn't use that folder: {e}"}
+        with self._lock:
+            set_setting(self._settings_conn, "backup_dir", str(folder))
+        return {"ok": True}
+
+    def open_backups(self):
+        folder = self._backup_dir()
+        if folder is None:
+            return {"ok": False, "error": "No backup folder yet."}
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
         return {"ok": True}
 
     def set_start_with_windows(self, on):

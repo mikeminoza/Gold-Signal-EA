@@ -68,6 +68,18 @@ logged in, it connects by itself:
   trade played out: best and worst price, and when the SL or first TP was hit, over up to 48 hours. Settings ›
   **Export EA data** saves it all as a CSV in `data/exports/`.
 
+### Backups
+
+Once a day (and about a minute after the app starts, if the last backup is over a day old), Gold Signals saves a copy
+of the `data` folder to **`OneDrive\Gold Signals backups\`**, one zip per backup, keeping the last 14.
+- **Included:** every database (copied safely even while the app is running), plus photos and EA exports.
+- **Never included:** your Telegram login (`user.session`) and the logs.
+- **Settings › Backups:** the folder (you can change it), the last backup time, **Back up now** and **Open folder**.
+
+**To restore:** quit Gold Signals from the tray icon, unzip a backup into the `data` folder (replacing the files), and
+start the app again. Then sign in to Telegram once more (Settings › Set up Telegram), because the login isn't in
+backups.
+
 Each Telegram group gets its own database (`data/gold-<group id>.db`). Risk, balance and preferences live in
 `data/app.db` and are shared by every group and mode. Don't run the command-line `run` and the app at the same time:
 both use the same Telegram session.

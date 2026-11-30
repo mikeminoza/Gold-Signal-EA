@@ -329,3 +329,24 @@ def test_single_instance():  # review2 I9
     again = acquire(name)
     assert again is not None
     release(again)
+
+
+def test_backup_now_and_when_due(tmp_path):
+    b, _ = trading_bridge(tmp_path)
+    b.practice_post(GOLD)
+    assert b.set_backup_dir(str(tmp_path / "backups"))["ok"] is True
+    r = b.backup_now()
+    assert r["ok"] is True and (tmp_path / "backups").exists()
+    state = b.state()["backup"]
+    assert state["dir"] == str(tmp_path / "backups") and state["last_at"] is not None and state["error"] is None
+    assert b._backup_if_due() is False  # just backed up: not due again for a day
+    assert len(list((tmp_path / "backups").glob("GoldSignals-backup-*.zip"))) == 1
+
+
+def test_backup_without_a_folder_explains(tmp_path, monkeypatch):
+    import goldsignals.desktop.app as app_module
+
+    monkeypatch.setattr(app_module, "default_backup_dir", lambda: None)
+    b, _ = trading_bridge(tmp_path)
+    r = b.backup_now()
+    assert r["ok"] is False and "folder" in r["error"]
