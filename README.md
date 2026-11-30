@@ -7,7 +7,9 @@ without your confirmation. It also collects the data for building your own EA la
 
 Design documents are in `docs/superpowers/specs/`.
 
-## Install on a new PC (or another laptop)
+## Install on another computer (desktop or laptop)
+
+The same steps work on any Windows computer.
 
 **You need:**
 - Windows 10 or 11
@@ -36,12 +38,12 @@ straight away, without any keys.
 ```
 
 **Worth knowing:**
-- **Your data isn't in the repo,** on purpose: history, settings and the Telegram login stay on each PC (`data/`). A
-  new PC starts fresh.
-- **To bring your history to the new PC:** if it uses the same OneDrive account, unzip the newest file from
+- **Your data isn't in the repo,** on purpose: history, settings and the Telegram login stay on each computer (`data/`). A
+  new computer starts fresh.
+- **To bring your history to the new computer:** if it uses the same OneDrive account, unzip the newest file from
   `OneDrive\Gold Signals backups\` into the new `data` folder before opening the app. Then sign in to Telegram again
   (Settings › Set up Telegram), because the login isn't in backups.
-- **Two PCs at once is fine for reading signals:** each keeps its own copy. But **place MT5 orders from one PC only**,
+- **Two computers at once is fine for reading signals:** each keeps its own copy. But **place MT5 orders from one only**,
   so the same signal can't be ordered twice.
 - **If something goes wrong,** the details are in `data\logs\desktop.log`.
 
