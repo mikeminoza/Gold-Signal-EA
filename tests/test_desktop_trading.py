@@ -13,7 +13,7 @@ class FakeMt5:
     def __init__(self, state="ready", bid=2646.8, ask=2647.0, demo=True, result=None):
         self.state, self.bid, self.ask = state, bid, ask
         self.account = dict(ACCOUNT, demo=demo)
-        self.result = result or {"ok": True, "ticket": 777001, "price": ask}
+        self.result = result or {"ok": True, "ticket": 777001, "price": ask, "volume": 0.01}
         self.orders = []
 
     def status(self):
@@ -33,8 +33,8 @@ async def add(pipe, mid, text, minutes_ago=0, reply_to=None):
     await pipe.on_message(RawMessage(mid, T0 - timedelta(minutes=minutes_ago), text, reply_to=reply_to), alert=False)
 
 
-def make(conn, settings, mt5):
-    return DesktopApi(conn, settings, now=lambda: T0, mt5=mt5, market=mt5.price, mt5_status=mt5.status)
+def make(conn, settings, mt5, now=lambda: T0, practice=False):
+    return DesktopApi(conn, settings, now=now, mt5=mt5, market=mt5.price, mt5_status=mt5.status, practice=practice)
 
 
 async def test_signal_rows_carry_live_entry_check(conn, settings, pipe):
@@ -76,8 +76,8 @@ async def test_place_order_records_and_warns_next_time(conn, settings, pipe):
     await add(pipe, 1, SIG)
     mt5 = FakeMt5()
     api = make(conn, settings, mt5)
-    r = api.place_order(1, 0.01)
-    assert r == {"ok": True, "ticket": 777001, "price": 2647.0}
+    r = api.place_order(1, 0.01, api.prepare_order(1)["confirm"])
+    assert r == {"ok": True, "ticket": 777001, "price": 2647.0, "volume": 0.01}
     assert mt5.orders == [("buy", 0.01, 2640.0, 2660.0, "Gold Signals #1")]
     assert api.state()["signals"][0]["orders"][0]["ticket"] == 777001
     assert "already placed" in " ".join(api.prepare_order(1)["warnings"])
@@ -87,16 +87,16 @@ async def test_place_order_respects_max_lot(conn, settings, pipe):
     await add(pipe, 1, SIG)
     mt5 = FakeMt5()
     api = make(conn, settings, mt5)
-    r = api.place_order(1, 0.5)
+    r = api.place_order(1, 0.5, api.prepare_order(1)["confirm"])
     assert r["ok"] is False and "max lot" in r["error"] and mt5.orders == []
     assert api.set_max_lot(1.0)["ok"] is True
-    assert api.place_order(1, 0.5)["ok"] is True
+    assert api.place_order(1, 0.5, api.prepare_order(1)["confirm"])["ok"] is True
 
 
 async def test_broker_rejection_not_recorded(conn, settings, pipe):
     await add(pipe, 1, SIG)
     api = make(conn, settings, FakeMt5(result={"ok": False, "error": "MT5 refused the order: No money"}))
-    assert api.place_order(1, 0.01)["ok"] is False
+    assert api.place_order(1, 0.01, api.prepare_order(1)["confirm"])["ok"] is False
     assert api.state()["signals"][0]["orders"] == []
 
 
@@ -112,3 +112,98 @@ async def test_export_ea_data(conn, settings, pipe, tmp_path):
     r = make(conn, settings, FakeMt5()).export_ea(tmp_path / "exports")
     assert r["ok"] is True and r["rows"] == 1
     assert next(csv.DictReader(open(r["path"], encoding="utf-8")))["direction"] == "buy"
+
+
+
+# --- review round 2 ----------------------------------------------------------------------------
+
+async def test_place_refuses_when_the_signal_changed_after_confirming(conn, settings, pipe):  # C1
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    confirm = api.prepare_order(1)["confirm"]
+    await pipe.on_edit(RawMessage(1, T0, "Gold sell now @ 2648-2650\nSL: 2655\nTP1: 2630", edit_date=T0))
+    mt5.bid, mt5.ask = 2649.0, 2649.2
+    r = api.place_order(1, 0.01, confirm)
+    assert r["ok"] is False and r["changed"] is True and mt5.orders == []
+    assert r["prepared"]["order"]["direction"] == "sell"  # the fresh order, to review again
+
+
+async def test_place_refuses_when_the_account_changed(conn, settings, pipe):  # C1
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    confirm = api.prepare_order(1)["confirm"]
+    mt5.account = dict(mt5.account, login="•••999", demo=False)
+    assert api.place_order(1, 0.01, confirm)["changed"] is True and mt5.orders == []
+
+
+async def test_place_refuses_a_stale_confirmation_or_moved_price(conn, settings, pipe):  # C1
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    clock = [T0]
+    api = make(conn, settings, mt5, now=lambda: clock[0])
+    confirm = api.prepare_order(1)["confirm"]
+    clock[0] = T0 + timedelta(seconds=61)
+    assert api.place_order(1, 0.01, confirm)["changed"] is True
+    clock[0] = T0
+    confirm = api.prepare_order(1)["confirm"]
+    mt5.ask, mt5.bid = 2649.6, 2649.4  # moved $2.60
+    assert api.place_order(1, 0.01, confirm)["changed"] is True and mt5.orders == []
+
+
+async def test_place_without_confirmation_is_refused(conn, settings, pipe):  # C1
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    assert make(conn, settings, mt5).place_order(1, 0.01, None)["ok"] is False and mt5.orders == []
+
+
+async def test_moved_sl_stops_a_dead_signal(conn, settings, pipe):  # C2
+    await add(pipe, 1, SIG)
+    await add(pipe, 2, "Move SL to 2648", reply_to=1)
+    r = make(conn, settings, FakeMt5(bid=2646.0, ask=2646.2)).prepare_order(1)
+    assert r["ok"] is False and "past the SL" in r["error"]
+
+
+async def test_moved_sl_is_sent_and_announced(conn, settings, pipe):  # C2
+    await add(pipe, 1, SIG)
+    await add(pipe, 2, "Move SL to 2648", reply_to=1)
+    r = make(conn, settings, FakeMt5(bid=2651.8, ask=2652.0)).prepare_order(1)
+    assert r["order"]["sl"] == 2648.0 and "moved the SL" in " ".join(r["warnings"])
+
+
+async def test_breakeven_means_the_entry_middle(conn, settings, pipe):  # C2
+    await add(pipe, 1, SIG)
+    await add(pipe, 2, "Move SL to BE", reply_to=1)
+    r = make(conn, settings, FakeMt5(bid=2651.8, ask=2652.0)).prepare_order(1)
+    assert r["order"]["sl"] == 2647.5
+
+
+async def test_lot_is_sized_at_the_live_price(conn, settings, pipe):  # I3
+    from goldsignals.db import set_setting
+
+    await add(pipe, 1, SIG)
+    set_setting(conn, "risk_pct", "2")
+    r = make(conn, settings, FakeMt5(bid=2659.8, ask=2660.0)).prepare_order(1)
+    assert r["order"]["lots"] == 0.01 and r["risk"] == {"amount": 20.0, "pct": 2.0, "fits": True}
+
+
+async def test_pending_signals_are_not_one_click(conn, settings, pipe):  # I4
+    await add(pipe, 1, "Gold buy limit @ 2640-2642\nSL: 2632\nTP: Open")
+    api = make(conn, settings, FakeMt5(bid=2649.8, ask=2650.0))
+    assert "LIMIT" in api.prepare_order(1)["error"]
+    assert api.state()["signals"][0]["check"] is None
+
+
+async def test_practice_signals_only_on_demo(conn, settings, pipe):  # I5
+    await add(pipe, 1, SIG)
+    r = make(conn, settings, FakeMt5(demo=False), practice=True).prepare_order(1)
+    assert r["ok"] is False and "DEMO" in r["error"]
+    assert make(conn, settings, FakeMt5(demo=True), practice=True).prepare_order(1)["ok"] is True
+
+
+async def test_partial_fill_is_recorded_with_its_volume(conn, settings, pipe):  # I2
+    await add(pipe, 1, SIG)
+    api = make(conn, settings, FakeMt5(result={"ok": True, "ticket": 5, "price": 2647.0, "volume": 0.01, "partial": True}))
+    assert api.place_order(1, 0.01, api.prepare_order(1)["confirm"])["ok"] is True
+    assert api.state()["signals"][0]["orders"][0]["lots"] == 0.01

@@ -143,7 +143,8 @@ class Bridge:
                 self._conn = connect(self._db_path, shared=True)
                 api = DesktopApi(self._conn, settings, status_source=self._status,
                                  settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
-                                 market=lambda: self._price, mt5_status=lambda: self._mt5_status)
+                                 market=lambda: self._price, mt5_status=lambda: self._mt5_status,
+                                 practice=(mode == "practice"))
                 self._api, self._mode, self._practice, self._paused = api, mode, None, False
                 if mode == "practice":
                     self._practice = Pipeline(self._conn, settings, self._notifier(self._settings_conn, api),
@@ -294,8 +295,8 @@ class Bridge:
     def prepare_order(self, message_id):
         return self._api.prepare_order(message_id)
 
-    def place_order(self, message_id, lots):
-        return self._api.place_order(message_id, lots)
+    def place_order(self, message_id, lots, confirm=None):
+        return self._api.place_order(message_id, lots, confirm)
 
     def lot_for_fill(self, message_id, fill_price):
         return self._api.lot_for_fill(message_id, fill_price)

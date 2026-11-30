@@ -264,7 +264,7 @@ def test_place_order_through_the_bridge(tmp_path):
     b, _ = trading_bridge(tmp_path, link)
     b.practice_post(GOLD)
     assert b.prepare_order(1)["order"]["lots"] == 0.01
-    assert b.place_order(1, 0.01) == {"ok": True, "ticket": 9001, "price": 2647.0}
+    assert b.place_order(1, 0.01, b.prepare_order(1)["confirm"]) == {"ok": True, "ticket": 9001, "price": 2647.0}
     assert link.placed == [("buy", 0.01, 2640.0, None)]
 
 
