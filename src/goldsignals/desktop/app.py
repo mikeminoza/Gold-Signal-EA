@@ -15,12 +15,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from goldsignals.config import ConfigError, Settings, load_settings
-from goldsignals.db import connect
+from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.setup import SetupFlow
 from goldsignals.pipeline import Pipeline
+from goldsignals.service import live_db_path
 
 log = logging.getLogger(__name__)
 UI = Path(__file__).with_name("ui") / "index.html"
@@ -36,13 +37,24 @@ class Bridge:
         toaster=None,
         engine_factory: Callable[..., Engine] = Engine,
         clipboard: Callable[[str], None] = set_clipboard,
+        setup_client_factory=None,
     ):
         self._config_path = Path(config_path)
         self._ensure_config()
         self._toaster = toaster
         self._engine_factory = engine_factory
         self._clipboard = clipboard
-        self._setup = SetupFlow(self._config_path)
+        factory = {'client_factory': setup_client_factory} if setup_client_factory else {}
+        self._setup = SetupFlow(self._config_path, **factory)
+        self._lifecycle = threading.RLock()  # one start / stop / switch at a time (double clicks)
+        self._lock = threading.RLock()  # guards the shared SQLite connections
+        self._paused = False
+        data_dir = self._settings().data_dir
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self._settings_db = data_dir / 'app.db'  # risk, balance, preferences: the same in every mode and group
+        self._settings_conn = connect(self._settings_db, shared=True)
+        self._carry_over_settings(data_dir)
+        self._db_path: Path | None = None
         self._window = None
         self._engine = None
         self._conn = None
@@ -71,30 +83,70 @@ class Bridge:
         except ConfigError:  # not set up yet: practice mode still works
             return Settings(api_id=0, api_hash="", bot_token="", group=None, data_dir=self._config_path.parent / "data")
 
+    def _carry_over_settings(self, data_dir: Path) -> None:
+        """Once: copy risk / balance / preferences set before app.db existed (they lived per database)."""
+        for key in ("risk_pct", "balance", "bring_to_front"):
+            if get_setting(self._settings_conn, key) is not None:
+                continue
+            for old in [data_dir / "practice.db", *sorted(data_dir.glob("gold*.db"))]:
+                if not old.exists():
+                    continue
+                conn = connect(old)
+                try:
+                    value = get_setting(conn, key)
+                finally:
+                    conn.close()
+                if value is not None:
+                    set_setting(self._settings_conn, key, value)
+                    break
+
     def _notifier(self, conn, api: DesktopApi) -> DesktopNotifier:
         return DesktopNotifier(self._toaster, conn, on_new_signal=api.note_new_signal,
                                bring_to_front=self._bring_to_front, on_click=self._clicked)
 
-    def _open(self, mode: str | None) -> None:
-        """Switch to live (the real group) or practice, closing whatever was open."""
+    def _stop_engine(self) -> None:
         if self._engine is not None:
-            self._engine.stop()
+            self._engine.stop()  # waits for the reader to disconnect (releases the Telegram session)
             self._engine = None
-        if self._conn is not None:
-            self._conn.close()
-        settings = self._settings()
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        mode = mode or ("live" if self._setup.status()["ready"] else "practice")
-        self._conn = connect(settings.data_dir / ("gold.db" if mode == "live" else "practice.db"), shared=True)
-        api = DesktopApi(self._conn, settings, status_source=self._status)
-        self._api, self._mode, self._practice = api, mode, None
-        if mode == "live":
-            self._engine = self._engine_factory(live_serve(settings, lambda conn: self._notifier(conn, api)))
-            self._engine.start()
-        else:
-            self._practice = Pipeline(self._conn, settings, self._notifier(self._conn, api))
+
+    def _open(self, mode: str | None) -> None:
+        """Switch to live (the group's own database) or practice, closing whatever was open."""
+        with self._lifecycle:
+            self._stop_engine()
+            settings = self._settings()
+            settings.data_dir.mkdir(parents=True, exist_ok=True)
+            ready = self._setup.status()["ready"]
+            mode = mode or ("live" if ready else "practice")
+            if mode == "live" and not ready:
+                mode = "practice"
+            with self._lock:  # no window call is using the old connection while it closes
+                if self._conn is not None:
+                    self._conn.close()
+                self._db_path = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
+                self._conn = connect(self._db_path, shared=True)
+                api = DesktopApi(self._conn, settings, status_source=self._status,
+                                 settings_conn=self._settings_conn, lock=self._lock)
+                self._api, self._mode, self._practice, self._paused = api, mode, None, False
+                if mode == "practice":
+                    self._practice = Pipeline(self._conn, settings, self._notifier(self._settings_conn, api),
+                                              settings_conn=self._settings_conn)
+            if mode == "live":
+                self._engine = self._engine_factory(live_serve(
+                    settings, lambda conn: self._notifier(conn, api),
+                    db_path=self._db_path, settings_db=self._settings_db,
+                ))
+                self._engine.start()
+
+    def _pause_for_setup(self) -> None:
+        """Setup talks to Telegram with the same session file as the reader, so the reader steps aside."""
+        with self._lifecycle:
+            if self._engine is not None:
+                self._stop_engine()
+                self._paused = True
 
     def _status(self) -> dict:
+        if self._paused:
+            return {"state": "paused", "detail": "Paused while you set up Telegram", "group": None}
         if self._mode == "practice" or self._engine is None:
             return {"state": "not_set_up", "detail": "", "group": None}
         return dict(self._engine.status)
@@ -168,27 +220,33 @@ class Bridge:
         return {"ok": True, "kind": kind}
 
     def set_mode(self, mode):
-        if mode == "live" and not self._setup.status()["ready"]:
-            return {"ok": False, "error": "Set up Telegram first, then switch to Live."}
         if mode not in ("live", "practice"):
             return {"ok": False, "error": "Unknown mode."}
-        if mode != self._mode:
-            self._open(mode)
+        with self._lifecycle:
+            if mode == "live" and not self._setup.status()["ready"]:
+                return {"ok": False, "error": "Set up Telegram first, then switch to Live."}
+            if mode != self._mode or (mode == "live" and self._engine is None):
+                self._open(mode)
         return {"ok": True}
 
     def setup_save_keys(self, api_id, api_hash):
+        self._pause_for_setup()
         return self._run(self._setup.save_api_keys(api_id, api_hash))
 
     def setup_send_code(self, phone):
+        self._pause_for_setup()
         return self._run(self._setup.send_code(phone))
 
     def setup_sign_in(self, code):
+        self._pause_for_setup()
         return self._run(self._setup.sign_in(code))
 
     def setup_password(self, password):
+        self._pause_for_setup()
         return self._run(self._setup.sign_in_password(password))
 
     def setup_groups(self):
+        self._pause_for_setup()
         return self._run(self._setup.list_groups())
 
     def setup_choose_group(self, group_id):
@@ -196,6 +254,14 @@ class Bridge:
         self._run(self._setup.close())  # release the Telegram session file for the reader
         self._open("live")
         return result
+
+    def setup_cancel(self):
+        """The setup sheet closed without finishing: release Telegram and resume whatever can run."""
+        self._run(self._setup.close())
+        with self._lifecycle:
+            if self._paused or (self._mode == "live" and self._engine is None):
+                self._open(None)
+        return {"ok": True}
 
 
 def _setup_logging(data_dir: Path) -> None:

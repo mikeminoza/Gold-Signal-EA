@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -38,6 +39,17 @@ def require_group(settings: Settings) -> int | str:
     if settings.group is None:
         raise SystemExit("No group chosen yet.")
     return settings.group
+
+
+def live_db_path(settings: Settings) -> Path:
+    """Each group gets its own database: Telegram numbers messages per group, so two groups can't share one."""
+    group = settings.group
+    if group is None:
+        return settings.data_dir / "gold.db"
+    if isinstance(group, int):
+        return settings.data_dir / f"gold-{abs(group)}.db"
+    safe = re.sub(r"[^A-Za-z0-9_]", "", str(group))
+    return settings.data_dir / f"gold-{safe}.db"
 
 
 def photos_dir(settings: Settings) -> Path | None:

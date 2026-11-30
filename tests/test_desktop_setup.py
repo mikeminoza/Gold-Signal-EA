@@ -60,7 +60,7 @@ async def test_full_setup_writes_env_and_config(tmp_path):
     assert (await f.send_code("+639171234567"))["ok"] is True
     assert await f.sign_in("12345") == {"ok": True, "name": "Mike"}
     groups = await f.list_groups()
-    assert groups == [{"id": -1001, "name": "Gold VIP Signals"}, {"id": -1002, "name": "News channel"}]
+    assert groups == {"ok": True, "groups": [{"id": -1001, "name": "Gold VIP Signals"}, {"id": -1002, "name": "News channel"}]}
     assert f.choose_group(-1001) == {"ok": True}
     assert f.status() == {"has_keys": True, "logged_in": True, "group": -1001, "ready": True}
     s = load_settings(tmp_path / "config.toml", tmp_path / ".env")
@@ -106,3 +106,48 @@ async def test_close_disconnects(tmp_path):
     client = f._client
     await f.close()
     assert client.disconnected is True
+
+
+class RealisticClient(FakeClient):
+    """Like Telethon: the session file appears as soon as the client is built, before any sign-in."""
+
+    def __init__(self, session_path, script):
+        super().__init__(session_path, script)
+        session_path.with_suffix(".session").write_text("created-on-construct")
+
+
+def realistic_flow(tmp_path, script="ok"):
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "config.toml").write_text('group = ""\n', encoding="utf-8")
+    return SetupFlow(tmp_path / "config.toml", client_factory=lambda api_id, api_hash, session: RealisticClient(session, script))
+
+
+async def test_session_file_alone_does_not_mean_logged_in(tmp_path):  # review C1
+    f = realistic_flow(tmp_path)
+    await f.save_api_keys("123456", HASH)
+    await f.send_code("+639171234567")
+    assert SetupFlow(tmp_path / "config.toml").status()["logged_in"] is False
+    await f.sign_in("12345")
+    assert SetupFlow(tmp_path / "config.toml").status()["logged_in"] is True
+
+
+async def test_unexpected_errors_become_messages(tmp_path):  # review I4
+    class Flooding(FakeClient):
+        async def sign_in(self, **kwargs):
+            raise errors.FloodWaitError(request=None, capture=30)
+
+        async def iter_dialogs(self):
+            raise ConnectionError("network down")
+            yield  # pragma: no cover
+
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "config.toml").write_text('group = ""\n', encoding="utf-8")
+    f = SetupFlow(tmp_path / "config.toml", client_factory=lambda a, h, s: Flooding(s, "ok"))
+    await f.save_api_keys("123456", HASH)
+    await f.send_code("+639171234567")
+    r = await f.sign_in("12345")
+    assert r["ok"] is False and "30 seconds" in r["error"]
+    r = await f.sign_in_password("x")
+    assert r["ok"] is False
+    g = await f.list_groups()
+    assert g["ok"] is False and "internet" in g["error"].lower()

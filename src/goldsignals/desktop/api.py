@@ -46,19 +46,22 @@ class DesktopApi:
         settings: Settings,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         status_source: Callable[[], dict] | None = None,
+        settings_conn: sqlite3.Connection | None = None,
+        lock: threading.RLock | None = None,
     ):
         self.conn = conn
         self.settings = settings
         self.now = now
         self.status_source = status_source
-        self._lock = threading.RLock()
+        self.settings_conn = settings_conn or conn  # risk, balance and preferences (shared by every mode)
+        self._lock = lock or threading.RLock()
         self._new: set[int] = set()
 
     # --- reading ---------------------------------------------------------------------------
 
     def _signal_row(self, stored: StoredSignal) -> dict:
         s = stored.signal
-        lot = current_lot(self.conn, self.settings, s)
+        lot = current_lot(self.settings_conn, self.settings, s)
         updates = linked_updates(self.conn, stored.message_id)
         latest = updates[-1] if updates else None
         return {
@@ -138,9 +141,9 @@ class DesktopApi:
 
     def _settings(self) -> dict:
         return {
-            "risk_pct": current_risk_pct(self.conn, self.settings),
-            "balance": current_balance(self.conn, self.settings),
-            "bring_to_front": get_setting(self.conn, "bring_to_front") == "1",
+            "risk_pct": current_risk_pct(self.settings_conn, self.settings),
+            "balance": current_balance(self.settings_conn, self.settings),
+            "bring_to_front": get_setting(self.settings_conn, "bring_to_front") == "1",
         }
 
     # --- actions ---------------------------------------------------------------------------
@@ -160,7 +163,7 @@ class DesktopApi:
         if not (math.isfinite(pct) and RISK_MIN <= pct <= RISK_MAX):
             return {"ok": False, "error": f"Risk must be between {RISK_MIN:g} and {RISK_MAX:g}% of your balance."}
         with self._lock:
-            set_setting(self.conn, "risk_pct", str(round(pct, 2)))
+            set_setting(self.settings_conn, "risk_pct", str(round(pct, 2)))
         return {"ok": True, "risk_pct": round(pct, 2)}
 
     def set_balance(self, value) -> dict:
@@ -171,12 +174,12 @@ class DesktopApi:
         if not (math.isfinite(amount) and amount > 0):
             return {"ok": False, "error": "Balance must be a positive number, e.g. 1000."}
         with self._lock:
-            set_setting(self.conn, "balance", str(amount))
+            set_setting(self.settings_conn, "balance", str(amount))
         return {"ok": True, "balance": amount}
 
     def set_bring_to_front(self, on: bool) -> dict:
         with self._lock:
-            set_setting(self.conn, "bring_to_front", "1" if on else "0")
+            set_setting(self.settings_conn, "bring_to_front", "1" if on else "0")
         return {"ok": True}
 
     # --- the NEW badge -----------------------------------------------------------------------

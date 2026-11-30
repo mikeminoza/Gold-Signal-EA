@@ -84,14 +84,16 @@ class Pipeline:
         settings: Settings,
         notifier: Notifier,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        settings_conn: sqlite3.Connection | None = None,
     ):
         self.conn = conn
         self.settings = settings
         self.notifier = notifier
         self.now = now
+        self.settings_conn = settings_conn or conn  # where risk / balance live
 
     def _lot(self, signal: Signal) -> LotResult | None:
-        return current_lot(self.conn, self.settings, signal)
+        return current_lot(self.settings_conn, self.settings, signal)
 
     # --- alerting --------------------------------------------------------------------------
 

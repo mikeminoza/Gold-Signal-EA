@@ -43,6 +43,19 @@ def update_config_value(path: Path, key: str, toml_value: str) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _friendly(e: Exception) -> str:
+    """A message for errors without a specific one."""
+    from telethon import errors
+
+    if isinstance(e, errors.FloodWaitError):
+        return f"Telegram asks you to wait {e.seconds} seconds before trying again."
+    if isinstance(e, (OSError, ConnectionError)):
+        return "Couldn't reach Telegram. Check your internet connection."
+    if isinstance(e, errors.RPCError):
+        return f"Telegram said: {e.message if hasattr(e, 'message') else e}"
+    return f"Something went wrong: {e}"
+
+
 def _default_client(api_id: int, api_hash: str, session: Path):
     from telethon import TelegramClient
 
@@ -72,6 +85,10 @@ class SetupFlow:
     def _session(self) -> Path:
         return self._data_dir() / "user"
 
+    def _marker(self) -> Path:
+        """Written only after a sign-in succeeds: Telethon creates the .session file before that."""
+        return self._data_dir() / "user.authorized"
+
     def _keys(self) -> tuple[int, str] | None:
         env = dotenv_values(self.env_path) if self.env_path.exists() else {}
         api_id, api_hash = (env.get("TG_API_ID") or "").strip(), (env.get("TG_API_HASH") or "").strip()
@@ -85,7 +102,7 @@ class SetupFlow:
 
     def status(self) -> dict:
         has_keys = self._keys() is not None
-        logged_in = self._session().with_suffix(".session").exists()
+        logged_in = self._session().with_suffix(".session").exists() and self._marker().exists()
         group = self._group()
         return {"has_keys": has_keys, "logged_in": logged_in, "group": group, "ready": has_keys and logged_in and group is not None}
 
@@ -97,6 +114,8 @@ class SetupFlow:
             return {"ok": False, "error": "The api_id is a number, like 1234567."}
         if not _HASH_RE.match(api_hash):
             return {"ok": False, "error": "The api_hash is 32 letters and digits, copied from my.telegram.org."}
+        if self._keys() != (int(api_id), api_hash):
+            self._marker().unlink(missing_ok=True)  # different keys: sign in again
         update_env_file(self.env_path, {"TG_API_ID": api_id, "TG_API_HASH": api_hash})
         await self.close()  # new keys need a new client
         return {"ok": True}
@@ -124,8 +143,8 @@ class SetupFlow:
             return {"ok": False, "error": "Telegram didn't accept the api_id / api_hash. Check them on my.telegram.org."}
         except errors.FloodWaitError as e:
             return {"ok": False, "error": f"Telegram asks you to wait {e.seconds} seconds before trying again."}
-        except OSError:
-            return {"ok": False, "error": "Couldn't reach Telegram. Check your internet connection."}
+        except Exception as e:
+            return {"ok": False, "error": _friendly(e)}
         self._phone, self._phone_code_hash = phone, sent.phone_code_hash
         return {"ok": True}
 
@@ -141,7 +160,9 @@ class SetupFlow:
             return {"ok": False, "error": "That code isn't right. Check the code Telegram sent you."}
         except errors.PhoneCodeExpiredError:
             return {"ok": False, "error": "That code has expired. Send a new one."}
-        return {"ok": True, "name": getattr(me, "first_name", "") or ""}
+        except Exception as e:
+            return {"ok": False, "error": _friendly(e)}
+        return self._signed_in(me)
 
     async def sign_in_password(self, password: str) -> dict:
         from telethon import errors
@@ -151,15 +172,26 @@ class SetupFlow:
             me = await client.sign_in(password=password)
         except errors.PasswordHashInvalidError:
             return {"ok": False, "error": "That password isn't right. It's your Telegram 2-step verification password."}
+        except Exception as e:
+            return {"ok": False, "error": _friendly(e)}
+        return self._signed_in(me)
+
+    def _signed_in(self, me) -> dict:
+        self._marker().write_text("signed in", encoding="utf-8")
         return {"ok": True, "name": getattr(me, "first_name", "") or ""}
 
-    async def list_groups(self) -> list[dict]:
-        client = await self._connected()
-        return [
-            {"id": d.id, "name": d.name}
-            async for d in client.iter_dialogs()
-            if d.is_group or d.is_channel
-        ]
+    async def list_groups(self) -> dict:
+        from telethon import errors
+
+        try:
+            client = await self._connected()
+            groups = [{"id": d.id, "name": d.name} async for d in client.iter_dialogs() if d.is_group or d.is_channel]
+        except (errors.AuthKeyUnregisteredError, errors.UnauthorizedError):
+            self._marker().unlink(missing_ok=True)
+            return {"ok": False, "needs_login": True, "error": "Telegram needs you to sign in again."}
+        except Exception as e:
+            return {"ok": False, "error": _friendly(e)}
+        return {"ok": True, "groups": groups}
 
     def choose_group(self, group_id: int) -> dict:
         update_config_value(self.config_path, "group", f'"{int(group_id)}"')

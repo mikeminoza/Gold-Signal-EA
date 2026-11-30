@@ -8,12 +8,13 @@ import sqlite3
 import threading
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from goldsignals.config import Settings
 from goldsignals.db import connect, last_message_id
 from goldsignals.models import FollowUp, Ignored, RawMessage, Signal, Unreadable
 from goldsignals.pipeline import Notifier, Pipeline
-from goldsignals.service import connected_user, photos_dir, read_group, require_group
+from goldsignals.service import connected_user, live_db_path, photos_dir, read_group, require_group
 from goldsignals.supervisor import keep_running
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class Engine(threading.Thread):
         self.status: dict = {"state": "stopped", "detail": "", "group": None}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
+        self._stopping = False
 
     def set_status(self, state: str, detail: str = "", group: str | None = None) -> None:
         self.status = {"state": state, "detail": detail, "group": group}
@@ -47,6 +49,9 @@ class Engine(threading.Thread):
             self._on_status(dict(self.status))
 
     def run(self) -> None:
+        if self._stopping:  # stopped before it got going
+            self.set_status("stopped")
+            return
         self._loop = asyncio.new_event_loop()
         try:
             self._task = self._loop.create_task(self._main())
@@ -77,22 +82,32 @@ class Engine(threading.Thread):
         else:
             await once()
 
-    def stop(self) -> None:
-        if self._loop is not None and self._task is not None and not self._loop.is_closed():
-            self._loop.call_soon_threadsafe(self._task.cancel)
+    def stop(self, timeout: float = 5.0) -> None:
+        """Cancel the reader and wait (up to `timeout`) for it to disconnect cleanly."""
+        self._stopping = True
+        loop, task = self._loop, self._task
+        if loop is not None and task is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:  # the loop closed in the meantime
+                pass
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout)
 
 
-def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], Notifier]):
-    """The real reader: the user's Telegram account, the chosen group, into data/gold.db."""
+def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], Notifier],
+               db_path: Path | None = None, settings_db: Path | None = None):
+    """The real reader: the user's Telegram account and chosen group, into the group's own database."""
 
     async def serve(engine: Engine) -> None:
         group = require_group(settings)
-        conn = connect(settings.data_dir / "gold.db")
+        conn = connect(db_path or live_db_path(settings))
+        settings_conn = connect(settings_db) if settings_db else conn
         user = await connected_user(settings, keep_retrying=True)
         try:
             entity = await user.get_entity(group)
             title = getattr(entity, "title", None) or str(group)
-            pipeline = Pipeline(conn, settings, notifier_for(conn))
+            pipeline = Pipeline(conn, settings, notifier_for(settings_conn), settings_conn=settings_conn)
 
             async def caught_up(count: int) -> None:
                 log.info("desktop: caught up %d messages from %s", count, title)
@@ -102,6 +117,8 @@ def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], 
         finally:
             await user.disconnect()
             conn.close()
+            if settings_conn is not conn:
+                settings_conn.close()
 
     return serve
 

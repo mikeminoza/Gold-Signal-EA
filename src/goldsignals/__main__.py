@@ -12,7 +12,7 @@ from pathlib import Path
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.db import connect
 from goldsignals.report import coverage_report, export_labels
-from goldsignals.service import connected_user, photos_dir, read_group, user_client
+from goldsignals.service import connected_user, live_db_path, photos_dir, read_group, user_client
 
 log = logging.getLogger("goldsignals")
 
@@ -79,7 +79,7 @@ async def cmd_backfill(settings: Settings) -> None:
     from goldsignals.pipeline import Pipeline
 
     group = _require_group(settings)
-    conn = connect(settings.data_dir / "gold.db")
+    conn = connect(live_db_path(settings))
     client = await _connected_user(settings)
     async with client:
         entity = await client.get_entity(group)
@@ -97,7 +97,7 @@ async def _run_once(settings: Settings) -> None:
     from goldsignals.pipeline import Pipeline
 
     group = _require_group(settings)
-    conn = connect(settings.data_dir / "gold.db")
+    conn = connect(live_db_path(settings))
     user = await _connected_user(settings, keep_retrying=True)
     bot = TelegramClient(
         str(settings.data_dir / "bot"), settings.api_id, settings.api_hash,
@@ -183,11 +183,11 @@ def main(argv: list[str] | None = None) -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     if args.command == "coverage":
-        print(coverage_report(connect(settings.data_dir / "gold.db")))
+        print(coverage_report(connect(live_db_path(settings))))
         return
     if args.command == "export-labels":
         path = config_path.parent / "tests" / "fixtures" / "labelled_messages.jsonl"
-        count = export_labels(connect(settings.data_dir / "gold.db"), path)
+        count = export_labels(connect(live_db_path(settings)), path)
         print(f"Wrote {count} labelled message(s) to {path}")
         return
 
