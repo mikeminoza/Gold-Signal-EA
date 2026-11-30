@@ -380,6 +380,7 @@ async function refresh() {
   } catch (err) {
     return;
   }
+  if (S.select != null) selected = S.select; // the user clicked a notification
   const newest = S.signals[0];
   if (newest && newest.is_new && newest.id !== selected && S.signals.every((s) => s.id !== selected || !s.is_new)) selected = newest.id;
   if (selected !== null && !S.signals.some((s) => s.id === selected)) selected = null;

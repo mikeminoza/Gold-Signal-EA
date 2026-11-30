@@ -1,4 +1,4 @@
-"""Command line: python -m goldsignals <login|groups|backfill|run|coverage|export-labels>."""
+"""Command line: python -m goldsignals <app|login|groups|backfill|run|practice|coverage|export-labels>."""
 
 from __future__ import annotations
 
@@ -160,6 +160,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m goldsignals", description="Gold signal relay.")
     parser.add_argument("--config", default="config.toml", help="path to config.toml (default: ./config.toml)")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("app", help="open the Gold Signals desktop app (no setup needed to start)")
     sub.add_parser("login", help="log in to Telegram as yourself (asks for the code Telegram sends)")
     sub.add_parser("groups", help="list your groups and channels with their ids")
     sub.add_parser("backfill", help="download the group's full history (resumable)")
@@ -170,6 +171,11 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
+    if args.command == "app":  # the app runs its own setup, so it starts even without keys
+        from goldsignals.desktop.app import run_app
+
+        run_app(config_path)
+        return
     try:
         settings = load_settings(config_path, config_path.parent / ".env")
     except ConfigError as e:

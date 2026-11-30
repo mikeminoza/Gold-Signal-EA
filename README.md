@@ -18,7 +18,36 @@ trades.
 - **No stale or double alerts.** After your PC was off, messages from the last 12 hours arrive marked "Late"; older
   ones are saved silently. Nothing is ever sent twice.
 
-## Try it first: practice mode
+## The desktop app (recommended)
+
+A window that reads the group and shows every signal with **Copy** buttons for the lot, stop loss, take profit and
+entry, so you can paste them straight into MT5 without opening Telegram. A Windows notification pops up when a new
+signal arrives; clicking it opens that signal.
+
+**Open it:** double-click **`Gold Signals.bat`** in this folder (no console window), or run
+`.venv\Scripts\python -m goldsignals app`. The first time, install it with
+`python -m venv .venv` and `.venv\Scripts\python -m pip install -e .`.
+
+- **First run: practice mode.** Paste any message into the Practice box as if the group had posted it, and see how
+  the app reads it. Nothing touches your real history (it uses `data/practice.db`).
+- **Settings:**
+  - your **risk per trade** and **account balance** (lot sizes are worked out live from these)
+  - **bring the window to the front** for new signals (off by default: just a notification)
+  - **Live / Practice** mode
+- **Set up Telegram** (Settings › Set up Telegram), all inside the app:
+  1. api_id and api_hash from my.telegram.org
+  2. your phone number, then the code Telegram sends, then your 2-step password if you have one
+  3. pick the group
+
+  The app then switches to **Live** and reads the group in the background. It catches up on anything missed while it
+  was closed (saved silently if older than 12 hours) and re-checks every 3 minutes.
+- **Review:** messages it couldn't read wait under **Review**. Answer Signal / Update / Not a trade, and the reader
+  learns the group's style.
+- **To start it with Windows:** put a shortcut to `Gold Signals.bat` in `shell:startup`.
+
+The Telegram bot below is optional and not needed for the app.
+
+## Try it first: practice mode (Telegram bot)
 
 You can try the bot on your phone before logging in as yourself or connecting the group. Practice mode needs only
 steps 1–4 below (API keys, the bot, `.env`, install). Then:
