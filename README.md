@@ -54,12 +54,15 @@ logged in, it connects by itself:
 - **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
   far price is from the SL.
 - **Place in MT5:** a confirm box shows the exact order and asks you to confirm it:
-  - the symbol, lot, SL and TP (none when the group says "TP: Open", otherwise TP1)
+  - the symbol, lot, SL and TP (TP1 when the group gives one; none when it only says "TP: Open")
+  - the group's current SL: if it moved the SL (or to breakeven), the order uses that, and says so
   - your account, with a **DEMO / REAL** label
   - any warnings, such as a late entry, a REAL account, already placed, or over your risk limit
 
-  A **max lot** setting (0.10 by default) caps every order. Placed orders show on the signal with their ticket
-  number.
+  The lot is sized at the live price, so a late entry can't risk more than your setting. A **max lot** setting
+  (0.10 by default) caps every order. If the signal, your MT5 account or the price changes while the box is open
+  (or after 60 seconds), it asks you to review again instead of placing anything. LIMIT/STOP signals and
+  practice signals on a REAL account are never one-click. Placed orders show on the signal with their ticket number.
 - **"Filled at a different price?"** Type your actual fill price to see your real risk.
 - **Data for your future EA:** for every live signal it keeps the market price when the signal arrived, and how the
   trade played out: best and worst price, and when the SL or first TP was hit, over up to 48 hours. Settings ›

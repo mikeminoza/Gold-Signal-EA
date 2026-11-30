@@ -45,9 +45,11 @@
       set_bring_to_front: () => ok(), mark_seen: () => ok(), copy: () => ok(), open_url: () => ok(),
       practice_post: () => ok({ kind: "signal" }), set_mode: () => ok(),
       prepare_order: () => ok({
-        order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4175, tp: null, price: 4188.4 },
+        order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: null, price: 4188.4 },
         check: { state: "late", price: 4188.4, distance: 3.4, to_sl: 13.4 }, account,
-        warnings: ["Price is $3.40 past the entry range: a late entry."], max_lot: 0.1 }),
+        warnings: ["The group moved the SL to breakeven: using the middle of the entry range, 4182.50.", "Price is $3.40 past the entry range: a late entry."],
+        max_lot: 0.1, signal: { entry_low: 4180, entry_high: 4185, posted_at: at(9) }, risk: { amount: 5.9, pct: 0.59, fits: true },
+        confirm: { signal_id: 3 } }),
       place_order: () => ok({ ticket: 777002, price: 4188.4 }),
       lot_for_fill: () => ok({ lots: 0.01, risk_amount: 13.4, risk_pct: 1.3, fits: false }),
       set_max_lot: (v) => ok({ max_lot: v }), export_ea: () => ok({ path: "C:\\...\\data\\exports\\gold-signals-ea.csv", rows: 3 }),

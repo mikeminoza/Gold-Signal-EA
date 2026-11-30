@@ -295,11 +295,14 @@ function renderSettings(error = "") {
 /* order confirmation */
 
 let orderPrep = null;
+let orderLots = null; // what the user typed: kept across re-renders (never silently reset)
 async function openOrder() {
   $("sheet").innerHTML = `${head("Place order")}<div class="empty">Checking with MT5…</div>`;
+  orderLots = null;
   orderPrep = await api.prepare_order(selected);
   renderOrder();
 }
+const orderButtonLabel = () => `Place ${orderPrep.order.direction.toUpperCase()} ${orderLots ?? orderPrep.order.lots.toFixed(2)} lots`;
 function renderOrder(error = "", success = null) {
   const p = orderPrep;
   if (!p.ok) {
@@ -316,20 +319,23 @@ function renderOrder(error = "", success = null) {
     return;
   }
   const checkText = { in_range: "✓ Inside the entry range", late: `⚠ $${p.check.distance.toFixed(2)} past the entry range`, better: `$${p.check.distance.toFixed(2)} outside the range (closer to SL)` }[p.check.state] || "";
+  const sig = p.signal;
   $("sheet").innerHTML = `${head(`Place ${o.direction.toUpperCase()} in MT5`)}
     <div class="row"><span><span class="acct ${a.demo ? "demo" : "real"}">${a.demo ? "DEMO" : "REAL"}</span> <span class="hint">${esc(a.server)} · ${esc(a.login)} · ${money(a.balance)} ${esc(a.currency)}</span></span></div>
+    <div class="hint num">For the group's ${o.direction.toUpperCase()} signal posted ${fmtTime(sig.posted_at)} · entry ${entryText(sig)}</div>
     <div class="setlist order-rows num">
       <div class="it"><span>Symbol</span><b>${esc(o.symbol)}</b></div>
       <div class="it"><span>Order</span><b>${o.direction.toUpperCase()} at market · now ${price(o.price)}</b></div>
-      <div class="it"><span>Lot</span><span class="inline-input"><input id="order-lots" value="${o.lots.toFixed(2)}"><span class="hint">max ${p.max_lot}</span></span></div>
+      <div class="it"><span>Lot</span><span class="inline-input"><input id="order-lots" value="${esc(orderLots ?? o.lots.toFixed(2))}"><span class="hint">suggested ${o.lots.toFixed(2)} · max ${p.max_lot}</span></span></div>
       <div class="it"><span>Stop loss</span><b>${price(o.sl)}</b></div>
       <div class="it"><span>Take profit</span><b>${o.tp != null ? price(o.tp) : "none (TP open: follow the group)"}</b></div>
+      <div class="it"><span>Risk at this price</span><span class="v">${money(p.risk.amount)} (${pct(p.risk.pct)}) at ${o.lots.toFixed(2)} lots</span></div>
       <div class="it"><span>Entry check</span><span class="v">${checkText}</span></div>
     </div>
     ${p.warnings.length ? `<div class="warnlist">${p.warnings.map((w) => `<div>⚠ ${esc(w)}</div>`).join("")}</div>` : ""}
     <div class="error">${esc(error)}</div>
     <div class="btns"><button class="btn" data-action="close">Cancel</button>
-      <button class="btn ${o.direction === "buy" ? "buy-btn" : "sell-btn"}" data-action="confirm-order">Place ${o.direction.toUpperCase()} ${o.lots.toFixed(2)} lots</button></div>`;
+      <button class="btn ${o.direction === "buy" ? "buy-btn" : "sell-btn"}" data-action="confirm-order" id="confirm-order-btn">${esc(orderButtonLabel())}</button></div>`;
 }
 
 /* setup */
@@ -492,12 +498,14 @@ document.addEventListener("click", async (e) => {
     case "confirm-order": {
       if (busy) return;
       const lots = $("order-lots").value;
+      orderLots = lots;
       busy = true;
       t.disabled = true;
       t.textContent = "Placing…";
       let r;
       try {
-        r = await api.place_order(orderPrep.order.signal_id, lots);
+        // send back exactly what was shown: Python refuses if the signal, account or price changed since
+        r = await api.place_order(orderPrep.order.signal_id, lots, orderPrep.confirm);
       } catch (err) {
         r = { ok: false, error: String(err) };
       } finally {
@@ -506,8 +514,10 @@ document.addEventListener("click", async (e) => {
       if (r.ok) {
         await api.mark_seen(orderPrep.order.signal_id);
         refresh();
-        return renderOrder("", { ...r, lots: Number(lots).toFixed(2) });
+        return renderOrder("", { ...r, lots: Number(r.volume ?? lots).toFixed(2) });
       }
+      if (r.changed && r.prepared) orderPrep = r.prepared; // show the fresh order to review again
+      else if (r.changed) orderPrep = { ok: false, error: r.error };
       return renderOrder(r.error);
     }
     case "fill": {
@@ -561,7 +571,14 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.id === "fill-price") document.querySelector('[data-action="fill"]').click();
   if (e.key === "Enter" && e.ctrlKey && e.target.id === "practice-text") sendPractice();
 });
-document.addEventListener("input", (e) => { if (e.target.id === "f1" && setupStep === "group") renderGroups(e.target.value); });
+document.addEventListener("input", (e) => {
+  if (e.target.id === "f1" && setupStep === "group") renderGroups(e.target.value);
+  if (e.target.id === "order-lots") {
+    orderLots = e.target.value;
+    const b = $("confirm-order-btn");
+    if (b) b.textContent = orderButtonLabel();
+  }
+});
 $("overlay").addEventListener("click", (e) => { if (e.target.id === "overlay") closeSheet(); });
 
 const PRACTICE_RESULT = {
