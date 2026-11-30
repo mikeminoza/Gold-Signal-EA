@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gold Signals — desktop app</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #0B0B0C; --surface: #151517; --raised: #232326; --sunken: #111113; --glow: #2A2A2F;
+    --ink: #F4F4F5; --muted: #8D8D94; --dim: #5E5E66; --rule: #242428;
+    --gain: #2FD27F; --loss: #F2566B; --accent: #1FB26F;
+    --gain-soft: rgba(47,210,127,0.14); --loss-soft: rgba(242,86,107,0.14);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #060607; color: var(--ink); font-family: Inter, system-ui, sans-serif; padding: 32px 16px 64px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .page-head { max-width: 1180px; margin: 0 auto 22px; }
+  .page-head h1 { font-size: 22px; font-weight: 600; }
+  .page-head p { color: var(--muted); font-size: 14px; margin-top: 6px; line-height: 1.55; max-width: 860px; }
+
+  /* window chrome */
+  .win { max-width: 1180px; margin: 0 auto; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; box-shadow: 0 30px 90px rgba(0,0,0,0.65); position: relative; }
+  .titlebar { height: 38px; background: #0F0F11; border-bottom: 1px solid var(--rule); display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 14px; font-size: 12.5px; color: var(--muted); }
+  .titlebar .t { display: flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 500; }
+  .titlebar .logo { width: 16px; height: 16px; border-radius: 4px; background: linear-gradient(135deg, #E9C46A, #B8860B); }
+  .wbtns { display: flex; height: 100%; }
+  .wbtns span { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
+  .body { display: grid; grid-template-columns: 380px 1fr; min-height: 620px; background: radial-gradient(90% 30% at 30% 0%, var(--glow) 0%, var(--paper) 55%); }
+
+  /* left: list */
+  .left { border-right: 1px solid var(--rule); padding: 18px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; }
+  .h1 { font-size: 22px; font-weight: 600; }
+  .live { display: inline-flex; align-items: center; gap: 6px; background: var(--raised); border-radius: 999px; padding: 5px 10px; font-size: 11.5px; font-weight: 500; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gain); box-shadow: 0 0 8px var(--gain); }
+  .dot.red { background: var(--loss); box-shadow: 0 0 8px var(--loss); }
+  .banner { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 9px 12px; font-size: 13px; }
+  .banner span:first-child { display: inline-flex; align-items: center; gap: 8px; }
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px; }
+  .today .label, .sect { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; }
+  .today .big { font-size: 24px; font-weight: 600; margin: 3px 0 1px; }
+  .today .sub { font-size: 12px; color: var(--muted); }
+  .item { background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 11px 13px; cursor: default; }
+  .item.sel { border-color: rgba(47,210,127,0.55); box-shadow: 0 0 0 1px rgba(47,210,127,0.35); }
+  .pill { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.3px; }
+  .buy { color: var(--gain); background: var(--gain-soft); }
+  .sell { color: var(--loss); background: var(--loss-soft); }
+  .grey { color: var(--muted); background: var(--raised); }
+  .new { color: #0B0B0C; background: var(--gain); }
+  .sym { font-size: 12.5px; font-weight: 600; margin-left: 6px; }
+  .time { font-size: 11.5px; color: var(--muted); }
+  .entry { font-size: 18px; font-weight: 600; margin: 6px 0 4px; }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; }
+  .meta b { color: var(--ink); font-weight: 500; }
+  .fu { margin-top: 7px; font-size: 12px; color: var(--muted); }
+  .fu::before { content: "↳ "; color: var(--gain); }
+
+  /* right: detail with copy buttons */
+  .right { padding: 22px 26px; display: flex; flex-direction: column; gap: 16px; }
+  .dhead { display: flex; align-items: center; gap: 10px; }
+  .dhead .big { font-size: 13px; color: var(--muted); }
+  .hero { font-size: 38px; font-weight: 600; letter-spacing: -0.6px; }
+  .copygrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .cbox { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .cbox .k { font-size: 11.5px; color: var(--muted); }
+  .cbox .v { font-size: 22px; font-weight: 600; }
+  .cbox .sub { font-size: 11px; color: var(--muted); margin-top: -4px; }
+  .copy { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; background: var(--raised); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; }
+  .copy svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; }
+  .copy.done { background: var(--gain-soft); color: var(--gain); }
+  .entrybox .pair { display: flex; gap: 8px; }
+  .warn { font-size: 12.5px; color: var(--loss); background: var(--loss-soft); border-radius: 10px; padding: 8px 11px; }
+  .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .tl { position: relative; padding-left: 18px; }
+  .tl::before { content: ""; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 1px; background: var(--rule); }
+  .tl div { position: relative; font-size: 13px; padding: 5px 0; display: flex; justify-content: space-between; }
+  .tl div::before { content: ""; position: absolute; left: -18px; top: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--gain); }
+  .tl span:last-child { color: var(--muted); }
+  .quote { background: var(--sunken); border: 1px solid var(--rule); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; color: var(--muted); line-height: 1.55; white-space: pre-line; }
+  .footer { display: flex; gap: 10px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--rule); align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .footer .set { display: flex; gap: 8px; }
+  .chip { background: var(--raised); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--ink); font-weight: 500; }
+
+  /* windows toast */
+  .toast { position: absolute; right: 16px; bottom: 16px; width: 330px; background: #202022; border: 1px solid #333338; border-radius: 10px; padding: 12px 14px; box-shadow: 0 16px 40px rgba(0,0,0,0.6); font-size: 12.5px; }
+  .toast .app { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11.5px; margin-bottom: 6px; }
+  .toast .app .logo { width: 13px; height: 13px; border-radius: 3px; background: linear-gradient(135deg, #E9C46A, #B8860B); }
+  .toast b { font-size: 13.5px; }
+  .toast .line { color: var(--muted); margin-top: 3px; }
+  .toast-label { position: absolute; right: 18px; bottom: 120px; font-size: 11px; color: var(--dim); }
+
+  .question { max-width: 900px; margin: 40px auto 0; }
+  .question h3 { font-size: 18px; font-weight: 600; }
+  .question p.sub { color: var(--muted); font-size: 14px; margin: 6px 0 16px; line-height: 1.5; }
+  .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .opt { background: var(--surface); border: 1px solid var(--rule); border-radius: 18px; padding: 16px; cursor: pointer; }
+  .opt:hover { border-color: var(--dim); }
+  .opt.selected { border-color: var(--gain); box-shadow: 0 0 0 1px var(--gain); }
+  .opt h4 { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .opt p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .opt .tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--gain); margin-bottom: 8px; }
+  @media (max-width: 900px) { .body { grid-template-columns: 1fr; } .copygrid { grid-template-columns: 1fr 1fr; } .twocol { grid-template-columns: 1fr; } .opts { grid-template-columns: 1fr; } .toast { position: static; margin: 12px; width: auto; } .toast-label { display: none; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+</defs></svg>
+
+<div class="page-head">
+  <h1>Gold Signals: a desktop app next to MT5</h1>
+  <p>On the <b>left</b>, today's summary and the signal list. On the <b>right</b>, the selected signal, with a <b>Copy</b> button on every number, so you can paste it straight into MT5's order window. A Windows notification pops up when a new signal arrives (bottom right). Same dark look as PnL tracker. Made-up numbers.</p>
+</div>
+
+<div class="win">
+  <div class="titlebar"><span class="t"><span class="logo"></span>Gold Signals</span><span class="wbtns"><span>—</span><span>☐</span><span>✕</span></span></div>
+  <div class="body">
+
+    <div class="left">
+      <div class="row"><span class="h1">Signals</span><span class="live"><span class="dot"></span>Reading group</span></div>
+      <div class="banner"><span><span class="dot red"></span>1 message to review</span><span style="color:var(--muted)">›</span></div>
+      <div class="card today">
+        <div class="label">Today</div>
+        <div class="big num">3 signals</div>
+        <div class="sub">1 update · last message 08:56</div>
+      </div>
+      <div class="item sel">
+        <div class="row"><div><span class="pill buy">BUY</span><span class="sym">XAUUSD</span> <span class="pill new">NEW</span></div><span class="time num">08:55</span></div>
+        <div class="entry num">4180.00 – 4185.00</div>
+        <div class="meta num"><span>SL <b>4175.00</b></span><span>TP <b>Open</b></span><span><b>0.01</b> lots</span></div>
+        <div class="fu num">Move SL to breakeven · 08:56</div>
+      </div>
+      <div class="item">
+        <div class="row"><div><span class="pill sell">SELL</span><span class="sym">XAUUSD</span></div><span class="time num">07:40</span></div>
+        <div class="entry num">4205.00 – 4210.00</div>
+        <div class="meta num"><span>SL <b>4225.00</b></span><span>TP <b>Open</b></span><span><b>0.01</b> lots</span></div>
+      </div>
+      <div class="item">
+        <div class="row"><div><span class="pill buy">BUY</span><span class="sym">XAUUSD</span></div><span class="time num">Yesterday 15:12</span></div>
+        <div class="entry num">4150.00 – 4155.00</div>
+        <div class="meta num"><span>SL <b>4145.00</b></span><span>TP <b>Open</b></span><span><b>0.01</b> lots</span></div>
+        <div class="fu num">TP1 hit · +50 pips</div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="dhead"><span class="pill buy" style="font-size:12px;padding:3px 10px">BUY · XAUUSD</span><span class="big num">Group signal · today 08:55 · market order ("now")</span></div>
+      <div class="hero num">4180.00 – 4185.00</div>
+
+      <div class="copygrid num">
+        <div class="cbox"><span class="k">Lot size</span><span class="v">0.01</span><span class="sub">risk ≈ $10.00 (1.0%)</span><span class="copy done"><svg><use href="#i-check"/></svg>Copied</span></div>
+        <div class="cbox"><span class="k">Stop loss</span><span class="v">4175.00</span><span class="sub">now at breakeven: 4182.50</span><span class="copy"><svg><use href="#i-copy"/></svg>Copy</span></div>
+        <div class="cbox"><span class="k">Take profit</span><span class="v">Open</span><span class="sub">follow the group's updates</span><span class="copy" style="opacity:.4"><svg><use href="#i-copy"/></svg>Copy</span></div>
+        <div class="cbox entrybox"><span class="k">Entry range</span><span class="v" style="font-size:16px;margin-top:5px">4180 – 4185</span><span class="sub">for pending orders</span><span class="pair"><span class="copy"><svg><use href="#i-copy"/></svg>Low</span><span class="copy"><svg><use href="#i-copy"/></svg>High</span></span></div>
+      </div>
+
+      <div class="twocol">
+        <div>
+          <div class="sect" style="margin-bottom:8px">Updates from the group</div>
+          <div class="tl num">
+            <div><span>Signal posted</span><span>08:55</span></div>
+            <div><span>Move SL to breakeven</span><span>08:56</span></div>
+          </div>
+        </div>
+        <div>
+          <div class="sect" style="margin-bottom:8px">What the group wrote</div>
+          <div class="quote">Gold buy now @ 4180-4185
+
+SL: 4175
+TP: Open
+
+** entry slowly
+** manage your risk</div>
+        </div>
+      </div>
+
+      <div class="footer"><span class="num">Risk 1.0% · balance $1,000.00</span><span class="set"><span class="chip">Review (1)</span><span class="chip">Settings</span></span></div>
+    </div>
+  </div>
+
+  <span class="toast-label">Windows notification ↓</span>
+  <div class="toast num">
+    <div class="app"><span class="logo"></span>Gold Signals · now</div>
+    <b>🟢 GOLD BUY 4180.00 – 4185.00</b>
+    <div class="line">SL 4175.00 · TP Open · 0.01 lots ($10)</div>
+  </div>
+</div>
+
+<div class="question">
+  <h3>One choice: what should happen when a new signal arrives?</h3>
+  <p class="sub">Click one, then tell me in the terminal what you think of the window overall: anything to change, add or remove.</p>
+  <div class="opts">
+    <div class="opt" data-choice="toast" onclick="toggleSelect(this)">
+      <span class="tag">QUIET</span>
+      <h4>A · Notification in the corner, with a sound</h4>
+      <p>A Windows notification pops up (as shown), and the app stays where it is. Click the notification to open the signal. Good if you're doing other things on the PC.</p>
+    </div>
+    <div class="opt" data-choice="jump" onclick="toggleSelect(this)">
+      <span class="tag">HARD TO MISS</span>
+      <h4>B · Notification, plus the app jumps to the front</h4>
+      <p>The same notification, and the Gold Signals window also comes to the front with the new signal selected and the lot size ready to copy.</p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

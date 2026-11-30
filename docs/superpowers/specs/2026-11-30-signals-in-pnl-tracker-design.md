@@ -1,7 +1,7 @@
 # Signals in PnL Tracker — Design
 
 Date: 2026-11-30
-Status: **approved by the user on 2026-11-30**
+Status: **shelved on 2026-11-30**: the user decided PnL tracker stays a trade journal only. Signals get their own desktop app (see 2026-11-30-desktop-app.md).
 Builds on: `2026-11-30-gold-signal-ea-design.md` (the signal app) and its Phase 1 code in this repo.
 Visual reference: `mockups/2026-11-30-app-in-pnl-tracker.html` (approved screens; open it in a browser).
 
