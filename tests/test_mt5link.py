@@ -73,17 +73,26 @@ class FakeMt5:
 
     def order_send(self, request):
         self.sent.append(request)
-        return SimpleNamespace(retcode=self.retcode, order=777001, price=request["price"], comment="done" if self.retcode == 10009 else "No money")
+        if self.retcode is None:
+            return None
+        return SimpleNamespace(retcode=self.retcode, order=777001, price=request["price"], volume=request["volume"],
+                               comment="done" if self.retcode in (10009, 10010) else "No money")
+
+    TRADE_RETCODE_DONE_PARTIAL = 10010
+    positions = []
+
+    def positions_get(self, symbol=None):
+        return self.positions
 
 
 def test_status_ready_with_account_and_symbol():
-    s = Mt5Link(FakeMt5()).status()
+    s = Mt5Link(terminal_running=lambda: True, module=FakeMt5()).status()
     assert s["state"] == "ready" and s["symbol"] == "XAUUSDm"
     assert s["account"] == {"login": "•••567", "server": "Broker-Demo", "currency": "USD", "balance": 1000.0, "demo": True, "hedging": True}
 
 
 def test_status_not_logged_in():
-    s = Mt5Link(FakeMt5(logged_in=False)).status()
+    s = Mt5Link(terminal_running=lambda: True, module=FakeMt5(logged_in=False)).status()
     assert s["state"] == "not_logged_in" and "log in" in s["detail"].lower()
 
 
@@ -92,13 +101,13 @@ def test_status_not_installed():
 
 
 def test_price():
-    assert Mt5Link(FakeMt5()).price() == {"bid": 4181.8, "ask": 4182.0, "time": 1764489600}
+    assert Mt5Link(terminal_running=lambda: True, module=FakeMt5()).price() == {"bid": 4181.8, "ask": 4182.0, "time": 1764489600}
 
 
 def test_place_buy_order_request():
     fake = FakeMt5()
-    r = Mt5Link(fake).place_order("buy", 0.01, sl=4175.0, tp=None)
-    assert r == {"ok": True, "ticket": 777001, "price": 4182.0}
+    r = Mt5Link(terminal_running=lambda: True, module=fake).place_order("buy", 0.01, sl=4175.0, tp=None)
+    assert r == {"ok": True, "ticket": 777001, "price": 4182.0, "volume": 0.01}
     req = fake.sent[0]
     assert (req["symbol"], req["type"], req["volume"], req["price"], req["sl"], req["tp"]) == ("XAUUSDm", 0, 0.01, 4182.0, 4175.0, 0.0)
     assert req["type_filling"] == FakeMt5.ORDER_FILLING_IOC and req["magic"] == 20261130 and req["deviation"] == 20
@@ -106,32 +115,32 @@ def test_place_buy_order_request():
 
 def test_sell_uses_bid_and_tp():
     fake = FakeMt5()
-    Mt5Link(fake).place_order("sell", 0.02, sl=4190.0, tp=4170.0)
+    Mt5Link(terminal_running=lambda: True, module=fake).place_order("sell", 0.02, sl=4190.0, tp=4170.0)
     assert (fake.sent[0]["type"], fake.sent[0]["price"], fake.sent[0]["tp"]) == (1, 4181.8, 4170.0)
 
 
 def test_refuses_sl_on_wrong_side():
-    r = Mt5Link(FakeMt5()).place_order("buy", 0.01, sl=4190.0)
+    r = Mt5Link(terminal_running=lambda: True, module=FakeMt5()).place_order("buy", 0.01, sl=4190.0)
     assert r["ok"] is False and "SL" in r["error"]
 
 
 def test_refuses_lot_below_minimum():
-    r = Mt5Link(FakeMt5()).place_order("buy", 0.001, sl=4175.0)
+    r = Mt5Link(terminal_running=lambda: True, module=FakeMt5()).place_order("buy", 0.001, sl=4175.0)
     assert r["ok"] is False and "0.01" in r["error"]
 
 
 def test_broker_rejection_is_reported():
-    r = Mt5Link(FakeMt5(retcode=10019)).place_order("buy", 0.01, sl=4175.0)
+    r = Mt5Link(terminal_running=lambda: True, module=FakeMt5(retcode=10019)).place_order("buy", 0.01, sl=4175.0)
     assert r["ok"] is False and "No money" in r["error"]
 
 
 def test_refuses_when_not_logged_in():
-    r = Mt5Link(FakeMt5(logged_in=False)).place_order("buy", 0.01, sl=4175.0)
+    r = Mt5Link(terminal_running=lambda: True, module=FakeMt5(logged_in=False)).place_order("buy", 0.01, sl=4175.0)
     assert r["ok"] is False and "MT5" in r["error"]
 
 
 def test_no_gold_symbol():
-    s = Mt5Link(FakeMt5(symbols=("EURUSD",))).status()
+    s = Mt5Link(terminal_running=lambda: True, module=FakeMt5(symbols=("EURUSD",))).status()
     assert s["state"] == "no_symbol"
 
 
@@ -139,9 +148,81 @@ def test_never_launches_mt5_when_it_is_not_running():
     fake = FakeMt5()
     calls = []
     fake.initialize = lambda: calls.append("initialize") or True
-    s = Mt5Link(fake, terminal_running=lambda: False).status()
+    s = Mt5Link(module=fake, terminal_running=lambda: False).status()
     assert s["state"] == "not_running" and calls == []  # initialize() would start the terminal
 
 
 def test_real_package_blocked_in_tests():
     assert Mt5Link().status()["state"] == "not_installed"
+
+
+
+def make_open(fake):
+    return Mt5Link(module=fake, terminal_running=lambda: True)
+
+
+def test_partial_fill_is_a_success():  # review I2
+    r = make_open(FakeMt5(retcode=10010)).place_order("buy", 0.01, sl=4175.0)
+    assert r["ok"] is True and r["partial"] is True and r["volume"] == 0.01
+
+
+def test_unclear_result_finds_the_position():  # review I2
+    fake = FakeMt5(retcode=None)
+    fake.positions = [SimpleNamespace(ticket=42, magic=20261130, comment="Gold Signals #7", price_open=4182.1, volume=0.01)]
+    r = make_open(fake).place_order("buy", 0.01, sl=4175.0, comment="Gold Signals #7")
+    assert r == {"ok": True, "ticket": 42, "price": 4182.1, "volume": 0.01, "unclear": True}
+
+
+def test_unclear_result_without_position_is_a_failure():  # review I2
+    r = make_open(FakeMt5(retcode=None)).place_order("buy", 0.01, sl=4175.0, comment="Gold Signals #7")
+    assert r["ok"] is False and "check MT5" in r["error"]
+
+
+@pytest.mark.parametrize(
+    "symbols,expected",
+    [
+        (("XAUEUR", "GOLD", "XAUAUD"), "GOLD"),
+        (("XAUUSD.pro", "XAUUSD", "EURUSD"), "XAUUSD"),
+        (("XAUUSDm",), "XAUUSDm"),
+        (("XAUEUR",), None),
+    ],
+)
+def test_gold_detection_prefers_usd(symbols, expected):  # review I6
+    assert make_open(FakeMt5(symbols=symbols)).status()["symbol"] == expected
+
+
+def test_waits_before_reconnecting_after_mt5_drops():  # review I7
+    fake = FakeMt5()
+    clock = [100.0]
+    link = Mt5Link(module=fake, terminal_running=lambda: True, clock=lambda: clock[0])
+    assert link.status()["state"] == "ready"
+    calls = []
+    fake.account_info = lambda: None  # MT5 is closing
+    fake.initialize = lambda: calls.append(1) or False
+    assert link.status()["state"] == "not_running" and calls == []  # don't initialize() a closing terminal
+    clock[0] += 10
+    assert link.status()["state"] == "not_running" and calls == []
+    clock[0] += 6
+    link.status()
+    assert calls == [1]  # stable for 15 s: try again
+
+
+def test_launch_guard_is_on_by_default(monkeypatch):
+    import goldsignals.mt5link as m
+
+    monkeypatch.setattr(m, "terminal_is_open", lambda: False)
+    fake = FakeMt5()
+
+    def boom():
+        raise AssertionError("initialize must not run")
+
+    fake.initialize = boom
+    assert Mt5Link(module=fake).status()["state"] == "not_running"
+
+
+def test_volume_rounds_to_fine_steps():
+    fake = FakeMt5()
+    fake.symbol_info = lambda name: SimpleNamespace(name=name, volume_min=0.001, volume_step=0.001, volume_max=100.0,
+                                                    filling_mode=2, digits=2)
+    make_open(fake).place_order("buy", 0.015, sl=4175.0)
+    assert fake.sent[0]["volume"] == 0.015
