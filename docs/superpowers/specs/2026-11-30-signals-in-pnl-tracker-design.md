@@ -51,8 +51,9 @@ They chose:
    - the PC applies them within about a minute
 6. **The app works with the PC off.** History stays visible; status shows "offline, last seen …". Changes made in the
    app while offline are kept and sent when the connection returns.
-7. **Practice mode feeds the app too.** It's marked as practice and can be cleared, so the user can try the whole app
-   before connecting the real group.
+7. **Practice mode feeds the app's signal screens too.** Signals, updates and review items are marked as practice and
+   can be cleared, so the user can try the screens before connecting the real group. Practice never touches the
+   cloud's settings or PC status (§7.2).
 
 ## 3. Non-goals
 
@@ -120,7 +121,7 @@ has an `external_id` that is unique per user. Ids are `tg:<chat id>:<message id>
 
 | Table | What it holds | Who writes |
 |---|---|---|
-| `signals` | One row per group signal: direction, entry low/high, SL, TPs, TP open, market/pending, posted time, the group's text (≤ 4,000 chars), the lot / risk $ / risk % / fits values the PC computed when it alerted, status (`open` / `closed` / `cancelled` / `deleted`), last edit time. | PC only |
+| `signals` | One row per group signal: direction, entry low/high, SL, TPs, TP open, market/pending, posted time, the group's text (≤ 4,000 chars), the lot / risk $ / risk % / fits values the PC computed (**nullable**: empty for history uploaded on first connection, §7.2), status (`open` / `closed` / `cancelled` / `deleted`), last edit time. | PC only |
 | `signal_updates` | One row per follow-up: kinds, new SL / breakeven, pips, TP index, posted time, the group's text, and the signal it belongs to (nullable when unmatched). | PC only |
 | `signal_reviews` | One row per unreadable message: the text, posted time, `label` (`signal` / `followup` / `ignore` / null), when it was answered and where (`app` / `telegram`). | PC creates rows; **the app may set the label fields** on its own rows |
 | `signal_settings` | One row per user: `risk_pct` (0.1–5), `balance` (> 0, or null), `telegram_pings` (default true), `updated_at`, `updated_by` (`app` / `pc`). | Both |
@@ -151,12 +152,25 @@ has an `external_id` that is unique per user. Ids are `tg:<chat id>:<message id>
     - Review labels: applied with `label_review`. The latest answer wins, whether it came from the app or Telegram.
   - **Heartbeat:** a status push every 60 s. The app shows "online" when `last_seen_at` is under 3 minutes old.
   - **First connection:** uploads every stored signal, update and pending review, so the app has the full history.
+- **Settings have change times.** From now on the local settings table records when `risk_pct` or `balance` last
+  changed (and who changed it), so "most recent wins" always has two timestamps to compare.
+  - **First real connection:** if the cloud already has a settings row, it wins, because the user set it
+    deliberately in the app. Otherwise the PC's values create the row.
+- **Lot sizes are stored, not only shown in Telegram.** A new local table keeps, per signal and version: lots, risk $,
+  risk %, fits, and the balance and risk used.
+  - It's computed whenever a signal is processed live, alerted or not, with the settings in force at that moment.
+  - It's computed again when an edit changes the signal; the edit alert then shows the new lot too.
+  - It's uploaded with the signal.
+  - History uploaded on first connection has no stored lot, and the app shows "—" there rather than inventing one.
 - **Telegram pings off:** the bot sends no alerts or review prompts.
   - Alerts are still recorded as sent, so turning pings back on doesn't replay a backlog.
   - Bot commands still work.
 - **Configuration:** `.env` gains `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `SIGNALS_SYNC_KEY`. Set all three, or
   none; with none, the cloud is off and Phase 1 behaves exactly as today.
-- **Practice mode** uploads too, with `is_practice = true` and ids `practice:<message id>`.
+- **Practice mode uploads signals, updates and review items only**, with `is_practice = true` and ids
+  `practice:<message id>`. It never pushes settings or status and never pulls settings, so `/risk` typed while
+  practising can't change how real signals are sized, and "PC online" always means the real program. The
+  `signal_settings` and `signal_status` tables therefore stay one row per user.
 - **HTTP library:** `httpx` (async), the one new dependency.
 
 ### 7.3 App (PnL tracker)
@@ -181,7 +195,8 @@ has an `external_id` that is unique per user. Ids are `tg:<chat id>:<message id>
 - **Divergence shown, not hidden:**
   - If `signal_settings.updated_at` is newer than `signal_status.applied_settings_at`, the Account › Signals section
     says "Not on your PC yet". If the PC is offline too, it says "Your PC will pick this up when it's back online".
-  - Each signal card shows the lot the PC computed when it alerted; old cards don't change when settings change.
+  - Each signal card shows the lot the PC computed when it processed the signal; old cards don't change when
+    settings change. Cards from uploaded history show "—" for the lot.
 - **States:**
   - **Not connected** (no status row): an empty Signals tab with a "Connect your PC" button.
   - **Practice rows:** a PRACTICE pill, and Account › Signals has "Clear practice signals".
@@ -194,8 +209,10 @@ has an `external_id` that is unique per user. Ids are `tg:<chat id>:<message id>
 1. **Database migration** in PnL tracker. The user runs it in the SQL editor.
 2. **PC side** (`cloud.py`, pipeline hooks, the pings switch, practice upload), tested against a fake server.
 3. **App:** the store, Signals tab, details, Review, Account section, connect flow, and tab badge.
-4. **End to end with practice mode:** type messages to the bot, and see them in the app; change risk in the app, and
-   see `/status` in Telegram agree.
+4. **End to end:**
+   - With practice mode: type messages to the bot, and see them in the app.
+   - On the first real `run`: change risk in the app, and see `/status` in Telegram agree. Settings never sync from
+     practice.
 
 ## 9. Left to the builder
 
@@ -211,13 +228,16 @@ has an `external_id` that is unique per user. Ids are `tg:<chat id>:<message id>
 2. **No app push notifications in this phase.** Telegram stays the instant ping.
 3. **The app refreshes on focus and every 30 s** while visible; no live streaming.
 4. **Settings: the most recent change wins** (app or Telegram), and the app shows when the PC hasn't applied it yet.
-5. **Signal cards keep the lot computed at alert time.** Changing balance affects new signals only.
+5. **Signal cards keep the lot computed when the PC processed the signal.** It's recomputed only when the group edits
+   that signal; changing balance affects new signals only. History from before the app was connected shows "—".
 6. **Telegram pings off silences alerts and review prompts.** Commands still work, and turning pings back on doesn't
    replay a backlog.
-7. **Practice mode uploads, marked PRACTICE, with a clear button.** This way the whole app can be tried before the real
-   group.
+7. **Practice mode uploads signals, updates and review items, marked PRACTICE, with a clear button.** It never syncs
+   settings or status.
 8. **Only signals, updates, review items and status are uploaded.** Chatter and the archive stay on the PC.
 9. **The Signals tab sits between Trades and Account.**
+10. **On the first real connection, settings already in the cloud win over the PC's.** From then on, the most recent
+    change wins.
 
 ## 11. Decisions from the user
 
