@@ -48,7 +48,7 @@ log = logging.getLogger(__name__)
 
 
 class Notifier(Protocol):
-    async def send(self, text: str, buttons: list[tuple[str, str]] | None = None) -> None: ...
+    async def send(self, text: str, buttons: list[tuple[str, str]] | None = None, key: str | None = None) -> None: ...
 
 
 # Settings the user can change from the bot live in the database and win over config.toml.
@@ -108,7 +108,7 @@ class Pipeline:
         if not mark_alert_sent(self.conn, key):
             return
         try:
-            await self.notifier.send(text, buttons)
+            await self.notifier.send(text, buttons, key=key)
         except Exception as e:  # network, bot not started, Telegram limits...
             log.warning("alert %s not delivered (%s); will retry", key, e)
             add_pending_alert(self.conn, key, text, buttons, repr(e))
@@ -118,7 +118,7 @@ class Pipeline:
         delivered = 0
         for key, text, buttons in pending_alerts(self.conn):
             try:
-                await self.notifier.send(text, buttons)
+                await self.notifier.send(text, buttons, key=key)
             except Exception as e:
                 add_pending_alert(self.conn, key, text, buttons, repr(e))
                 continue

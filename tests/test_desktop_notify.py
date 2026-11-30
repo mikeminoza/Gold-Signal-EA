@@ -1,0 +1,79 @@
+import sys
+
+import pytest
+
+from conftest import T0
+from goldsignals.db import set_setting
+from goldsignals.desktop.api import DesktopApi
+from goldsignals.desktop.notify import DesktopNotifier, get_clipboard, set_clipboard
+from goldsignals.models import RawMessage
+from goldsignals.pipeline import Pipeline
+
+SIG = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
+
+
+class FakeToaster:
+    def __init__(self):
+        self.shown = []
+
+    def show(self, title, lines, on_click):
+        self.shown.append((title, lines, on_click))
+
+
+def make(conn, settings, front_calls=None, clicks=None):
+    api = DesktopApi(conn, settings, now=lambda: T0)
+    toaster = FakeToaster()
+    notifier = DesktopNotifier(
+        toaster,
+        conn,
+        on_new_signal=api.note_new_signal,
+        bring_to_front=(lambda: front_calls.append(1)) if front_calls is not None else None,
+        on_click=(lambda key: clicks.append(key)) if clicks is not None else None,
+    )
+    return api, toaster, Pipeline(conn, settings, notifier, now=lambda: T0)
+
+
+async def test_signal_shows_toast_and_marks_new(conn, settings):
+    api, toaster, pipe = make(conn, settings)
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    title, lines, _ = toaster.shown[0]
+    assert title == "🟢 GOLD BUY — group signal"
+    assert "Entry 2645.00 – 2650.00 (now) · SL 2640.00 · TP Open" in lines
+    assert api.state()["signals"][0]["is_new"] is True
+
+
+async def test_toast_click_reports_alert_key(conn, settings):
+    clicks = []
+    _, toaster, pipe = make(conn, settings, clicks=clicks)
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    toaster.shown[0][2]()
+    assert clicks == ["sig:1"]
+
+
+async def test_bring_to_front_only_when_enabled(conn, settings):
+    front = []
+    _, _, pipe = make(conn, settings, front_calls=front)
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    assert front == []
+    set_setting(conn, "bring_to_front", "1")
+    await pipe.on_message(RawMessage(2, T0, SIG))
+    assert front == [1]
+
+
+async def test_review_prompt_toast(conn, settings):
+    api, toaster, pipe = make(conn, settings)
+    await pipe.on_message(RawMessage(5, T0, "buy again if price comes back to 2650"))
+    assert toaster.shown[0][0] == "❓ A message needs your answer"
+    assert api.state()["signals"] == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_clipboard_round_trip():
+    original = get_clipboard()  # put the user's clipboard back afterwards
+    try:
+        set_clipboard("4175.00")
+        assert get_clipboard() == "4175.00"
+        set_clipboard("0.01")
+        assert get_clipboard() == "0.01"
+    finally:
+        set_clipboard(original)

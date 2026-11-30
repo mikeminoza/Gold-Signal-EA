@@ -19,7 +19,7 @@ log = logging.getLogger("goldsignals")
 class _Silent:
     """Notifier for backfill: history never alerts."""
 
-    async def send(self, text, buttons=None) -> None:
+    async def send(self, text, buttons=None, key=None) -> None:
         return None
 
 

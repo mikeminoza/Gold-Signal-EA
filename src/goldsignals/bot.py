@@ -136,7 +136,7 @@ class BotNotifier:
         self.bot = bot_client
         self.owner_id = owner_id
 
-    async def send(self, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    async def send(self, text: str, buttons: list[tuple[str, str]] | None = None, key: str | None = None) -> None:
         await self.bot.send_message(self.owner_id, text, buttons=inline_buttons(buttons))
 
 

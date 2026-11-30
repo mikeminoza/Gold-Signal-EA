@@ -18,7 +18,7 @@ class FakeNotifier:
     def __init__(self):
         self.sent: list[tuple[str, list[tuple[str, str]] | None]] = []
 
-    async def send(self, text, buttons=None):
+    async def send(self, text, buttons=None, key=None):
         self.sent.append((text, buttons))
 
 

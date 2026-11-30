@@ -104,7 +104,7 @@ class FlakyNotifier:
         self.fail_times = fail_times
         self.sent = []
 
-    async def send(self, text, buttons=None):
+    async def send(self, text, buttons=None, key=None):
         if self.fail_times > 0:
             self.fail_times -= 1
             raise ConnectionError("network down")
@@ -149,3 +149,18 @@ async def test_corrected_signal_after_unreadable_edit_is_relayed(pipe, sent):  #
     await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2655"), edit_date=T0))
     await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2638"), edit_date=T0))
     assert len(sent) == 3 and "2640.00" in sent[2][0] and "2638.00" in sent[2][0]
+
+
+async def test_notifier_gets_alert_key(conn, settings):
+    class KeyNotifier:
+        def __init__(self):
+            self.keys = []
+
+        async def send(self, text, buttons=None, key=None):
+            self.keys.append(key)
+
+    n = KeyNotifier()
+    pipe = Pipeline(conn, settings, n, now=lambda: T0)
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))
+    assert n.keys == ["sig:1", "fu:2"]
