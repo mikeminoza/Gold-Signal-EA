@@ -1,0 +1,24 @@
+# Copy this file to config.toml and edit it.
+
+# The signal group: its numeric id (run `python -m goldsignals groups` to list them) or its @username.
+group = ""
+
+# Where the database, Telegram sessions, photos and logs are kept (relative to this file).
+data_dir = "data"
+
+# Risk per trade, as % of balance. Can also be changed from the bot with /risk.
+risk_pct = 1.0
+# Account balance used for lot sizes until MT5 is connected. Can also be set from the bot with /balance.
+# balance = 1000.0
+
+# Gold contract details (check your broker's XAUUSD specification).
+contract_size = 100.0
+min_lot = 0.01
+lot_step = 0.01
+
+# Alerts: mark a signal "Late" after this many minutes; after a restart, don't alert messages older than this many hours.
+late_after_minutes = 5
+catchup_alert_hours = 12
+
+# Save photos posted in the group.
+download_photos = true
