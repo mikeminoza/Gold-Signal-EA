@@ -13,12 +13,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from goldsignals.alerts import (
-    REVIEW_BUTTONS,
     format_deleted_alert,
     format_edit_alert,
     format_followup_alert,
     format_review_prompt,
     format_signal_alert,
+    review_buttons,
 )
 from goldsignals.config import Settings
 from goldsignals.db import (
@@ -46,6 +46,18 @@ class Notifier(Protocol):
     async def send(self, text: str, buttons: list[tuple[str, str]] | None = None) -> None: ...
 
 
+# Settings the user can change from the bot live in the database and win over config.toml.
+
+def current_risk_pct(conn: sqlite3.Connection, settings: Settings) -> float:
+    value = get_setting(conn, "risk_pct")
+    return float(value) if value is not None else settings.risk_pct
+
+
+def current_balance(conn: sqlite3.Connection, settings: Settings) -> float | None:
+    value = get_setting(conn, "balance")
+    return float(value) if value is not None else settings.balance
+
+
 class Pipeline:
     def __init__(
         self,
@@ -59,23 +71,13 @@ class Pipeline:
         self.notifier = notifier
         self.now = now
 
-    # --- settings that the bot can change --------------------------------------------------
-
-    def _risk_pct(self) -> float:
-        value = get_setting(self.conn, "risk_pct")
-        return float(value) if value is not None else self.settings.risk_pct
-
-    def _balance(self) -> float | None:
-        value = get_setting(self.conn, "balance")
-        return float(value) if value is not None else self.settings.balance
-
     def _lot(self, signal: Signal) -> LotResult | None:
-        balance = self._balance()
+        balance = current_balance(self.conn, self.settings)
         if balance is None:
             return None
         s = self.settings
         return lot_size(
-            balance, self._risk_pct(), signal.entry_low, signal.entry_high, signal.sl,
+            balance, current_risk_pct(self.conn, s), signal.entry_low, signal.entry_high, signal.sl,
             s.contract_size, s.min_lot, s.lot_step,
         )
 
@@ -103,8 +105,7 @@ class Pipeline:
             linked = link_followup(self.conn, msg)
             await self._send(f"fu:{msg.id}", format_followup_alert(result, linked, late_by))
         elif isinstance(result, Unreadable):
-            buttons = [(label, f"rv:{value}:{msg.id}") for label, value in REVIEW_BUTTONS]
-            await self._send(f"rv:{msg.id}", format_review_prompt(msg.text), buttons)
+            await self._send(f"rv:{msg.id}", format_review_prompt(msg.text), review_buttons(msg.id))
 
     # --- events ----------------------------------------------------------------------------
 

@@ -337,6 +337,26 @@ def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
+def stats(conn: sqlite3.Connection) -> dict[str, int | str | None]:
+    """Counts for /status. Signals and follow-ups count each message's latest reading."""
+    kinds = dict(conn.execute(
+        "SELECT kind, COUNT(*) FROM parses p"
+        " WHERE version = (SELECT MAX(version) FROM parses WHERE message_id = p.message_id)"
+        " GROUP BY kind"
+    ).fetchall())
+    messages, deleted, last = conn.execute(
+        "SELECT COUNT(*), COUNT(deleted_at), MAX(date) FROM messages"
+    ).fetchone()
+    return {
+        "messages": messages,
+        "signals": kinds.get("signal", 0),
+        "followups": kinds.get("followup", 0),
+        "review_pending": pending_review_count(conn),
+        "deleted": deleted,
+        "last_message_at": last,
+    }
+
+
 def mark_alert_sent(conn: sqlite3.Connection, key: str) -> bool:
     """True the first time a key is seen: the caller should send. False means already sent."""
     cur = conn.execute("INSERT OR IGNORE INTO alerts (key, at) VALUES (?, ?)", (key, _iso(_now())))

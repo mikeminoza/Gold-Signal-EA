@@ -11,6 +11,11 @@ from goldsignals.risk import LotResult
 REVIEW_BUTTONS = [("Signal", "signal"), ("Update", "followup"), ("Not a trade", "ignore")]
 
 
+def review_buttons(message_id: int) -> list[tuple[str, str]]:
+    """(label, callback data) pairs for a review prompt: data is "rv:<value>:<message id>"."""
+    return [(label, f"rv:{value}:{message_id}") for label, value in REVIEW_BUTTONS]
+
+
 def _price(p: float) -> str:
     return f"{p:.2f}"
 
