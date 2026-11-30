@@ -8,8 +8,9 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from goldsignals.collector import backfill, register_live
+from goldsignals.collector import BACKFILL_MARK, backfill, register_live
 from goldsignals.config import Settings
+from goldsignals.db import get_setting
 from goldsignals.pipeline import Pipeline
 from goldsignals.supervisor import sweep_forever
 
@@ -63,17 +64,27 @@ async def read_group(
     pipeline: Pipeline,
     photos: Path | None,
     on_caught_up: Callable[[int], Awaitable[None]] | None = None,
+    on_progress: Callable[[int], None] | None = None,
 ) -> None:
-    """Listen, catch up, then keep sweeping until the client disconnects."""
+    """Listen, catch up, then keep sweeping until the client disconnects.
+
+    The very first catch-up downloads the group's whole history; it skips the history's photos
+    (slow, and not needed for signals). Later catch-ups include photos again."""
     lock = asyncio.Lock()  # one backfill at a time: catch-up and sweeps share the resume mark
+    first_run = get_setting(conn, BACKFILL_MARK) is None
 
     async def catch_up() -> int:
         async with lock:
-            return await backfill(user, entity, conn, pipeline, photos, alert=True)
+            return await backfill(user, entity, conn, pipeline, photos, alert=True, on_progress=on_progress)
+
+    async def first_catch_up() -> int:
+        async with lock:
+            return await backfill(user, entity, conn, pipeline, None if first_run else photos,
+                                  alert=True, on_progress=on_progress)
 
     # Listen first, then catch up: anything arriving during catch-up is stored once either way.
     register_live(user, entity, pipeline, photos)
-    caught_up = await catch_up()
+    caught_up = await first_catch_up()
     await pipeline.retry_pending()
     if on_caught_up is not None:
         await on_caught_up(caught_up)

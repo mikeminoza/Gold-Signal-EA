@@ -53,7 +53,8 @@ BACKFILL_MARK = "backfill_last_id"  # the last message backfill itself has proce
 
 
 async def backfill(
-    client, entity, conn: sqlite3.Connection, pipeline: Pipeline, photos_dir: Path | None, alert: bool = False
+    client, entity, conn: sqlite3.Connection, pipeline: Pipeline, photos_dir: Path | None, alert: bool = False,
+    on_progress=None,
 ) -> int:
     """Save every message after the last one backfill processed, oldest first. Safe to stop and re-run.
 
@@ -70,8 +71,10 @@ async def backfill(
             log.exception("failed to process message %s during backfill", msg.id)
         set_setting(conn, BACKFILL_MARK, str(msg.id))
         count += 1
-        if count % 500 == 0:
+        if count % 200 == 0:
             log.info("backfill: %d messages so far", count)
+            if on_progress is not None:
+                on_progress(count)
     return count
 
 

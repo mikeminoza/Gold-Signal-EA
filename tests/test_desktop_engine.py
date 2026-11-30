@@ -85,3 +85,32 @@ def test_engine_reports_errors():
     engine.start()
     engine.join(timeout=5)
     assert engine.status == {"state": "error", "detail": "Not logged in to Telegram yet.", "group": None}
+
+
+async def test_watch_connection_reports_offline_and_back():
+    from goldsignals.desktop.engine import watch_connection
+
+    class Stop(Exception):
+        pass
+
+    statuses = []
+    engine = Engine(serve=None, on_status=statuses.append, keep_alive=False)
+    engine.set_status("reading", group="Gold VIP")
+    connected = iter([False, False, True])
+
+    class User:
+        def is_connected(self):
+            return next(connected)
+
+    ticks = iter(range(4))
+
+    async def sleep(_):
+        if next(ticks) == 3:
+            raise Stop()
+
+    try:
+        await watch_connection(User(), engine, "Gold VIP", sleep=sleep)
+    except Stop:
+        pass
+    assert [s["state"] for s in statuses] == ["reading", "offline", "reading"]
+    assert statuses[1]["group"] == "Gold VIP"

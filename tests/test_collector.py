@@ -149,3 +149,27 @@ async def test_live_alert_is_sent_before_photo_download(pipe, sent, tmp_path):  
     client.gate.set()
     await task
     assert client.downloaded is True
+
+
+async def test_backfill_reports_progress(conn, pipe):
+    seen = []
+    await backfill(FakeClient([fake_msg(i, "m") for i in range(1, 451)]), "grp", conn, pipe, None, on_progress=seen.append)
+    assert seen == [200, 400]
+
+
+async def test_first_catch_up_skips_history_photos(conn, pipe, tmp_path):  # review I6
+    from goldsignals.service import read_group
+
+    class Client(FakeClient):
+        def on(self, builder):
+            return lambda fn: fn
+
+        async def run_until_disconnected(self):
+            return None
+
+    first = Client([fake_msg(1, "chart", photo=object())])
+    await read_group(first, "grp", conn, pipe, tmp_path)
+    assert first.downloads == []  # history: no photos
+    later = Client([fake_msg(2, "chart", photo=object())])
+    await read_group(later, "grp", conn, pipe, tmp_path)
+    assert later.downloads == [str(tmp_path / "2.jpg")]

@@ -107,13 +107,21 @@ def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], 
         try:
             entity = await user.get_entity(group)
             title = getattr(entity, "title", None) or str(group)
+            engine.set_status("catching_up", "Catching up on the group…", group=title)
             pipeline = Pipeline(conn, settings, notifier_for(settings_conn), settings_conn=settings_conn)
 
             async def caught_up(count: int) -> None:
                 log.info("desktop: caught up %d messages from %s", count, title)
                 engine.set_status("reading", group=title)
 
-            await read_group(user, entity, conn, pipeline, photos_dir(settings), caught_up)
+            def progress(count: int) -> None:
+                engine.set_status("catching_up", f"Catching up… {count:,} messages", group=title)
+
+            watcher = asyncio.create_task(watch_connection(user, engine, title))
+            try:
+                await read_group(user, entity, conn, pipeline, photos_dir(settings), caught_up, progress)
+            finally:
+                watcher.cancel()
         finally:
             await user.disconnect()
             conn.close()
@@ -121,6 +129,18 @@ def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], 
                 settings_conn.close()
 
     return serve
+
+
+async def watch_connection(user, engine: Engine, title: str, every: float = 5.0, sleep=asyncio.sleep) -> None:
+    """Telethon reconnects quietly by itself; this keeps the status pill honest about it."""
+    while True:
+        await sleep(every)
+        state = engine.status["state"]
+        if not user.is_connected():
+            if state != "offline":
+                engine.set_status("offline", "Connection lost, reconnecting…", group=title)
+        elif state == "offline":
+            engine.set_status("reading", group=title)
 
 
 async def practice_post(
