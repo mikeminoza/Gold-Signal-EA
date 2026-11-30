@@ -350,3 +350,28 @@ def test_backup_without_a_folder_explains(tmp_path, monkeypatch):
     b, _ = trading_bridge(tmp_path)
     r = b.backup_now()
     assert r["ok"] is False and "folder" in r["error"]
+
+
+def test_guide_tracks_progress(tmp_path):
+    shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
+    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=FakeEngine, clipboard=lambda t: None,
+               mt5=FakeLink(), start_poller=False)
+    from goldsignals.desktop import startup
+
+    b._startup = startup.Startup(tmp_path / "config.toml", registry=startup.FakeRegistry({}))
+    g = b.state()["guide"]
+    assert g == {"balance_set": False, "practice_tried": False, "keys_saved": False, "telegram_ready": False,
+                 "mt5_ready": False, "demo_order": False, "start_with_windows": False, "backup_done": False,
+                 "dismissed": False}
+    b.set_balance(1000)
+    b.practice_post(GOLD)
+    b._poll_once()
+    b.place_order(1, 0.01, b.prepare_order(1)["confirm"])  # FakeLink is a DEMO account
+    b.set_start_with_windows(True)
+    b.set_backup_dir(str(tmp_path / "backups"))
+    b.backup_now()
+    b.set_guide_dismissed(True)
+    g = b.state()["guide"]
+    assert g["balance_set"] and g["practice_tried"] and g["mt5_ready"] and g["demo_order"]
+    assert g["start_with_windows"] and g["backup_done"] and g["dismissed"]
+    assert not g["telegram_ready"]

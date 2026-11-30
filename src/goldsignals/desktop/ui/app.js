@@ -216,6 +216,7 @@ function openSheet(name) {
     renderSetup();
   }
   if (name === "order") openOrder();
+  if (name === "guide") { guideNote = ""; renderGuide(true); }
 }
 function closeSheet() {
   if (busy) return;
@@ -347,6 +348,90 @@ function renderOrder(error = "", success = null) {
       <button class="btn ${o.direction === "buy" ? "buy-btn" : "sell-btn"}" data-action="confirm-order" id="confirm-order-btn">${esc(orderButtonLabel())}</button></div>`;
 }
 
+/* setup guide */
+
+const SAMPLE_SIGNAL = "Gold buy now @ 4180-4185\n\nSL: 4175\nTP: Open\n\n** entry slowly\n** manage your risk";
+const SAMPLE_UPDATE = "Move SL to BE";
+let guideNote = "";
+let lastGuideKey = "";
+
+function guideSteps() {
+  const g = S.guide;
+  const live = S.mode === "live";
+  return [
+    { done: g.balance_set, title: "Set your balance and risk",
+      body: "Lot sizes are worked out from your account balance and how much you risk per trade. <b>1% per trade</b> is a common start.",
+      actions: [["settings", "Open Settings"]] },
+    { done: g.practice_tried, title: "Try a practice signal",
+      body: "See how a signal shows up: the notification, the lot size and the <b>Copy</b> buttons. Practice never touches the real group or your money.",
+      actions: live ? [["practice-mode", "Switch to Practice"]] : [["sample", "Try a sample signal"], ["update", "…then a sample update"]] },
+    { done: g.keys_saved, title: "Get your Telegram keys (free)",
+      body: `<ol><li>Open <a data-url="https://my.telegram.org">my.telegram.org</a> and log in with your phone number. The code arrives in your Telegram app.</li>
+        <li>Click <b>API development tools</b>.</li><li>Create an app: any title and short name, platform <b>Desktop</b>.</li>
+        <li>Keep that page open: the next step asks for its <b>api_id</b> and <b>api_hash</b>.</li></ol>`,
+      actions: [["telegram-site", "Open my.telegram.org"]] },
+    { done: g.telegram_ready, title: "Connect your signal group",
+      body: "Paste the two keys, sign in with the code Telegram sends you, then choose the group. The first time, Gold Signals saves the group's <b>whole history</b> (the status shows the progress); new signals appear right away.",
+      actions: [["setup", g.telegram_ready ? "Change group" : "Set up Telegram"]] },
+    { done: g.mt5_ready, optional: true, title: "Open MetaTrader 5",
+      body: "For the live price check and one-click orders. Open MT5 <b>yourself</b> and log in, a <b>demo account</b> first is safest. Gold Signals never opens MT5 by itself and never trades without your confirmation.",
+      actions: [] },
+    { done: g.demo_order, optional: true, title: "Place a test order on demo",
+      body: "Open a signal, click <b>Place in MT5</b>, read the confirm box (it shows <b>DEMO</b> or <b>REAL</b>) and place 0.01 lots.",
+      actions: [] },
+    { done: g.start_with_windows, title: "Keep it running",
+      body: "Closing the window keeps Gold Signals running in the <b>tray</b> by the clock. Turn on Start with Windows so it starts with your PC.",
+      actions: [["startup", g.start_with_windows ? "Turn off Start with Windows" : "Turn on Start with Windows"]] },
+    { done: g.backup_done, title: "Backups",
+      body: "Your signal history is copied to your backup folder (OneDrive) once a day, automatically.",
+      actions: [["backup", "Back up now"]] },
+    { done: S.reviews_pending === 0, title: "Answer review questions",
+      body: "When the reader can't understand a group message, it asks you. Your answers teach it the group's style.",
+      actions: [["review", S.reviews_pending ? `Review ${plural(S.reviews_pending, "message")}` : "Open Review"]] },
+  ];
+}
+
+function renderGuide(force = false) {
+  const steps = guideSteps();
+  const key = JSON.stringify([steps.map((s) => [s.done, s.actions]), S.guide.dismissed, guideNote]);
+  if (!force && key === lastGuideKey) return;
+  lastGuideKey = key;
+  const required = steps.filter((s) => !s.optional);
+  const done = required.filter((s) => s.done).length;
+  $("sheet").innerHTML = `${head("Getting started")}
+    <p>${done === required.length ? "All set. Gold Signals is ready." : `${done} of ${required.length} steps done.`} You can come back here any time with the <b>Guide</b> button.</p>
+    <div class="progressbar"><span style="width:${Math.round((done / required.length) * 100)}%"></span></div>
+    ${guideNote ? `<div class="hint">${esc(guideNote)}</div>` : ""}
+    <div class="scroll">${steps.map((s, i) => `<div class="guide-step ${s.done ? "done" : ""}">
+        <div class="num">${s.done ? "✓" : i + 1}</div>
+        <div><h3>${s.title}${s.optional ? ' <span class="pill grey">OPTIONAL</span>' : ""}${s.done ? ' <span class="pill buy">DONE</span>' : ""}</h3>
+          <div class="body">${s.body}</div>
+          ${s.actions.length ? `<div class="btns">${s.actions.map(([a, label]) => `<button class="btn" data-guide="${a}">${esc(label)}</button>`).join("")}</div>` : ""}
+        </div></div>`).join("")}</div>
+    <div class="row"><label class="check"><input type="checkbox" data-action="guide-dismiss" ${S.guide.dismissed ? "checked" : ""}> Don't open this guide at start</label>
+      <button class="btn primary" data-action="close">Close</button></div>`;
+}
+
+async function guideAction(action) {
+  guideNote = "";
+  if (action === "settings") return openSheet("settings");
+  if (action === "setup") return openSheet("setup");
+  if (action === "review") return openSheet("review");
+  if (action === "telegram-site") return api.open_url("https://my.telegram.org");
+  if (action === "practice-mode") { await api.set_mode("practice"); selected = null; lastListKey = lastDetailKey = ""; }
+  if (action === "sample" || action === "update") {
+    const r = await api.practice_post(action === "sample" ? SAMPLE_SIGNAL : SAMPLE_UPDATE);
+    guideNote = r.ok ? (action === "sample" ? "Sample signal added: it's in the list (close this guide to see it)." : "Sample update added under the signal.") : r.error;
+  }
+  if (action === "startup") await api.set_start_with_windows(!S.start_with_windows);
+  if (action === "backup") {
+    const r = await api.backup_now();
+    guideNote = r.ok ? `Backed up to ${r.path}` : r.error;
+  }
+  await refresh();
+  renderGuide(true);
+}
+
 /* setup */
 
 function setupHtml(error = "") {
@@ -473,6 +558,7 @@ document.addEventListener("click", async (e) => {
     return refresh();
   }
   if (t.dataset.url) return api.open_url(t.dataset.url);
+  if (t.dataset.guide) return guideAction(t.dataset.guide);
   if (t.dataset.setup) return runSetupStep(t.dataset.setup);
   if (t.dataset.setupGo) { setupStep = t.dataset.setupGo; groups = []; return renderSetup(); }
   if (t.dataset.group) {
@@ -501,6 +587,7 @@ document.addEventListener("click", async (e) => {
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
     case "open-review": case "review-banner": return openSheet("review");
+    case "open-guide": case "open-guide-link": return openSheet("guide");
     case "open-settings": exportResult = null; backupResult = ""; return openSheet("settings");
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
@@ -614,6 +701,12 @@ document.addEventListener("input", (e) => {
   }
 });
 $("overlay").addEventListener("click", (e) => { if (e.target.id === "overlay") closeSheet(); });
+document.addEventListener("change", async (e) => {
+  if (e.target.dataset.action === "guide-dismiss") {
+    await api.set_guide_dismissed(e.target.checked);
+    await refresh();
+  }
+});
 
 const PRACTICE_RESULT = {
   signal: "Read as a signal ✓",
@@ -651,6 +744,7 @@ async function refresh() {
   renderLeft();
   await renderDetail();
   if (sheet === "review") renderReview();
+  if (sheet === "guide") renderGuide();
 }
 
 async function start() {
@@ -658,7 +752,9 @@ async function start() {
   api = window.pywebview.api;
   await refresh();
   setInterval(refresh, 1500);
-  if (window.__openSheet) openSheet(window.__openSheet); // dev previews
+  if (window.__openSheet) return openSheet(window.__openSheet); // dev previews
+  const g = S.guide;
+  if (g && !g.dismissed && (!g.balance_set || !g.telegram_ready)) openSheet("guide"); // first steps not done yet
 }
 window.addEventListener("pywebviewready", start);
 if (window.pywebview && window.pywebview.api) start();

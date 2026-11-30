@@ -160,3 +160,17 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .success { font-size: 14px; color: var(--gain); background: var(--gain-soft); border-radius: 12px; padding: 12px 14px; }
 .btn:disabled, .copy:disabled, .chip:disabled { cursor: default; }
 .links { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
+
+/* setup guide */
+.guide-step { display: grid; grid-template-columns: 30px 1fr; gap: 12px; background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px; }
+.guide-step .num { width: 28px; height: 28px; border-radius: 50%; background: var(--raised); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: var(--muted); }
+.guide-step.done .num { background: var(--gain-soft); color: var(--gain); }
+.guide-step h3 { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.guide-step .body { font-size: 13px; color: var(--muted); line-height: 1.55; margin-top: 4px; }
+.guide-step .body b { color: var(--ink); font-weight: 600; }
+.guide-step ol { margin: 6px 0 0 18px; display: flex; flex-direction: column; gap: 3px; }
+.guide-step .btns { margin-top: 8px; }
+.guide-step .btn { padding: 7px 14px; font-size: 12.5px; }
+.progressbar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.progressbar span { display: block; height: 100%; background: var(--gain); border-radius: 3px; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }

@@ -28,6 +28,18 @@ signal arrives; clicking it opens that signal.
 `.venv\Scripts\python -m goldsignals app`. The first time, install it with
 `python -m venv .venv` and `.venv\Scripts\python -m pip install -e .`.
 
+- **Setup guide.** On first run a **Getting started** checklist opens. It walks you through every step, ticks each
+  one off as it's done, and has a button for each:
+  1. balance and risk
+  2. a practice signal
+  3. your Telegram keys from my.telegram.org
+  4. connecting the group
+  5. MT5 and a demo order (optional)
+  6. Start with Windows
+  7. backups
+  8. review questions
+
+  Open it any time with the **Guide** button.
 - **First run: practice mode.** Paste any message into the Practice box as if the group had posted it, and see how
   the app reads it. Nothing touches your real history (it uses `data/practice.db`).
 - **Settings:**

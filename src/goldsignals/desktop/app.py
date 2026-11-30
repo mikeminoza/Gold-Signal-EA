@@ -283,6 +283,7 @@ class Bridge:
         s.update({"mode": self._mode, "setup": self._setup.status(), "select": self._select,
                   "start_with_windows": self._startup.is_enabled(),
                   "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
+        s["guide"] = self._guide(s)
         self._select = None
         return s
 
@@ -325,6 +326,8 @@ class Bridge:
             return {"ok": False, "error": "Switch to Practice in Settings to try messages."}
         with self._api._lock:  # the window's other calls share this connection
             kind = asyncio.run(practice_post(self._practice, self._conn, str(text)))
+            if kind == "signal":
+                set_setting(self._settings_conn, "guide_practice_tried", "1")
         return {"ok": True, "kind": kind}
 
     def set_mode(self, mode):
@@ -341,7 +344,35 @@ class Bridge:
         return self._api.prepare_order(message_id)
 
     def place_order(self, message_id, lots, confirm=None):
-        return self._api.place_order(message_id, lots, confirm)
+        result = self._api.place_order(message_id, lots, confirm)
+        account = (self._mt5_status.get("account") or {})
+        if result.get("ok") and account.get("demo"):
+            with self._lock:
+                set_setting(self._settings_conn, "guide_demo_order", "1")
+        return result
+
+    def set_guide_dismissed(self, on):
+        with self._lock:
+            set_setting(self._settings_conn, "guide_dismissed", "1" if on else "0")
+        return {"ok": True}
+
+    def _guide(self, s: dict) -> dict:
+        """Which steps of the setup guide are done."""
+        with self._lock:
+            flag = lambda key: get_setting(self._settings_conn, key) == "1"  # noqa: E731
+            practice_tried, demo_order, dismissed = flag("guide_practice_tried"), flag("guide_demo_order"), flag("guide_dismissed")
+        setup = s["setup"]
+        return {
+            "balance_set": s["settings"]["balance"] is not None,
+            "practice_tried": practice_tried,
+            "keys_saved": setup["has_keys"],
+            "telegram_ready": setup["ready"],
+            "mt5_ready": (s.get("mt5") or {}).get("state") == "ready",
+            "demo_order": demo_order,
+            "start_with_windows": s["start_with_windows"],
+            "backup_done": s["backup"]["last_at"] is not None,
+            "dismissed": dismissed,
+        }
 
     def lot_for_fill(self, message_id, fill_price):
         return self._api.lot_for_fill(message_id, fill_price)
