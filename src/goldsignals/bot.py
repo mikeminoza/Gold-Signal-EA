@@ -112,7 +112,7 @@ def make_handlers(owner_id: int, conn: sqlite3.Connection, settings: Settings):
         if event.sender_id != owner_id:
             return
         reply = handle_command(event.raw_text, conn, settings)
-        await event.respond(reply.text, buttons=_buttons(reply.buttons))
+        await event.respond(reply.text, buttons=inline_buttons(reply.buttons))
 
     async def on_callback(event) -> None:
         if event.sender_id != owner_id:
@@ -125,7 +125,7 @@ def make_handlers(owner_id: int, conn: sqlite3.Connection, settings: Settings):
     return on_command, on_callback
 
 
-def _buttons(pairs: list[tuple[str, str]] | None):
+def inline_buttons(pairs: list[tuple[str, str]] | None):
     if not pairs:
         return None
     return [[Button.inline(label, data.encode("utf-8"))] for label, data in pairs]
@@ -137,7 +137,7 @@ class BotNotifier:
         self.owner_id = owner_id
 
     async def send(self, text: str, buttons: list[tuple[str, str]] | None = None) -> None:
-        await self.bot.send_message(self.owner_id, text, buttons=_buttons(buttons))
+        await self.bot.send_message(self.owner_id, text, buttons=inline_buttons(buttons))
 
 
 def register_bot(bot_client, owner_id: int, conn: sqlite3.Connection, settings: Settings) -> None:

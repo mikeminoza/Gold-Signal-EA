@@ -125,6 +125,27 @@ async def cmd_run(settings: Settings) -> None:
     await asyncio.gather(user.run_until_disconnected(), bot.run_until_disconnected())
 
 
+async def cmd_practice(settings: Settings) -> None:
+    from telethon import TelegramClient
+
+    from goldsignals.practice import practice_owner, register_practice
+
+    conn = connect(settings.data_dir / "practice.db")
+    bot = TelegramClient(
+        str(settings.data_dir / "practice-bot"), settings.api_id, settings.api_hash, flood_sleep_threshold=300
+    )
+    await bot.start(bot_token=settings.bot_token)
+    register_practice(bot, conn, settings)
+    me = await bot.get_me()
+    print(f"🧪 Practice mode is running with your bot @{me.username}.")
+    if practice_owner(conn) is None:
+        print("Open the bot in Telegram and send /start. The first person to do so becomes the practice owner.")
+    else:
+        print("Open the bot in Telegram and type a message as if the group had posted it.")
+    print("Nothing here touches your real history (it uses data/practice.db). Press Ctrl+C to stop.")
+    await bot.run_until_disconnected()
+
+
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # emoji-safe on Windows consoles
@@ -136,6 +157,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("groups", help="list your groups and channels with their ids")
     sub.add_parser("backfill", help="download the group's full history (resumable)")
     sub.add_parser("run", help="catch up, then relay new signals to your bot until stopped")
+    sub.add_parser("practice", help="try the bot on your phone with made-up group messages (no login, no group)")
     sub.add_parser("coverage", help="how many messages the reader understands")
     sub.add_parser("export-labels", help="save your review answers as reader tests")
     args = parser.parse_args(argv)
@@ -157,7 +179,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     _setup_logging(settings)
-    commands = {"login": cmd_login, "groups": cmd_groups, "backfill": cmd_backfill, "run": cmd_run}
+    commands = {
+        "login": cmd_login,
+        "groups": cmd_groups,
+        "backfill": cmd_backfill,
+        "run": cmd_run,
+        "practice": cmd_practice,
+    }
     try:
         asyncio.run(commands[args.command](settings))
     except KeyboardInterrupt:

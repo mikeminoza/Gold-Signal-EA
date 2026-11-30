@@ -18,6 +18,31 @@ trades.
 - **No stale or double alerts.** After your PC was off, messages from the last 12 hours arrive marked "Late"; older
   ones are saved silently. Nothing is ever sent twice.
 
+## Try it first: practice mode
+
+You can try the bot on your phone before logging in as yourself or connecting the group. Practice mode needs only
+steps 1–4 below (API keys, the bot, `.env`, install). Then:
+
+```
+.venv\Scripts\python -m goldsignals practice
+```
+
+1. Open your bot in Telegram and send `/start`. The first person to do so becomes the practice owner.
+2. Type or paste a message as if the group had posted it. For example:
+   ```
+   Gold buy now @ 4180-4185
+   SL: 4175
+   TP: Open
+   ```
+   The bot answers exactly as the real thing would.
+3. To test updates, reply to your own signal message with something like `Move SL to BE` or `TP1 hit`. To test edit
+   alerts, edit your signal and change the SL.
+4. Commands work too: `/status`, `/risk 1`, `/balance 1000`, `/review`.
+
+Practice keeps its own database (`data/practice.db`), so nothing mixes with your real history. To start practice
+over, stop it and delete `data/practice.db`. **Stop practice (Ctrl+C) before starting `run`**, because both use the
+same bot.
+
 ## Setup (once)
 
 You need Python 3.12 and this folder. All commands run from this folder.
