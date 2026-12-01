@@ -1,4 +1,4 @@
-"""Command line: python -m goldsignals <app|login|groups|backfill|run|practice|coverage|export-labels>."""
+"""Command line: python -m goldsignals <app|login|groups|backfill|run|practice|coverage|export-labels|ea-compare|ea-replay|grade-group>."""
 
 from __future__ import annotations
 
@@ -156,6 +156,60 @@ async def cmd_practice(settings: Settings) -> None:
     await bot.run_until_disconnected()
 
 
+def _ea_replay(settings: Settings, args) -> None:
+    """Replays the EA's rules on Dukascopy prices and compares its signals with the group's, without MT5."""
+    from datetime import UTC, date, datetime, timedelta
+
+    from goldsignals.eacompare import compare_report, read_ea_log, read_group_calls
+    from goldsignals.prices import load_m1
+    from goldsignals.zonereplay import Params, Replay, grade, write_log
+
+    group = read_group_calls(connect(live_db_path(settings)))
+    try:
+        start = date.fromisoformat(args.start) if args.start else (group[0].at.date() if group else None)
+        end = date.fromisoformat(args.end) if args.end else datetime.now(UTC).date() - timedelta(days=1)
+    except ValueError:
+        raise SystemExit("Dates look like 2026-11-30.") from None
+    if start is None:
+        raise SystemExit("No group signals saved yet: give a start day with --from YYYY-MM-DD.")
+    # Zones and structure look back up to about six weeks, so prices start before the first signal day
+    m1 = load_m1(start - timedelta(days=45), end, settings.data_dir / "prices" / "XAUUSD",
+                 progress=lambda day: print(f"Downloading gold prices for {day}...", end="\r", flush=True))
+    if not m1:
+        raise SystemExit("No prices downloaded. Check the internet connection and try again.")
+    print(f"Replaying {len(m1):,} one-minute prices from {start} to {end}...".ljust(60))
+    start_ts = int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp())
+    rows = Replay(m1, Params(), start_ts).run()
+    path = settings.data_dir / "exports" / "GoldZoneSignals_replay.csv"
+    write_log(rows, path)
+    ea, results = read_ea_log(path)
+    # The group's own signals with the same exits, so the two can be compared fairly
+    calls = [(int(g.at.timestamp()), g.ref, 1 if g.direction == "buy" else -1, g.sl) for g in group if g.sl is not None]
+    graded = {r["id"]: r for r in grade(m1, calls) if r["event"] == "result"}
+    period = (datetime.fromtimestamp(start_ts, UTC), datetime(end.year, end.month, end.day, tzinfo=UTC) + timedelta(days=1))
+    print(compare_report(ea, results, group, args.window, graded, period))
+    print(f"\nEvery replayed signal and result: {path}")
+
+
+def _grade_group(settings: Settings) -> None:
+    """How the group's signals did against real prices, following the group's own instructions."""
+    from datetime import UTC, datetime, timedelta
+
+    from goldsignals.grader import load_group, report
+    from goldsignals.prices import load_m1
+
+    signals, follow = load_group(connect(live_db_path(settings)))
+    if not signals:
+        raise SystemExit("No group signals saved yet.")
+    first = datetime.fromtimestamp(signals[0].at, UTC).date()
+    m1 = load_m1(first - timedelta(days=1), datetime.now(UTC).date() - timedelta(days=1),
+                 settings.data_dir / "prices" / "XAUUSD",
+                 progress=lambda day: print(f"Downloading gold prices for {day}...", end="\r", flush=True))
+    if not m1:
+        raise SystemExit("No prices downloaded. Check the internet connection and try again.")
+    print(report(signals, follow, m1))
+
+
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # emoji-safe on Windows consoles
@@ -171,6 +225,14 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("practice", help="try the bot on your phone with made-up group messages (no login, no group)")
     sub.add_parser("coverage", help="how many messages the reader understands")
     sub.add_parser("export-labels", help="save your review answers as reader tests")
+    compare = sub.add_parser("ea-compare", help="compare the GoldZoneSignals EA's Strategy Tester run with the group")
+    compare.add_argument("--log", help="the EA's log (default: Tester_GoldZoneSignals.csv in MT5's Common/Files folder)")
+    compare.add_argument("--window", type=int, default=60, help="minutes apart that still count as a match (default 60)")
+    replay = sub.add_parser("ea-replay", help="replay the EA's rules on downloaded prices (no MT5) and compare with the group")
+    replay.add_argument("--from", dest="start", help="first day, YYYY-MM-DD (default: the group's first signal)")
+    replay.add_argument("--to", dest="end", help="last day, YYYY-MM-DD (default: yesterday)")
+    replay.add_argument("--window", type=int, default=60, help="minutes apart that still count as a match (default 60)")
+    sub.add_parser("grade-group", help="how the group's signals did against real prices, following its own instructions")
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
@@ -192,6 +254,21 @@ def main(argv: list[str] | None = None) -> None:
         path = config_path.parent / "tests" / "fixtures" / "labelled_messages.jsonl"
         count = export_labels(connect(live_db_path(settings)), path)
         print(f"Wrote {count} labelled message(s) to {path}")
+        return
+    if args.command == "ea-compare":
+        from goldsignals.eacompare import compare_report, default_log_path, read_ea_log, read_group_calls
+
+        log_path = Path(args.log) if args.log else default_log_path()
+        if not log_path.exists():
+            raise SystemExit(f"No EA log at {log_path}. Run GoldZoneSignals in the MT5 Strategy Tester first.")
+        ea, results = read_ea_log(log_path)
+        print(compare_report(ea, results, read_group_calls(connect(live_db_path(settings))), args.window))
+        return
+    if args.command == "ea-replay":
+        _ea_replay(settings, args)
+        return
+    if args.command == "grade-group":
+        _grade_group(settings)
         return
 
     _setup_logging(settings)

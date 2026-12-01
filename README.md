@@ -139,6 +139,56 @@ both use the same Telegram session.
 
 The Telegram bot below is optional and not needed for the app.
 
+## Your own signals: the GoldZoneSignals EA
+
+`mql5/GoldZoneSignals.mq5` is an MT5 Expert Advisor built from the group's written reasons for its trades. **It only
+gives signals; it never places orders.**
+
+> **Don't use it for live signals.** Replayed over the group's history, it agreed with the group's calls only at
+> chance level and lost 1,235 pips over 75 signals. The group's written reasons don't explain when it trades. What it
+> actually does (fade short bursts around the New York open) can't be copied from prices either. See
+> `docs/superpowers/specs/2026-12-01-checkpoint2-findings.md`.
+
+**The strategy,** taken from the group's own "Reason Buy/Sell Setup" posts and its 427 signals:
+- **Zones:** supply and demand zones on M30, H1 and H4. Rally-Base-Rally and Drop-Base-Rally are demand (buy);
+  Drop-Base-Drop and Rally-Base-Drop are supply (sell).
+- **Flips:** a zone that price closes through flips once: support becomes resistance (SBR), resistance becomes
+  support (RBS).
+- **Entry:** price comes back to a zone, and an M15 **engulfing** or **rejection-wick** candle confirms it, in the
+  direction of the H1 market structure.
+- **When:** 12:00–15:30 UTC, Monday to Friday. That's when 94% of the group's signals come.
+- **The signal:** in the group's current format: a $10 entry range from the current price, SL $2 beyond it, and
+  "TP: Open". Each signal also says why it was given.
+- **Follow-ups,** like the group's: "close half, move SL to entry" at +120 pips, "close all" at +250 pips, "SL hit",
+  or "close now" at 17:00 UTC. Here 1 pip = $0.10, the group's way of counting.
+
+**Where signals go:** an MT5 pop-up, a push to the MT5 phone app (set your MetaQuotes ID in Tools › Options ›
+Notifications), and optionally your Telegram bot. For Telegram, fill in the bot token and chat id inputs, and add
+`https://api.telegram.org` under Tools › Options › Expert Advisors › Allow WebRequest. Zones and signals are drawn on
+the chart. Every signal and its result are logged to `GoldZoneSignals.csv` in MT5's `Common\Files` folder.
+
+**Install:** it's already copied and compiled into MT5's `MQL5\Experts` folder. Open an **XAUUSD M15** chart and
+drag **GoldZoneSignals** onto it. After changing the `.mq5` here, copy it there again and compile it in MetaEditor.
+
+**Check it against the group before trusting it. No MT5 needed:**
+
+```
+.venv\Scripts\python -m goldsignals ea-replay
+```
+
+This replays the EA's rules on the group's whole history. It's a line-by-line Python copy of the EA, in
+`src/goldsignals/zonereplay.py`, so **a rule changed in the `.mq5` must be changed there too.**
+- **Prices:** one-minute gold prices from Dukascopy's free data feed. They're downloaded once, about 15 MB, and kept
+  in `data/prices/`.
+- **The report:** how many of the group's signals the EA also gave, how many of its signals the group also gave, and
+  how its own signals did, month by month.
+- **Every replayed signal:** in `data/exports/GoldZoneSignals_replay.csv`.
+
+**Or in MT5's Strategy Tester:** close MT5 and run it with `mql5\backtest.ini` (the steps are at the top of that
+file), then `.venv\Scripts\python -m goldsignals ea-compare` gives the same report. The Strategy Tester can't tell
+the broker's time zone, so the `InpTesterGMT` input (2 by default, plus 1 hour in US summer time) must match your
+broker, or the 12:00–15:30 UTC window is shifted.
+
 ## Try it first: practice mode (Telegram bot)
 
 You can try the bot on your phone before logging in as yourself or connecting the group. Practice mode needs only
@@ -223,6 +273,10 @@ The bot ignores everyone except you.
 - `python -m goldsignals coverage`: how many messages the reader understands, and the ones it doesn't.
 - `python -m goldsignals export-labels`: saves your review answers into `tests/fixtures/labelled_messages.jsonl`, so
   the tests check the reader against them.
+- `python -m goldsignals grade-group`: how the group's signals did against real gold prices, following the group's
+  own instructions (its SL, TP1/TP2, and its "close half" / "close all" messages). It scores two ways of getting in:
+  at the market when posted, and at their price. It also checks their "+X pips running" claims against the price.
+  Uses the same downloaded prices as `ea-replay`.
 
 ## Where things are
 
