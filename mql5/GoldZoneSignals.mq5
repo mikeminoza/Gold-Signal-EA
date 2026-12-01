@@ -138,6 +138,12 @@ int OnInit()
       Print("Turn on at least one zone timeframe");
       return INIT_PARAMETERS_INCORRECT;
    }
+   if(InpMagic <= 0)
+   {
+      Print("Invalid input: the Auto trade magic number must be above 0. Trades placed by hand have magic 0, so the EA "
+            "would manage and close them as its own.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
    if(StringFind(_Symbol, "XAU") < 0 && StringFind(_Symbol, "GOLD") < 0)
       PrintFormat("Warning: made for XAUUSD but attached to %s", _Symbol);
 
@@ -522,9 +528,10 @@ void Emit(int dir, const Zone &z, string pattern, int also)
       s.closeAtUtc = dayStart + InpCloseUTC * 3600;
       if(s.closeAtUtc <= utc) s.closeAtUtc += 86400;
    }
-   // Trade first, for the best fill; the "not traded" push waits until after the signal's own push.
-   string autoWhy = "";
-   s.traded = AutoTrySignal(dir, nearEdge, sl, s.id, autoWhy);   // AUTO_OFF when the switch is off
+   // Trade first, for the best fill; its push waits until after the signal's own push. traded is also true when
+   // another chart running the EA already traded this signal: that chart pushes its trade.
+   string autoWhy = "", autoOpened = "";
+   s.traded = AutoTrySignal(dir, nearEdge, sl, s.id, autoWhy, autoOpened);   // autoWhy is AUTO_OFF when the switch is off
    int k = ArraySize(g_open);
    ArrayResize(g_open, k + 1);
    g_open[k] = s;
@@ -532,7 +539,8 @@ void Emit(int dir, const Zone &z, string pattern, int also)
    g_lastSignalUtc = utc;
 
    Notify(text, shortText);
-   if(!s.traded && autoWhy != AUTO_OFF) PushQueue("Not traded: " + autoWhy);
+   if(autoOpened != "") PushQueue(autoOpened);
+   else if(!s.traded && autoWhy != AUTO_OFF) PushQueue("Not traded: " + autoWhy);
    DrawSignal(dir, nearEdge, z);
    Log(StringFormat("signal,%I64d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,,,",
                     s.id, Stamp(utc), side, Px(nearEdge), Px(sl), TfName(z.tf), z.kind, Px(z.lo), Px(z.hi),
