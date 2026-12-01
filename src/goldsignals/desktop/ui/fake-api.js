@@ -27,7 +27,13 @@
   const account = { login: "•••567", server: "Broker-Demo", currency: "USD", balance: 1000, demo: true, hedging: true };
   const mt5 = mt5Ready ? { state: "ready", detail: "", account, symbol: "XAUUSD" }
     : { state: "not_running", detail: "MT5 isn't open. Open MetaTrader 5 and log in; Gold Signals connects by itself.", account: null, symbol: null };
+  // The GoldZoneSignals EA: running on a demo account; in #guide it was last seen 12 minutes ago (shows a problem)
+  const eaStale = view === "guide";
+  const zone_ea = { seen: true, fresh: !eaStale, age_minutes: eaStale ? 12 : 0, push_ready: true, algo: true, auto: false,
+    demo: true, account: "87654321", symbol: "XAUUSD", installed: true,
+    problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null };
   const ok = (x = {}) => Promise.resolve({ ok: true, ...x });
+  const later = (x, ms) => new Promise((resolve) => setTimeout(() => resolve(x), ms));
   window.pywebview = {
     api: {
       state: () => Promise.resolve({
@@ -38,7 +44,9 @@
         setup: { has_keys: view !== "setup", logged_in: view !== "setup", group: view === "setup" ? null : -1001, ready: view !== "setup" && view !== "practice" },
         today: { signals: 2, updates: 1, last_message_at: at(3) },
         signals, reviews_pending: reviews.pending.length, settings, mt5, select: null, start_with_windows: true,
-        guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, dismissed: false },
+        guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, dismissed: false,
+          ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
+        zone_ea,
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({}, signals.find((s) => s.id === id), details[id])),
@@ -57,11 +65,14 @@
       set_max_lot: (v) => ok({ max_lot: v }), export_ea: () => ok({ path: "C:\\...\\data\\exports\\gold-signals-ea.csv", rows: 3 }),
       open_exports: () => ok(), set_start_with_windows: () => ok(),
       set_guide_dismissed: () => ok(),
+      install_zone_ea: () => later({ ok: true, error: null,
+        results: [{ folder: String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`, ok: true, error: "" }] }, 1200),
+      set_ea_push_arrived: () => ok(),
       backup_now: () => ok({ path: "...\GoldSignals-backup.zip" }), set_backup_dir: () => ok(), open_backups: () => ok(),
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),
       setup_groups: () => ok({ groups: [{ id: -1001, name: "Gold VIP Signals" }, { id: -1002, name: "XAUUSD Free Group" }] }),
       setup_choose_group: () => ok(),
     },
   };
-  if (["review", "settings", "setup", "order", "guide"].includes(view)) window.__openSheet = view;
+  if (["review", "settings", "setup", "order", "guide", "ea-guide"].includes(view)) window.__openSheet = view;
 })();

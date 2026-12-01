@@ -174,3 +174,37 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .progressbar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
 .progressbar span { display: block; height: 100%; background: var(--gain); border-radius: 3px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+
+/* the GoldZoneSignals EA: its guide section, Settings entry and full guide sheet */
+.sheet.wide { width: min(760px, calc(100vw - 48px)); }
+.sheet code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--ink); background: var(--raised); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.guide-section { padding: 8px 2px 0; }
+.guide-section h3 { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.guide-section p { margin-top: 4px; }
+.guide-step ul { margin: 6px 0 6px 18px; }
+.guide-step .warn { margin-top: 8px; }
+.note { white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+.setlist .v.wrap { text-align: right; }
+.ea-status { font-size: 13px; color: var(--loss); background: var(--loss-soft); border-radius: 10px; padding: 8px 11px; }
+.ea-status.ok { color: var(--gain); background: var(--gain-soft); }
+.ea-guide h3 { font-size: 15.5px; font-weight: 600; margin-top: 10px; }
+.ea-guide h4 { font-size: 13.5px; font-weight: 600; }
+.ea-guide ul, .ea-guide ol { margin: 0 0 0 20px; display: flex; flex-direction: column; gap: 5px; }
+.ea-guide li { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.ea-guide b { color: var(--ink); font-weight: 600; }
+.ea-guide li .btns { margin-top: 8px; }
+.ea-guide li .note { margin-top: 6px; }
+.ea-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
+.ea-table th { text-align: left; font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+.ea-table td { padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.ea-table td:first-child { width: 34%; }
+.ea-table td:nth-child(2) { width: 16%; color: var(--ink); }
+.ea-table td b { display: block; color: var(--ink); font-weight: 500; }
+.ea-table td code { display: inline-block; margin-top: 3px; }
+.ea-table tr.grp td { color: var(--gain); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; padding-top: 12px; }
+.ea-table tr:last-child td { border-bottom: none; }
+.push { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.push .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.push .two > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pushtext { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--ink); background: var(--sunken); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; }
+.pushtext.inline { display: inline; padding: 1px 5px; border-radius: 4px; }

@@ -1,0 +1,65 @@
+"""The window's own words: the GoldZoneSignals guide must state the strategy, its limits and its test result exactly,
+and the page may only call what the Python bridge (and the dev preview) offers."""
+
+import re
+from pathlib import Path
+
+from goldsignals.desktop.app import Bridge
+
+UI = Path(__file__).resolve().parents[1] / "src" / "goldsignals" / "desktop" / "ui"
+
+
+def read(name: str) -> str:
+    return (UI / name).read_text(encoding="utf-8")
+
+
+def test_ea_guide_states_the_strategy_and_its_result():
+    js = read("app.js")
+    pinned = [
+        # the plan's list
+        "12:00–15:30 UTC", "−1,235 pips", "75 signals", "not a proven strategy", "Rally-Base-Rally", "17:00 UTC",
+        "$0.60", "3%", "0.10",
+        # what the strategy is
+        "M30, H1 and H4", "Drop-Base-Rally", "Drop-Base-Drop", "Rally-Base-Drop", "SBR", "RBS",
+        "15-minute engulfing or rejection-wick candle", "H1 market structure",
+        "$10", "$12", "3 a day, 2 running, 30 minutes apart", "+$12", "+$25",
+        "$1,000 at 1% risk is 0.01 lot, about $12 at risk",
+        # how it tested
+        "45% won", "−1,235 pips (about −$124 at 0.01 lot)",
+        # the Auto trade step says it plainly
+        "In testing this strategy lost money (−1,235 pips over 75 signals). The limits below are its only brake.",
+        # every Auto trade default (the plan's Global Constraints)
+        '["Spread", "at most $0.60"]', '["Trades open", "at most 2 (1 on a netting account)"]',
+        '["Trades a day (UTC)", "at most 3"]', '["Daily stop", "3% closed loss"]', '["Risk per trade", "1%"]',
+        '["Max lot", "0.10"]', '["Minimum lot", "used only if it risks at most 2%"]',
+        # the guide's section, its parts and its entry points
+        "Phone alerts from the EA", "GoldZoneSignals guide", "What the strategy is", "Set it up, step by step",
+        "The settings", "What each push means", "Troubleshooting", "Install the EA in MT5", "Open the guide",
+        "It arrived", "Full guide",
+    ]
+    missing = [text for text in pinned if text not in js]
+    assert missing == []
+
+
+def test_ea_guide_lists_the_real_ea_inputs():
+    js = read("app.js")
+    ea = (Path(__file__).resolve().parents[1] / "mql5" / "GoldZoneSignals.mq5").read_text(encoding="utf-8")
+    inputs = ["InpPush", "InpPopup", "InpStartUTC", "InpStartMin", "InpEndUTC", "InpEndMin", "InpEntryWidth",
+              "InpSLBeyond", "InpHalfAt", "InpCloseAt", "InpCloseUTC", "InpMaxPerDay", "InpMaxOpen", "InpGapMinutes",
+              "InpTgToken", "InpTgChat", "InpCsv", "InpMagic", "InpRiskPct", "InpMaxLot", "InpMinLotCeilPct",
+              "InpMaxSpread", "InpMaxTrades", "InpMaxTradesDay", "InpDailyStopPct", "InpSlippage"]
+    for name in inputs:
+        assert re.search(rf"\binput\s+\w+\s+{name}\b", ea), f"{name} isn't an input of the EA"
+        assert name in js, f"the guide's settings table doesn't list {name}"
+
+
+def test_page_calls_only_what_the_bridge_and_the_preview_offer():
+    js, fake = read("app.js"), read("fake-api.js")
+    called = set(re.findall(r"\bapi\.(\w+)\(", js))
+    assert {"install_zone_ea", "set_ea_push_arrived"} <= called
+    bridge = {name for name in vars(Bridge) if not name.startswith("_") and callable(getattr(Bridge, name))}
+    assert called - bridge == set()  # each one is a Bridge method
+    assert [name for name in sorted(called) if f"{name}:" not in fake] == []  # and the dev preview has it
+    for action in ("ea-guide", "ea-install", "ea-arrived"):
+        assert f'"{action}"' in js
+    assert '"ea-guide"' in fake and "zone_ea:" in fake

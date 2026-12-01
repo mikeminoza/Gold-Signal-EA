@@ -14,7 +14,7 @@ let api = null;
 let S = null; // last state from Python
 let selected = null; // selected signal id
 const autoSelected = new Set(); // new signals already auto-opened once (never again)
-let sheet = null; // "review" | "settings" | "setup" | "order" | null
+let sheet = null; // "review" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
 let busy = false; // a setup / order call is running
@@ -24,6 +24,8 @@ let lastReviewKey = "";
 let fillResult = "";
 let exportResult = null;
 let backupResult = "";
+let eaInstalling = false; // the GoldZoneSignals EA is being copied into MT5 and compiled
+let eaInstallNote = ""; // its progress or result, for Settings and the GoldZoneSignals guide
 const copied = {}; // copy-button key -> time it was clicked
 
 /* ---------- formatting ---------- */
@@ -207,6 +209,7 @@ function openSheet(name) {
   sheet = name;
   lastReviewKey = "";
   $("overlay").classList.remove("hidden");
+  $("sheet").classList.toggle("wide", name === "ea-guide");
   if (name === "review") renderReview();
   if (name === "settings") renderSettings();
   if (name === "setup") {
@@ -216,13 +219,15 @@ function openSheet(name) {
     renderSetup();
   }
   if (name === "order") openOrder();
-  if (name === "guide") { guideNote = ""; renderGuide(true); }
+  if (name === "guide") { guideNote = ""; guideNoteStep = null; renderGuide(true); }
+  if (name === "ea-guide") { if (!eaInstalling) eaInstallNote = ""; renderEaGuide(true); }
 }
 function closeSheet() {
   if (busy) return;
   if (sheet === "setup" && setupStep !== "done") api.setup_cancel();
   sheet = null;
   $("overlay").classList.add("hidden");
+  $("sheet").classList.remove("wide");
   $("sheet").innerHTML = "";
 }
 const head = (title) => `<div class="row"><h2>${title}</h2><button class="close" data-action="close">✕</button></div>`;
@@ -276,6 +281,14 @@ function renderSettings(error = "") {
         <div class="it"><span>Max lot per order</span><span class="inline-input"><input id="max-lot" value="${st.max_lot}"><button class="chip" data-action="save-max-lot">Save</button></span></div>
       </div>
       <p class="hint">Gold Signals never opens MT5 by itself and never trades without your confirmation. Open MT5 and log in to see live prices and place orders.</p>
+      <div class="sect">GoldZoneSignals EA</div>
+      <div class="setlist num">
+        <div class="it"><span>Status</span><span class="v wrap">${eaStatusText()}</span></div>
+        <div class="it"><span>Installed in MT5</span><span class="v">${S.zone_ea && S.zone_ea.installed ? "Yes" : "Not yet"}</span></div>
+      </div>
+      <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only installs it and reads its status; it never opens MT5.</p>
+      <div class="btns"><button class="btn" data-action="ea-guide">Open the guide</button>${eaInstallButton()}</div>
+      ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}
       <div class="sect">New signals</div>
       <div class="setlist">
         <div class="it"><span>Bring the window to the front</span><button class="toggle ${st.bring_to_front ? "on" : ""}" data-action="toggle-front"></button></div>
@@ -353,9 +366,14 @@ function renderOrder(error = "", success = null) {
 const SAMPLE_SIGNAL = "Gold buy now @ 4180-4185\n\nSL: 4175\nTP: Open\n\n** entry slowly\n** manage your risk";
 const SAMPLE_UPDATE = "Move SL to BE";
 let guideNote = "";
+let guideNoteStep = null; // the step the note belongs under (null: at the top)
 let lastGuideKey = "";
 
 function guideSteps() {
+  return [...setupSteps(), ...eaSteps()];
+}
+
+function setupSteps() {
   const g = S.guide;
   const live = S.mode === "live";
   return [
@@ -403,29 +421,118 @@ function guideSteps() {
   ];
 }
 
+/* The GoldZoneSignals EA: its Auto trade limits (EA inputs, with their defaults) and its guide steps */
+
+const AUTO_LIMITS = [
+  ["Spread", "at most $0.60"],
+  ["Trades open", "at most 2 (1 on a netting account)"],
+  ["Trades a day (UTC)", "at most 3"],
+  ["Daily stop", "3% closed loss"],
+  ["Risk per trade", "1%"],
+  ["Max lot", "0.10"],
+  ["Minimum lot", "used only if it risks at most 2%"],
+];
+const autoLimitsList = () => `<ul>${AUTO_LIMITS.map(([what, limit]) => `<li>${what}: <b>${limit}</b></li>`).join("")}</ul>`;
+const EA_SECTION = "Phone alerts from the EA";
+
+function eaSteps() {
+  const g = S.guide;
+  const steps = [
+    { id: "ea-phone", done: g.ea_push_ready, title: "MT5 on your phone",
+      body: `Install <b>MetaTrader 5</b> on your phone from the App Store or Google Play, and log in. Then find your <b>MetaQuotes ID</b>
+        in the phone app's <b>Settings</b>, under <b>Messages</b> (or "Chat and Messages"). This ticks itself when the next step is done.`,
+      actions: [["ea-guide", "Full guide"]] },
+    { id: "ea-push", done: g.ea_push_ready, title: "Turn on push in desktop MT5",
+      body: `In MT5 on this PC: <b>Tools › Options › Notifications</b>. Tick <b>Enable Push Notifications</b>, paste your MetaQuotes ID
+        and press <b>Test</b>: a test message should reach your phone. This ticks itself once the EA is running and sees push turned on.`,
+      actions: [] },
+    { id: "ea-install", done: g.ea_installed, title: "Install the EA",
+      body: `Copies GoldZoneSignals into MT5's <b>Experts</b> folder and compiles it there. It doesn't open MT5 or change anything else.
+        If this PC has more than one MT5, it goes into each.`,
+      actions: [["ea-install", eaInstalling ? "Installing…" : "Install the EA in MT5"]] },
+    { id: "ea-attach", done: g.ea_attached, title: "Attach it",
+      body: `In MT5, open an <b>XAUUSD M15</b> chart (some brokers name it XAUUSD.m or GOLD). Drag <b>GoldZoneSignals</b> onto it from
+        <b>Navigator › Expert Advisors</b> (Ctrl+N). Tick <b>Allow Algo Trading</b> if you'll use Auto trade, then OK.
+        Your phone gets "GoldZoneSignals is running".`,
+      actions: [] },
+    { id: "ea-check", done: g.ea_push_arrived, title: "Check the phone",
+      body: `Did "GoldZoneSignals is running on …" reach your phone? If not, the usual causes are:
+        <ul><li>push is off in MT5, or the MetaQuotes ID is missing or mistyped (step 2)</li>
+          <li>the EA isn't on a chart, or MT5 is closed</li>
+          <li>the phone's notifications are off for MetaTrader 5</li></ul>
+        It's sent once when the EA starts: to send it again, remove the EA from the chart and attach it again.`,
+      actions: [["ea-arrived", "It arrived"]] },
+    { id: "ea-auto", done: g.ea_auto, title: "Auto trade",
+      body: `The <b>Auto trade</b> button on the EA's chart panel lets the EA trade its own signals on that MT5 account. It's off until you
+        turn it on: first MT5's <b>Algo Trading</b> button, then the panel's button. A live (REAL) account asks you to confirm once.
+        <b>In testing this strategy lost money (−1,235 pips over 75 signals). The limits below are its only brake.</b>
+        ${autoLimitsList()}
+        Turning it off stops new trades; trades it already opened are still managed to the end.`,
+      actions: [["ea-guide", "Full guide"]] },
+  ];
+  const problem = S.zone_ea && S.zone_ea.problem;
+  const first = steps.find((s) => !s.done);
+  if (problem && first) first.problem = problem;
+  return steps.map((s) => ({ ...s, optional: true, section: EA_SECTION }));
+}
+
+function guideStepHtml(s, n) {
+  const button = ([a, label]) => `<button class="btn" data-guide="${a}" ${a === "ea-install" && eaInstalling ? "disabled" : ""}>${esc(label)}</button>`;
+  return `<div class="guide-step ${s.done ? "done" : ""}">
+    <div class="num">${s.done ? "✓" : n}</div>
+    <div><h3>${s.title}${s.optional && !s.section ? ' <span class="pill grey">OPTIONAL</span>' : ""}${s.done ? ' <span class="pill buy">DONE</span>' : ""}</h3>
+      <div class="body">${s.body}</div>
+      ${s.problem ? `<div class="warn">⚠ ${esc(s.problem)}</div>` : ""}
+      ${s.actions.length ? `<div class="btns">${s.actions.map(button).join("")}</div>` : ""}
+      ${guideNote && s.id && guideNoteStep === s.id ? `<div class="hint note">${esc(guideNote)}</div>` : ""}
+    </div></div>`;
+}
+
 function renderGuide(force = false) {
   const steps = guideSteps();
-  const key = JSON.stringify([steps.map((s) => [s.done, s.actions]), S.guide.dismissed, guideNote]);
+  const key = JSON.stringify([steps.map((s) => [s.done, s.actions, s.problem]), S.guide.dismissed, guideNote, guideNoteStep, eaInstalling]);
   if (!force && key === lastGuideKey) return;
   lastGuideKey = key;
   const required = steps.filter((s) => !s.optional);
   const done = required.filter((s) => s.done).length;
+  let list = "";
+  let section = null;
+  let n = 0;
+  for (const s of steps) {
+    if ((s.section || null) !== section) {
+      section = s.section || null;
+      n = 0;
+      if (section === EA_SECTION) {
+        list += `<div class="guide-section"><h3>${EA_SECTION} <span class="pill grey">OPTIONAL</span></h3>
+          <p>Your own GoldZoneSignals EA can push its signals to the MetaTrader 5 app on your phone, and trade them if you turn on Auto trade.
+            These are the EA's signals, not the group's. <a data-guide="ea-guide">The GoldZoneSignals guide ›</a></p></div>`;
+      }
+    }
+    list += guideStepHtml(s, ++n);
+  }
+  const scroll = $("guide-scroll") ? $("guide-scroll").scrollTop : 0; // re-drawing keeps the reader's place
   $("sheet").innerHTML = `${head("Getting started")}
     <p>${done === required.length ? "All set. Gold Signals is ready." : `${done} of ${required.length} steps done.`} You can come back here any time with the <b>Guide</b> button.</p>
     <div class="progressbar"><span style="width:${Math.round((done / required.length) * 100)}%"></span></div>
-    ${guideNote ? `<div class="hint">${esc(guideNote)}</div>` : ""}
-    <div class="scroll">${steps.map((s, i) => `<div class="guide-step ${s.done ? "done" : ""}">
-        <div class="num">${s.done ? "✓" : i + 1}</div>
-        <div><h3>${s.title}${s.optional ? ' <span class="pill grey">OPTIONAL</span>' : ""}${s.done ? ' <span class="pill buy">DONE</span>' : ""}</h3>
-          <div class="body">${s.body}</div>
-          ${s.actions.length ? `<div class="btns">${s.actions.map(([a, label]) => `<button class="btn" data-guide="${a}">${esc(label)}</button>`).join("")}</div>` : ""}
-        </div></div>`).join("")}</div>
+    ${guideNote && !guideNoteStep ? `<div class="hint">${esc(guideNote)}</div>` : ""}
+    <div class="scroll" id="guide-scroll">${list}</div>
     <div class="row"><label class="check"><input type="checkbox" data-action="guide-dismiss" ${S.guide.dismissed ? "checked" : ""}> Don't open this guide at start</label>
       <button class="btn primary" data-action="close">Close</button></div>`;
+  if (scroll) $("guide-scroll").scrollTop = scroll;
 }
 
 async function guideAction(action) {
   guideNote = "";
+  guideNoteStep = null;
+  if (action === "ea-guide") return openSheet("ea-guide");
+  if (action === "ea-install") {
+    await installZoneEa((text) => {
+      guideNote = text;
+      guideNoteStep = "ea-install";
+      if (sheet === "guide") renderGuide(true);
+    });
+  }
+  if (action === "ea-arrived") await api.set_ea_push_arrived();
   if (action === "settings") return openSheet("settings");
   if (action === "setup") return openSheet("setup");
   if (action === "review") return openSheet("review");
@@ -441,7 +548,246 @@ async function guideAction(action) {
     guideNote = r.ok ? `Backed up to ${r.path}` : r.error;
   }
   await refresh();
-  renderGuide(true);
+  if (sheet === "guide") renderGuide(true); // not if the guide was closed while an install ran
+}
+
+/* installing the EA (from the guide, Settings or the GoldZoneSignals guide) */
+
+async function installZoneEa(show) {
+  if (eaInstalling) return;
+  eaInstalling = true;
+  show("Copying the EA into MT5 and compiling it…");
+  let r;
+  try {
+    r = await api.install_zone_ea();
+  } catch (err) {
+    r = { ok: false, error: String(err), results: [] };
+  } finally {
+    eaInstalling = false;
+  }
+  const installed = (r.results || []).filter((x) => x.ok).length;
+  show(r.ok ? `Installed in ${plural(installed, "MT5 folder")}.` : r.error || "The EA couldn't be installed.");
+}
+const eaInstallButton = () =>
+  `<button class="btn" data-action="ea-install" ${eaInstalling ? "disabled" : ""}>${eaInstalling ? "Installing…" : "Install the EA in MT5"}</button>`;
+function showEaInstall(text) {
+  eaInstallNote = text;
+  if (sheet === "settings") renderSettings();
+  if (sheet === "ea-guide") renderEaGuide(true);
+}
+
+function eaStatusText() {
+  const z = S.zone_ea;
+  if (!z) return "—";
+  if (z.problem) return esc(z.problem);
+  return `Running on ${esc(z.account)} (${z.demo ? "DEMO" : "REAL"}) · Auto trade ${z.auto ? "ON" : "OFF"}`;
+}
+
+/* the GoldZoneSignals guide */
+
+// The EA's inputs that matter, as MT5's Inputs tab shows them: [label, input name(s), default, what it does]; a
+// one-item row is a heading. Keep in step with mql5/GoldZoneSignals.mq5 (tests/test_ui_copy.py checks the names).
+const EA_INPUTS = [
+  ["Alerts"],
+  ["Pop-up alert in MT5", "InpPopup", "on", "A pop-up in MT5 with the full signal and each follow-up."],
+  ["Push to the MT5 phone app", "InpPush", "on", "Sends the short signal and each follow-up to your phone. Needs your MetaQuotes ID in Tools › Options › Notifications."],
+  ["Session (UTC)"],
+  ["Start hour, UTC / Start minute", "InpStartUTC, InpStartMin", "12, 0", "Signals start at 12:00 UTC."],
+  ["End hour, UTC / End minute", "InpEndUTC, InpEndMin", "15, 30", "…and stop at 15:30 UTC, Monday to Friday."],
+  ['"Close now" hour, UTC', "InpCloseUTC", "17", "Signals and Auto trades still open at 17:00 UTC are closed. -1 never closes them."],
+  ["Signal"],
+  ["Entry range width, $", "InpEntryWidth", "10", "How wide the entry range is, from the current price (the group's $10)."],
+  ["SL beyond the far end of the range, $", "InpSLBeyond", "2", "Puts the SL $12 from the entry."],
+  ['"Close half, SL to entry" at this profit, $', "InpHalfAt", "12", "At +$12: close half and move the SL to the entry. 0 turns it off."],
+  ['"Close all" at this profit, $', "InpCloseAt", "25", "At +$25: close all. It's also the Auto trade's TP. 0 turns it off."],
+  ["Signal limits"],
+  ["Most signals per day", "InpMaxPerDay", "3", "No more signals that day (UTC)."],
+  ["Most signals running at once", "InpMaxOpen", "2", "No new signal while 2 are still running."],
+  ["Least minutes between two signals", "InpGapMinutes", "30", "At least 30 minutes between signals."],
+  ["Auto trade (button on the chart)"],
+  ["Risk per trade, %", "InpRiskPct", "1", "1% of the balance is lost if the SL is hit. This sets the lot."],
+  ["Largest lot", "InpMaxLot", "0.10", "The lot never goes above this."],
+  ["Minimum lot only if it risks at most this %", "InpMinLotCeilPct", "2", "When the risk is less than the smallest lot risks, the smallest lot is used only if it risks at most 2% of the balance; otherwise the trade is skipped."],
+  ["Largest spread to open at, $", "InpMaxSpread", "0.60", "No trade when the spread is wider than $0.60."],
+  ["Most EA trades open at once", "InpMaxTrades", "2", "At most 2 EA trades open (1 on a netting account)."],
+  ["Most EA trades a day (UTC)", "InpMaxTradesDay", "3", "At most 3 EA trades a day; the count starts again at 00:00 UTC."],
+  ["Daily stop, % of the balance", "InpDailyStopPct", "3", "No new trades for the rest of the day (UTC) once today's closed losses reach 3% of the balance."],
+  ["Magic number of the EA's trades", "InpMagic", "26120101", "How the EA knows its own trades. Leave it as it is."],
+  ["Most slippage, points", "InpSlippage", "30", "How far the fill may be from the price when it opens a trade."],
+  ["Telegram (optional)"],
+  ["Telegram bot token", "InpTgToken", "blank (off)", "Your own bot's token, to get the full signals in Telegram too. Also add https://api.telegram.org under Tools › Options › Expert Advisors › Allow WebRequest."],
+  ["Telegram chat id", "InpTgChat", "blank", "The chat the bot messages."],
+  ["Log"],
+  ["Signal log in the Common\\Files folder", "InpCsv", "GoldZoneSignals.csv", "Every signal and its result, in MT5's Common\\Files folder. Blank turns it off."],
+];
+
+// What each push means: [what, the push with Auto trade off, what to do, the push with Auto trade on, what the EA did]
+const EA_PUSHES = [
+  ["A signal", "EA: Gold buy now @ 4180.50-4170.50, SL 4168.50. H1 RBR + M15 bullish engulfing",
+    "Buy at the market (inside the range), SL 4168.50, no TP: the next pushes say when to take profit.",
+    "Opened BUY 0.01 @4180.62 SL 4168.50 TP 4205.50 (GZS 1796131800)",
+    "After the same signal push: the EA opened the trade. Nothing to do."],
+  ["Close half", "Gold BUY @4180.50: +120 pips, close half, move SL to 4180.50",
+    "Close half your lot and move your SL to your entry. With 0.01 lot, just move the SL.",
+    "BUY @4180.62: Closed half, SL to entry",
+    'Done by the EA. With the smallest lot there\'s no half to close: the push says "SL moved to entry".'],
+  ["Close all", "Gold BUY @4180.50: +250 pips, close all", "Close what's left.",
+    "BUY @4180.62: TP hit +249 pips", "The TP at +$25 closed it."],
+  ["SL hit", "Gold BUY @4180.50: SL hit (-120 pips)", "The signal lost. If your SL was set, MT5 has closed it already.",
+    "BUY @4180.62: SL hit -121 pips", "The SL closed it at a loss."],
+  ["Stopped at entry", "Gold BUY @4180.50: stopped at entry, +60 pips banked",
+    "After the half close, price came back to the entry: the rest closes with no loss.",
+    "BUY @4180.62: Stopped at entry", "The SL at the entry closed the rest."],
+  ["Close now at 17:00 UTC", "Gold BUY @4180.50: close now at +35 pips (17:00 UTC)",
+    "Close it now, whatever it shows: the day's session is over.",
+    "BUY @4180.62: Closed at 17:00 UTC: +34 pips", "The EA closed what was left."],
+];
+
+// "Not traded: <reason>" (Auto trade on): the signal was still pushed, but the EA didn't trade it
+const EA_SKIPS = [
+  ["Algo Trading is off in MT5 (the toolbar button)", "Turn on MT5's Algo Trading button."],
+  ['"Allow Algo Trading" is off in the EA\'s settings', "Right-click the chart › Expert Advisors › Properties › Common, and tick it."],
+  ["spread $0.85 > $0.60", "The spread was wider than $0.60, often around news."],
+  ["2 EA trades open already (most 2)", "The open-trades limit; on a netting account it's 1 (\"a trade is already open on XAUUSD\")."],
+  ["3 EA trades today already (most 3)", "The day's limit; it starts again at 00:00 UTC."],
+  ["daily stop: today's P/L is $-31.20, the stop is $-30.00 (3% of the balance)", "Today's closed losses reached 3%: no new trades until 00:00 UTC."],
+  ["0.01 lot risks $12.00 (2.4%), over the 2% limit", "The balance is too small for even the smallest lot at these limits."],
+  ["the price is already past the SL", "Price moved too fast before the trade could open."],
+];
+
+let lastEaGuideKey = "";
+
+function eaGuideHtml() {
+  const inputs = EA_INPUTS.map((row) => row.length === 1
+    ? `<tr class="grp"><td colspan="3">${esc(row[0])}</td></tr>`
+    : `<tr><td><b>${esc(row[0])}</b><code>${esc(row[1])}</code></td><td class="num">${esc(row[2])}</td><td>${esc(row[3])}</td></tr>`).join("");
+  const pushes = EA_PUSHES.map(([what, off, todo, on, did]) => `<div class="push"><h4>${what}</h4>
+      <div class="two"><div><span class="label">Auto trade off</span><div class="pushtext">${esc(off)}</div><p>${esc(todo)}</p></div>
+        <div><span class="label">Auto trade on</span><div class="pushtext">${esc(on)}</div><p>${esc(did)}</p></div></div></div>`).join("");
+  const skips = EA_SKIPS.map(([why, meaning]) => `<li><span class="pushtext inline">Not traded: ${esc(why)}</span> ${esc(meaning)}</li>`).join("");
+  return `
+    <p>GoldZoneSignals is an MT5 Expert Advisor (EA) built from the group's own written reasons for its trades. It runs in MetaTrader 5
+      on this PC, pushes its signals to the MT5 app on your phone, and can trade them with its <b>Auto trade</b> button. Its signals are
+      its own, not the group's: the group's signals stay in Gold Signals.</p>
+
+    <h3>1. What the strategy is</h3>
+    <p><b>What it trades.</b> Gold, on the chart it's attached to (XAUUSD M15). It gives signals only at <b>12:00–15:30 UTC</b>,
+      Monday to Friday: the New York open, when the group posts too.</p>
+    <p><b>Zones.</b> A <b>demand zone</b> is where price paused and then rallied: Rally-Base-Rally or Drop-Base-Rally. A <b>supply zone</b>
+      is where it paused and then dropped: Drop-Base-Drop or Rally-Base-Drop. The EA finds zones on <b>M30, H1 and H4</b>. A zone that
+      price closes through <b>flips</b> once: support becomes resistance (SBR), resistance becomes support (RBS).</p>
+    <p><b>The trigger.</b> Price comes back into a zone, then a <b>15-minute engulfing or rejection-wick candle</b> confirms it, in the
+      direction of the <b>H1 market structure</b>. An engulfing candle's body covers the whole candle before it; a rejection wick is a
+      long tail where price was pushed back out of the zone. The structure is the way H1 last broke a swing high or low: up for buys,
+      down for sells.</p>
+    <p><b>The signal,</b> in the group's format: an entry range <b>$10</b> wide from the current price, the SL <b>$2</b> beyond it (so
+      <b>$12</b> from the entry), "TP: Open", and the reason in one line. At most <b>3 a day, 2 running, 30 minutes apart</b>.</p>
+    <div class="quote">Gold buy now @ 4180.50-4170.50
+
+SL: 4168.50
+TP: Open
+
+** entry slowly
+** manage your risk
+
+Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M15, H1 structure bullish.
+(EA signal, not from the group)</div>
+    <p><b>Exits.</b> Close half at <b>+$12</b> (+120 pips) and move the SL to the entry; close all at <b>+$25</b> (+250 pips); close
+      whatever is left at <b>17:00 UTC</b>. Like the group, the EA counts 1 pip as $0.10.</p>
+    <p><b>Auto trade.</b></p>
+    <ul>
+      <li><b>Off</b> (how it starts): signals only. Nothing is traded.</li>
+      <li><b>On:</b> each new signal that passes the checks below is traded on the MT5 account the EA runs on: at the market, with the
+        signal's SL and a TP at +$25. At +$12 it closes half and moves the SL to the entry (with the smallest lot, 0.01, there's no
+        half to close, so only the SL moves). At 17:00 UTC it closes what's left.</li>
+      <li>Turning it <b>off</b> stops new trades and deletes any pending order the EA placed. Trades it already opened are always managed
+        to the end: the half close, the SL move and the 17:00 close.</li>
+      <li>On a <b>live (REAL) account</b>, the first time you turn it on, MT5 asks you to confirm, naming the account. Your answer is
+        remembered for that account. A demo account doesn't ask.</li>
+      <li>If MT5 restarts, nothing is closed: the EA finds its trades again, and the switch comes back as it was.</li>
+    </ul>
+    <p><b>Its limits</b> are EA inputs; these are the defaults. They're checked before every trade. A failed check skips the trade and
+      pushes why; the signal itself is still pushed.</p>
+    ${autoLimitsList()}
+    <p><b>The lot</b> is the balance × the risk ÷ the $12 to the SL, rounded down to the broker's lot step, and never above the max
+      lot. For example, <b>$1,000 at 1% risk is 0.01 lot, about $12 at risk</b>: 1% is $10, less than the smallest lot (0.01) risks,
+      so the smallest lot is used, because its $12 is 1.2% of the balance, under the 2% ceiling. At $5,000, 1% is $50: 0.04 lot,
+      $48 at risk. (On the usual 100-ounce gold contract; the EA asks MT5 for your broker's own numbers.)</p>
+    <p><b>How it tested.</b> Replayed on real gold prices over Sep 2025–Nov 2026, it gave <b>75 signals</b>: <b>45% won</b>, and
+      together they lost <b>−1,235 pips (about −$124 at 0.01 lot)</b>. It agreed with the group's calls only at chance level.
+      <b>It's not a proven strategy</b>: using it on a live account is your choice. The full findings are in the Gold Signals folder,
+      in <code>docs/superpowers/specs/2026-12-01-checkpoint2-findings.md</code>.</p>
+
+    <h3>2. Set it up, step by step</h3>
+    <ol>
+      <li><b>Phone.</b> Install <b>MetaTrader 5</b> from the App Store or Google Play, and log into your account. Find your
+        <b>MetaQuotes ID</b>: Settings › Messages, or "Chat and Messages", depending on the app's version.</li>
+      <li><b>Desktop MT5.</b> Log into the account the EA should trade (a demo account is safest to start). Then Tools › Options ›
+        Notifications: tick "Enable Push Notifications", paste the ID, press <b>Test</b>, and check the phone.</li>
+      <li><b>Install the EA</b> with the button below. To do it by hand instead: in MT5, File › Open Data Folder, then copy
+        <code>GoldZoneSignals.mq5</code> and the <code>GoldZoneSignals</code> folder from Gold Signals' <code>mql5</code> folder into
+        <code>MQL5\\Experts</code>. Open the .mq5 in MetaEditor and press F7 to compile it.
+        <div class="btns">${eaInstallButton()}</div>
+        ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}</li>
+      <li><b>Open a chart.</b> File › New Chart › XAUUSD, then <b>M15</b>. Some brokers name it XAUUSD.m, XAUUSDm, GOLD and so on.</li>
+      <li><b>Attach the EA.</b> Navigator (Ctrl+N) › Expert Advisors › <b>GoldZoneSignals</b>, dragged onto the chart. In the window
+        that opens: the <b>Common</b> tab's "Allow Algo Trading" (only needed for Auto trade), the <b>Inputs</b> tab (the defaults are
+        fine; see part 3), then OK. The EA's icon in the chart's top-right corner shows it's running, and its panel with the
+        <b>Auto trade</b> button is in the top-left corner.</li>
+      <li><b>Check the phone</b> for "GoldZoneSignals is running on … Auto trade OFF".</li>
+      <li><b>Auto trade (optional).</b> Turn on MT5's <b>Algo Trading</b> button on the toolbar, then click the panel's
+        <b>Auto trade: OFF</b> button so it turns green and says ON. On a live account, confirm once.</li>
+      <li><b>Keep it running:</b> the PC on, MT5 open, the chart open, and Windows set not to sleep (Settings › System › Power &amp;
+        sleep). Gold Signals doesn't need to be running for the pushes or the trades. Use <b>one PC</b> only (see part 5).</li>
+    </ol>
+
+    <h3>3. The settings</h3>
+    <p>The EA's inputs that matter, as MT5's <b>Inputs</b> tab shows them (with each input's name under it). The defaults are fine to
+      start. The other inputs (zone and trigger details, drawing, the Strategy Tester's time zone) are best left as they are.</p>
+    <table class="ea-table"><thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead><tbody>${inputs}</tbody></table>
+
+    <h3>4. What each push means</h3>
+    <p>Each push is short: MT5 allows 255 characters. These examples are for a BUY at 4180.50; a SELL reads the same way. With Auto trade
+      off, they tell you what to do; with it on, they say what the EA did. The first push, when the EA starts, is
+      <span class="pushtext inline">GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO), Auto trade OFF</span>.</p>
+    ${pushes}
+    <div class="push"><h4>Skipped (Auto trade on)</h4>
+      <p>The signal is pushed as usual, then a second push says why the EA didn't trade it:</p>
+      <ul>${skips}</ul>
+      <p>And if an open trade needs a step but MT5 won't let the EA trade, it pushes
+        <span class="pushtext inline">Can't manage BUY @4180.62: Algo Trading is off in MT5</span>: turn it back on. On a holiday,
+        the 17:00 close says it can't close yet and keeps trying until it can.</p></div>
+
+    <h3>5. Troubleshooting</h3>
+    <ul>
+      <li><b>No pushes at all:</b> no MetaQuotes ID, or push notifications are off (Tools › Options › Notifications, then <b>Test</b>);
+        the EA isn't on a chart, or MT5 is closed (or the PC is asleep); it's outside 12:00–15:30 UTC, or a weekend; the market is
+        closed; or the phone's notifications are off for MetaTrader 5.</li>
+      <li><b>Auto trade is on, but nothing trades:</b> MT5's <b>Algo Trading</b> button is off (the panel says so); "Allow Algo
+        Trading" is unticked in the EA's settings (right-click the chart › Expert Advisors › Properties › Common); a limit was reached
+        (the "Not traded" push says which); or the spread was too wide.</li>
+      <li><b>Signals at odd times:</b> the computer's clock or time zone is wrong. Set both automatically in Windows' date and time
+        settings.</li>
+      <li><b>Two pushes for every signal:</b> the EA is on two charts, or on two PCs. The same EA on two charts of one MT5 pushes each
+        signal twice but trades it only once.</li>
+      <li><b>Run the EA on one PC, in one MT5, only.</b> Two MT5s logged into the same account (for example this PC and an MQL5 VPS)
+        would both trade every signal.</li>
+      <li><b>Gold Signals says the EA isn't on a chart:</b> MT5 or the chart is closed, or the EA was removed. While it runs, the EA
+        tells Gold Signals it's there every 10 seconds.</li>
+    </ul>`;
+}
+
+function renderEaGuide(force = false) {
+  const z = S.zone_ea;
+  const key = JSON.stringify([z && [z.problem, z.account, z.demo, z.auto, z.installed], eaInstalling, eaInstallNote]);
+  if (!force && key === lastEaGuideKey) return;
+  lastEaGuideKey = key;
+  const scroll = $("ea-guide-scroll") ? $("ea-guide-scroll").scrollTop : 0; // re-drawing keeps the reader's place
+  $("sheet").innerHTML = `${head("GoldZoneSignals guide")}
+    <div class="ea-status ${z && !z.problem ? "ok" : ""}">${eaStatusText()}</div>
+    <div class="scroll ea-guide selectable" id="ea-guide-scroll">${eaGuideHtml()}</div>
+    <div class="row"><a data-action="back-to-guide">‹ Getting started</a><button class="btn primary" data-action="close">Close</button></div>`;
+  if (scroll) $("ea-guide-scroll").scrollTop = scroll;
 }
 
 /* setup */
@@ -600,7 +946,10 @@ document.addEventListener("click", async (e) => {
     case "close": return closeSheet();
     case "open-review": case "review-banner": return openSheet("review");
     case "open-guide": case "open-guide-link": return openSheet("guide");
-    case "open-settings": exportResult = null; backupResult = ""; return openSheet("settings");
+    case "open-settings": exportResult = null; backupResult = ""; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
+    case "ea-guide": return openSheet("ea-guide");
+    case "back-to-guide": return openSheet("guide");
+    case "ea-install": return installZoneEa(showEaInstall);
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
     case "confirm-order": {
@@ -757,6 +1106,7 @@ async function refresh() {
   await renderDetail();
   if (sheet === "review") renderReview();
   if (sheet === "guide") renderGuide();
+  if (sheet === "ea-guide") renderEaGuide();
 }
 
 async function start() {
