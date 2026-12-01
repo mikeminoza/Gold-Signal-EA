@@ -122,6 +122,7 @@ const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 #include "GoldZoneSignals\\Push.mqh"
 #include "GoldZoneSignals\\Trade.mqh"
 #include "GoldZoneSignals\\Panel.mqh"
+#include "GoldZoneSignals\\Status.mqh"
 
 bool     g_startupDue = false;   // the start-up push waits until MT5 is logged in and connected
 long     g_startupLogin = 0;     // the account the start-up push was last sent for
@@ -167,6 +168,7 @@ int OnInit()
       StartupPush();
    PanelCreate();
    PanelUpdate();
+   StatusWrite();   // the status file for the Gold Signals app (not in the tester)
    return INIT_SUCCEEDED;
 }
 
@@ -184,6 +186,7 @@ void OnTimer()
    AutoManage();
    PushPump();
    PanelUpdate();
+   StatusTimer();   // rewrites the app's status file every 10 seconds
 }
 
 void OnTick()
