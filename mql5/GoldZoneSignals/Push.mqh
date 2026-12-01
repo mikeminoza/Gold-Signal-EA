@@ -11,18 +11,24 @@
 #define PUSH_RING       10      // pushes allowed in any 60 seconds
 #define PUSH_WINDOW_MS  60000   // those 60 seconds
 #define PUSH_PER_SECOND 2       // pushes allowed in any second
+#define PUSH_TRIES      3       // tries for a push that fails to send, before it's dropped
+#define PUSH_STALE_MS   600000  // a push still waiting after 10 minutes is dropped, not sent late
 
 string g_pushQueue[];             // waiting pushes, oldest first
-ulong  g_pushSent[PUSH_RING];     // GetTickCount64() of the last 10 sends (0 = free)
-int    g_pushNext = 0;            // where the next send time goes in the ring
+ulong  g_pushAt[];                // GetTickCount64() when each waiting push was queued
+int    g_pushTries = 0;           // failed tries of the oldest waiting push
+ulong  g_pushSent[PUSH_RING];     // GetTickCount64() of the last 10 tries to send (0 = free)
+int    g_pushNext = 0;            // where the next try goes in the ring
 bool   g_pushOffTold = false;     // the "push is off" explanation is printed once per session
+
+// Only a demo account counts as DEMO; everything else (contest included) is treated as REAL.
+bool AccountIsDemo() { return AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO; }
 
 // "87654321 MetaQuotes-Demo (DEMO)"
 string AccountLabel()
 {
-   bool demo = AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO;
    return StringFormat("%I64d %s (%s)", AccountInfoInteger(ACCOUNT_LOGIN), AccountInfoString(ACCOUNT_SERVER),
-                       demo ? "DEMO" : "REAL");
+                       AccountIsDemo() ? "DEMO" : "REAL");
 }
 
 // Says once per session, in the Experts log, why pushes aren't sent.
@@ -54,8 +60,28 @@ bool PushAllowed()
 void PushDropFirst()
 {
    int n = ArraySize(g_pushQueue);
-   for(int k = 0; k < n - 1; k++) g_pushQueue[k] = g_pushQueue[k + 1];
+   for(int k = 0; k < n - 1; k++)
+   {
+      g_pushQueue[k] = g_pushQueue[k + 1];
+      g_pushAt[k] = g_pushAt[k + 1];
+   }
    ArrayResize(g_pushQueue, MathMax(n - 1, 0));
+   ArrayResize(g_pushAt, MathMax(n - 1, 0));
+   g_pushTries = 0;
+}
+
+void PushClear()
+{
+   ArrayResize(g_pushQueue, 0);
+   ArrayResize(g_pushAt, 0);
+   g_pushTries = 0;
+}
+
+// Every call to SendNotification counts toward MT5's limits, sent or not.
+void PushRecordTry(ulong now)
+{
+   g_pushSent[g_pushNext] = now;
+   g_pushNext = (g_pushNext + 1) % PUSH_RING;
 }
 
 // Queues one push, cut to 255 characters. In the Strategy Tester it prints instead.
@@ -72,7 +98,9 @@ void PushQueue(const string text)
    }
    int n = ArraySize(g_pushQueue);
    ArrayResize(g_pushQueue, n + 1);
+   ArrayResize(g_pushAt, n + 1);
    g_pushQueue[n] = msg;
+   g_pushAt[n] = GetTickCount64();
 }
 
 // Sends the oldest waiting push, only if fewer than 10 went out in the last 60 seconds (and fewer than 2 in the
@@ -80,10 +108,17 @@ void PushQueue(const string text)
 void PushPump()
 {
    if(ArraySize(g_pushQueue) == 0) return;
-   if(!PushAllowed()) { ArrayResize(g_pushQueue, 0); return; }   // turned off while pushes were waiting
-   if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return;           // keep them until MT5 is back online
+   if(!PushAllowed()) { PushClear(); return; }   // turned off while pushes were waiting
 
    ulong now = GetTickCount64();
+   while(ArraySize(g_pushQueue) > 0 && now - g_pushAt[0] > PUSH_STALE_MS)
+   {
+      Print("Push dropped, still waiting after 10 minutes: ", g_pushQueue[0]);
+      PushDropFirst();
+   }
+   if(ArraySize(g_pushQueue) == 0) return;
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return;   // keep them until MT5 is back online
+
    int lastMinute = 0, lastSecond = 0;
    for(int k = 0; k < PUSH_RING; k++)
    {
@@ -95,22 +130,21 @@ void PushPump()
    if(lastMinute >= PUSH_RING || lastSecond >= PUSH_PER_SECOND) return;
 
    ResetLastError();
-   if(SendNotification(g_pushQueue[0]))
-   {
-      g_pushSent[g_pushNext] = now;
-      g_pushNext = (g_pushNext + 1) % PUSH_RING;
-      PushDropFirst();
-      return;
-   }
-   int err = GetLastError();
+   bool sent = SendNotification(g_pushQueue[0]);
+   int err = sent ? 0 : GetLastError();
+   PushRecordTry(now);
+   if(sent) { PushDropFirst(); return; }
+
    if(err == ERR_NOTIFICATION_TOO_FREQUENT) return;   // MT5's own count says wait (another EA may push too): retry
    if(err == ERR_NOTIFICATION_WRONG_SETTINGS)
    {
       PushTellOff("check \"Enable Push Notifications\" and the MetaQuotes ID in Tools > Options > Notifications.");
-      ArrayResize(g_pushQueue, 0);
+      PushClear();
       return;
    }
-   PrintFormat("Push not sent (error %d): %s", err, g_pushQueue[0]);
+   g_pushTries++;
+   if(g_pushTries < PUSH_TRIES) return;   // try again next second
+   PrintFormat("Push not sent after %d tries (error %d): %s", g_pushTries, err, g_pushQueue[0]);
    PushDropFirst();
 }
 //+------------------------------------------------------------------+

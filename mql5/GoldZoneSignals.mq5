@@ -105,7 +105,8 @@ const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 
 #include "GoldZoneSignals\\Push.mqh"
 
-bool     g_startupDue = false;   // the start-up push waits until MT5 knows the account
+bool     g_startupDue = false;   // the start-up push waits until MT5 is logged in and connected
+long     g_startupLogin = 0;     // the account the start-up push was last sent for
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -138,8 +139,7 @@ int OnInit()
 
    if(!EventSetTimer(1))   // sends queued pushes
       PrintFormat("Couldn't start the 1-second timer (error %d): pushes won't be sent", GetLastError());
-   // Changing the chart's timeframe re-runs OnInit: only a real start tells the phone
-   if(!g_tester && _UninitReason != REASON_CHARTCHANGE)
+   if(!g_tester)
       StartupPush();
    return INIT_SUCCEEDED;
 }
@@ -581,13 +581,16 @@ void Notify(string text, string shortText)
    SendTelegram(text);
 }
 
-// "GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO)". Waits (OnTimer retries) while MT5 is still
-// logging in and doesn't know the account yet.
+// "GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO)". Waits (OnTimer retries) until MT5 is logged in
+// and connected, so the server and DEMO/REAL are known. Sent once per account: changing the chart's timeframe or
+// the inputs re-runs OnInit but keeps g_startupLogin, so only a new start or another account tells the phone.
 void StartupPush()
 {
-   g_startupDue = AccountInfoInteger(ACCOUNT_LOGIN) == 0;
-   if(!g_startupDue)
-      PushQueue("GoldZoneSignals is running on " + AccountLabel());
+   long login = AccountInfoInteger(ACCOUNT_LOGIN);
+   g_startupDue = login == 0 || !TerminalInfoInteger(TERMINAL_CONNECTED);
+   if(g_startupDue || login == g_startupLogin) return;
+   g_startupLogin = login;
+   PushQueue("GoldZoneSignals is running on " + AccountLabel());
 }
 
 void Log(string line)
