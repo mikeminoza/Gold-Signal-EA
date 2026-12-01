@@ -113,6 +113,7 @@ int      g_bias = 0;
 int      g_day = -1;
 int      g_dayCount = 0;
 datetime g_lastSignalUtc = 0;
+int      g_lastSignalDir = 0;   // the last signal: +1 buy, -1 sell (for the panel)
 string   g_csv = "";
 
 const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
@@ -120,6 +121,7 @@ const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 #include <Trade\Trade.mqh>
 #include "GoldZoneSignals\\Push.mqh"
 #include "GoldZoneSignals\\Trade.mqh"
+#include "GoldZoneSignals\\Panel.mqh"
 
 bool     g_startupDue = false;   // the start-up push waits until MT5 is logged in and connected
 long     g_startupLogin = 0;     // the account the start-up push was last sent for
@@ -163,12 +165,15 @@ int OnInit()
       PrintFormat("Couldn't start the 1-second timer (error %d): pushes won't be sent", GetLastError());
    if(!g_tester)
       StartupPush();
+   PanelCreate();
+   PanelUpdate();
    return INIT_SUCCEEDED;
 }
 
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   PanelDelete();
    ObjectsDeleteAll(0, "GZS_");
    Comment("");
 }
@@ -178,6 +183,7 @@ void OnTimer()
    if(g_startupDue) StartupPush();
    AutoManage();
    PushPump();
+   PanelUpdate();
 }
 
 void OnTick()
@@ -198,12 +204,17 @@ void OnTick()
    }
    g_bias = StructureBias();
    CheckForSignal();
-   ShowStatus();
+   PanelUpdate();
 }
 
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
 {
    AutoOnTransaction(trans);
+}
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   PanelOnChartEvent(id, sparam);   // the Auto trade button
 }
 
 //+------------------------------------------------------------------+
@@ -537,6 +548,7 @@ void Emit(int dir, const Zone &z, string pattern, int also)
    g_open[k] = s;
    g_dayCount++;
    g_lastSignalUtc = utc;
+   g_lastSignalDir = dir;
 
    Notify(text, shortText);
    if(autoOpened != "") PushQueue(autoOpened);
@@ -707,13 +719,4 @@ void DrawSignal(int dir, double price, const Zone &z)
    ChartRedraw();
 }
 
-void ShowStatus()
-{
-   if(g_tester && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
-   datetime utc = UtcNow();
-   Comment(StringFormat("Gold Zone Signals - Auto trade %s\n%s UTC - %s\n%s structure: %s | zones: %d | open signals: %d | today: %d/%d",
-                        AutoIsOn() ? "ON" : "OFF", TimeToString(utc, TIME_MINUTES),
-                        InSession(utc) ? "watching for signals" : StringFormat("signals %02d:%02d-%02d:%02d UTC", InpStartUTC, InpStartMin, InpEndUTC, InpEndMin),
-                        TfName(InpStructureTF), BiasName(g_bias), ArraySize(g_zones), ArraySize(g_open), g_dayCount, InpMaxPerDay));
-}
 //+------------------------------------------------------------------+
