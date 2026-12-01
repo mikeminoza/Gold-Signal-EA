@@ -141,13 +141,15 @@ The Telegram bot below is optional and not needed for the app.
 
 ## Your own signals: the GoldZoneSignals EA
 
-`mql5/GoldZoneSignals.mq5` is an MT5 Expert Advisor built from the group's written reasons for its trades. **It only
-gives signals; it never places orders.**
+`mql5/GoldZoneSignals.mq5` is an MT5 Expert Advisor built from the group's written reasons for its trades. It pushes
+its own signals to your phone's MT5 app. With its **Auto trade** button switched on, it also trades them on the
+account desktop MT5 is logged into. The group's signals aren't involved: they stay in the Gold Signals app.
 
-> **Don't use it for live signals.** Replayed over the group's history, it agreed with the group's calls only at
-> chance level and lost 1,235 pips over 75 signals. The group's written reasons don't explain when it trades. What it
-> actually does (fade short bursts around the New York open) can't be copied from prices either. See
-> `docs/superpowers/specs/2026-12-01-checkpoint2-findings.md`.
+> **It isn't a proven strategy.** Replayed over the group's history, it agreed with the group's calls only at chance
+> level and **lost 1,235 pips over 75 signals** (about −$124 at 0.01 lot). The group's written reasons don't explain
+> when it trades. What it actually does (fade short bursts around the New York open) can't be copied from prices
+> either. See `docs/superpowers/specs/2026-12-01-checkpoint2-findings.md`. Turning on Auto trade, demo or live, is
+> your choice; the limits below are its only brake.
 
 **The strategy,** taken from the group's own "Reason Buy/Sell Setup" posts and its 427 signals:
 - **Zones:** supply and demand zones on M30, H1 and H4. Rally-Base-Rally and Drop-Base-Rally are demand (buy);
@@ -162,13 +164,42 @@ gives signals; it never places orders.**
 - **Follow-ups,** like the group's: "close half, move SL to entry" at +120 pips, "close all" at +250 pips, "SL hit",
   or "close now" at 17:00 UTC. Here 1 pip = $0.10, the group's way of counting.
 
-**Where signals go:** an MT5 pop-up, a push to the MT5 phone app (set your MetaQuotes ID in Tools › Options ›
-Notifications), and optionally your Telegram bot. For Telegram, fill in the bot token and chat id inputs, and add
-`https://api.telegram.org` under Tools › Options › Expert Advisors › Allow WebRequest. Zones and signals are drawn on
-the chart. Every signal and its result are logged to `GoldZoneSignals.csv` in MT5's `Common\Files` folder.
+**Where signals go:**
+- **Your phone:** a push to the MT5 app, for each signal and follow-up. Your MetaQuotes ID goes under Tools ›
+  Options › Notifications, and pushes stay within MT5's limits. When the EA is attached you get "GoldZoneSignals is
+  running on <account>".
+- **MT5:** a pop-up, plus zones and signals drawn on the chart.
+- **Telegram, optionally:** fill in the bot token and chat id inputs, and add `https://api.telegram.org` under Tools ›
+  Options › Expert Advisors › Allow WebRequest.
+- **A log:** every signal and its result go to `GoldZoneSignals.csv` in MT5's `Common\Files` folder.
 
-**Install:** it's already copied and compiled into MT5's `MQL5\Experts` folder. Open an **XAUUSD M15** chart and
-drag **GoldZoneSignals** onto it. After changing the `.mq5` here, copy it there again and compile it in MetaEditor.
+**Auto trade** is the button on the EA's panel in the chart's top-left corner, OFF by default.
+- **When it's on,** each signal is traded at the market with its SL ($12) and a TP at +$25. At +$12 it closes half
+  (when the lot can be split) and moves the SL to entry, and it closes what's left at 17:00 UTC. Pushes say what it
+  did.
+- **Turning it off** stops new trades. Trades already open are still managed to the end, even after MT5 restarts.
+- **A live account** asks you to confirm once, naming the account.
+- **It needs** MT5's **Algo Trading** button on and "Allow Algo Trading" ticked in the EA's settings.
+- **Limits** (EA inputs):
+  - risk 1% per trade
+  - max lot 0.10
+  - the minimum lot only if it risks at most 2%
+  - spread at most $0.60
+  - at most 2 trades open (1 on a netting account)
+  - 3 a day (UTC)
+  - stop for the day after a 3% closed loss
+
+  A trade that breaks a limit isn't placed, and a push says why.
+- **Use one PC and one MT5 only.** The same EA on two charts pushes signals twice but trades once. Two terminals on
+  one account, say desktop plus a VPS, would both trade.
+
+**Install and set up:**
+- **In the app:** Settings › GoldZoneSignals EA › **Install the EA in MT5**. It copies the EA into every MT5 on this PC
+  and compiles it, without opening MT5.
+- **The guide:** Getting started has a "Phone alerts from the EA" section that ticks itself off from the status file
+  the EA writes (`Common\Files\GoldSignals\ea.txt`). The **GoldZoneSignals guide**, opened from Settings or the
+  guide, explains the strategy, setup on the phone and the PC, every setting, every push, and troubleshooting.
+- **Then:** open an **XAUUSD M15** chart and drag **GoldZoneSignals** onto it.
 
 **Check it against the group before trusting it. No MT5 needed:**
 
