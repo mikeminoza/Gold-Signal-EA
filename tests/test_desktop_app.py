@@ -41,7 +41,7 @@ class FakeEngine:
         pass
 
 
-def bridge(tmp_path, copied=None):
+def bridge(tmp_path, copied=None, **kw):
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     toaster = FakeToaster()
     b = Bridge(
@@ -51,6 +51,8 @@ def bridge(tmp_path, copied=None):
         clipboard=(lambda text: copied.append(text)) if copied is not None else (lambda text: None),
         mt5=NullLink(),
         start_poller=False,
+        ea_appdata=tmp_path,  # never this PC's real %APPDATA% (MT5's folders)
+        **kw,
     )
     return b, toaster
 
@@ -175,7 +177,8 @@ def test_setup_pauses_the_reader_first(tmp_path):  # review I2
 
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine,
-               clipboard=lambda t: None, setup_client_factory=SetupClient, mt5=NullLink(), start_poller=False)
+               clipboard=lambda t: None, setup_client_factory=SetupClient, mt5=NullLink(), start_poller=False,
+               ea_appdata=tmp_path)
     assert b.setup_send_code("+639171234567")["ok"] is True
     assert events == [("client", [True])]  # the reader was stopped before the setup client existed
     assert b.state()["status"]["state"] == "paused"
@@ -188,7 +191,7 @@ def test_double_click_starts_one_reader(tmp_path):  # review I5
 
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine, clipboard=lambda t: None,
-               mt5=NullLink(), start_poller=False)
+               mt5=NullLink(), start_poller=False, ea_appdata=tmp_path)
     make_ready(tmp_path)
     RecordingEngine.alive.clear()
     threads = [threading.Thread(target=b.set_mode, args=("live",)) for _ in range(2)]
@@ -223,7 +226,7 @@ def trading_bridge(tmp_path, link=None):
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     toaster = FakeToaster()
     b = Bridge(tmp_path / "config.toml", toaster=toaster, engine_factory=FakeEngine, clipboard=lambda t: None,
-               mt5=link or FakeLink(), start_poller=False)
+               mt5=link or FakeLink(), start_poller=False, ea_appdata=tmp_path)
     b.set_balance(1000)
     return b, toaster
 
@@ -296,7 +299,7 @@ def test_hiding_the_window_resumes_a_paused_reader(tmp_path):  # review2 I8
     RecordingEngine.alive.clear()
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=RecordingEngine, clipboard=lambda t: None,
-               mt5=NullLink(), start_poller=False)
+               mt5=NullLink(), start_poller=False, ea_appdata=tmp_path)
     b._pause_for_setup()
     assert b.state()["status"]["state"] == "paused"
     b._before_hide()
@@ -355,14 +358,15 @@ def test_backup_without_a_folder_explains(tmp_path, monkeypatch):
 def test_guide_tracks_progress(tmp_path):
     shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
     b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=FakeEngine, clipboard=lambda t: None,
-               mt5=FakeLink(), start_poller=False)
+               mt5=FakeLink(), start_poller=False, ea_appdata=tmp_path)
     from goldsignals.desktop import startup
 
     b._startup = startup.Startup(tmp_path / "config.toml", registry=startup.FakeRegistry({}))
     g = b.state()["guide"]
     assert g == {"balance_set": False, "practice_tried": False, "keys_saved": False, "telegram_ready": False,
                  "mt5_ready": False, "demo_order": False, "start_with_windows": False, "backup_done": False,
-                 "dismissed": False}
+                 "dismissed": False, "ea_installed": False, "ea_push_ready": False, "ea_attached": False,
+                 "ea_push_arrived": False, "ea_auto": False}
     b.set_balance(1000)
     b.practice_post(GOLD)
     b._poll_once()
@@ -375,3 +379,56 @@ def test_guide_tracks_progress(tmp_path):
     assert g["balance_set"] and g["practice_tried"] and g["mt5_ready"] and g["demo_order"]
     assert g["start_with_windows"] and g["backup_done"] and g["dismissed"]
     assert not g["telegram_ready"]
+
+
+# The GoldZoneSignals EA's status file, as the EA writes it (mql5/GoldZoneSignals/Status.mqh)
+EA_STATUS = ("version=1\r\ntime_utc={now}\r\naccount=87654321\r\nserver=MetaQuotes-Demo\r\ndemo=1\r\nsymbol=XAUUSD\r\n"
+             "push=1\r\nmqid=1\r\nalgo=1\r\nauto=0\r\nlast_signal_utc=\r\n")
+
+
+def test_zone_ea_status_and_guide(tmp_path):
+    from datetime import UTC, datetime
+
+    b, _ = bridge(tmp_path)
+    s = b.state()
+    assert s["zone_ea"]["seen"] is False and s["zone_ea"]["installed"] is False
+    assert s["zone_ea"]["problem"] == "The EA hasn't run yet: attach GoldZoneSignals to an XAUUSD chart."
+    assert b.install_zone_ea()["ok"] is False  # no MT5 under tmp_path: explained, nothing copied
+
+    status = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "ea.txt"
+    status.parent.mkdir(parents=True)
+    status.write_bytes(EA_STATUS.format(now=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")).encode())
+    s = b.state()
+    ea = s["zone_ea"]
+    assert ea["fresh"] and ea["push_ready"] and ea["problem"] is None and ea["account"] == "87654321"
+    g = s["guide"]
+    assert g["ea_attached"] and g["ea_push_ready"]
+    assert not g["ea_installed"] and not g["ea_push_arrived"] and not g["ea_auto"]
+
+    assert b.set_ea_push_arrived() == {"ok": True}
+    assert b.state()["guide"]["ea_push_arrived"] is True
+
+
+def test_install_zone_ea_through_the_bridge(tmp_path):
+    program = tmp_path / "MT5"
+    program.mkdir()
+    (program / "MetaEditor64.exe").write_bytes(b"")
+    data = tmp_path / "MetaQuotes" / "Terminal" / "ABC123"
+    data.mkdir(parents=True)
+    (data / "origin.txt").write_text(str(program), encoding="utf-16")
+    compiled = []
+
+    def fake_compile(metaeditor, mq5):  # never the real MetaEditor
+        compiled.append((metaeditor, mq5))
+        mq5.with_suffix(".ex5").write_bytes(b"ex5")
+        return True, ""
+
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    assert b.state()["guide"]["ea_installed"] is False
+    r = b.install_zone_ea()
+    experts = data / "MQL5" / "Experts"
+    assert r["ok"] is True and r["error"] is None and r["results"][0]["folder"] == str(data)
+    assert compiled == [(program / "MetaEditor64.exe", experts / "GoldZoneSignals.mq5")]
+    assert (experts / "GoldZoneSignals" / "Trade.mqh").is_file()
+    s = b.state()
+    assert s["zone_ea"]["installed"] is True and s["guide"]["ea_installed"] is True
