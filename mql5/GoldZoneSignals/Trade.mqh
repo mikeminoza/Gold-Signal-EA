@@ -73,6 +73,8 @@ struct AutoTradeState
    int      halfFails;      // half closes refused for reasons that might clear
    datetime retryAt;        // TimeLocal(): wait until then after the server refused (market closed, ...)
    datetime blockedSince;   // TimeLocal(): a step has been due while Algo Trading was off
+   datetime scheduleTryAt;  // TimeLocal(): the next request allowed while the schedule says the market is closed
+   datetime closeFailSince; // TimeLocal(): the 17:00 close has been failing since then
 };
 
 CGzsTrade      g_trade;
@@ -251,6 +253,8 @@ int AutoState(ulong ticket)
    g_autoTrades[n].halfFails = 0;
    g_autoTrades[n].retryAt = 0;
    g_autoTrades[n].blockedSince = 0;
+   g_autoTrades[n].scheduleTryAt = 0;
+   g_autoTrades[n].closeFailSince = 0;
    return n;
 }
 
@@ -260,7 +264,8 @@ void AutoBackoff(int k)
 }
 
 // Whether the symbol's trade session is open now, by its schedule. True when the broker gives no schedule (can't
-// tell). Holidays aren't in the schedule: those show as a refused order (market closed), which backs off.
+// tell). Holidays aren't in the schedule: those show as a refused order (market closed), which backs off. The
+// schedule can be wrong, so AutoManageOne still sends one request every 5 minutes while this says closed.
 bool AutoSessionOpen()
 {
    MqlDateTime d;
@@ -274,30 +279,42 @@ bool AutoSessionOpen()
       if(t <= f) t += 86400;
       if(now >= f && now < t) return true;
    }
+   int yesterday = (d.day_of_week + 6) % 7;   // a session listed only on the day before, running past midnight
+   for(uint i = 0; i < 16; i++)
+   {
+      if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)yesterday, i, from, to)) break;
+      long f = (long)from, t = (long)to;
+      if(t <= f) t += 86400;
+      if(t > 86400 && now + 86400 >= f && now + 86400 < t) return true;
+   }
    for(int day = 0; day < 7; day++)   // closed now, unless no day has a schedule at all
       if(SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)day, 0, from, to)) return false;
    return true;
 }
 
-// The magic number of a position's entry deal (it never changes, so it's cached). False when its deals can't be
-// read. Changes the history selection.
+// The magic number of a position's entry deal (it never changes, so it's cached). Tries 3 times, as history can lag;
+// false when its deals still can't be read. Changes the history selection.
 bool AutoEntryMagic(long positionId, long &magic)
 {
    int n = ArraySize(g_magicPos);
    for(int i = 0; i < n; i++)
       if(g_magicPos[i] == positionId) { magic = g_magicVal[i]; return true; }
-   if(!HistorySelectByPosition(positionId)) return false;
-   int m = HistoryDealsTotal();
-   for(int i = 0; i < m; i++)
+   for(int attempt = 0; attempt < 3; attempt++)
    {
-      ulong d = HistoryDealGetTicket(i);
-      if(d == 0 || HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
-      magic = HistoryDealGetInteger(d, DEAL_MAGIC);
-      ArrayResize(g_magicPos, n + 1);
-      ArrayResize(g_magicVal, n + 1);
-      g_magicPos[n] = positionId;
-      g_magicVal[n] = magic;
-      return true;
+      if(attempt > 0) Sleep(100);
+      if(!HistorySelectByPosition(positionId)) continue;
+      int m = HistoryDealsTotal();
+      for(int i = 0; i < m; i++)
+      {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0 || HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
+         magic = HistoryDealGetInteger(d, DEAL_MAGIC);
+         ArrayResize(g_magicPos, n + 1);
+         ArrayResize(g_magicVal, n + 1);
+         g_magicPos[n] = positionId;
+         g_magicVal[n] = magic;
+         return true;
+      }
    }
    return false;
 }
@@ -414,7 +431,7 @@ bool AutoToday(int &trades, double &pnl)
          if(entry == DEAL_ENTRY_IN) trades++;
          pnl += v;
       }
-      else if(entry != DEAL_ENTRY_IN)
+      else if(entry != DEAL_ENTRY_IN && HistoryDealGetString(d, DEAL_SYMBOL) == _Symbol)   // closed on this symbol by hand, say
       {
          int k = ArraySize(otherPos);
          ArrayResize(otherPos, k + 1);
@@ -737,7 +754,7 @@ void AutoRecover(ulong ticket, int k)
    double best = -DBL_MAX;
    for(int i = 0; i < n; i++)   // bars are bid prices; a sell's gain is at the ask, so the bar's spread is added
       best = MathMax(best, buy ? r[i].high - open : open - (r[i].low + r[i].spread * _Point));
-   if(best < InpHalfAt) { g_autoTrades[k].checked = true; return; }
+   if(best < InpHalfAt + 0.20) { g_autoTrades[k].checked = true; return; }   // a margin over bar noise
    if(!AutoSetReached(ticket)) return;   // another chart holds the lock: again next call
    g_autoTrades[k].checked = true;
    PrintFormat("Auto trade: #%I64u reached +$%s while the EA was off: finishing its +$%s step now", ticket,
@@ -764,19 +781,22 @@ string AutoLabel()
    return StringFormat("%s @%s", buy ? "BUY" : "SELL", Px(PositionGetDouble(POSITION_PRICE_OPEN)));
 }
 
-// Closes the selected position at the set hour. While the market is closed nothing is sent; after a refusal that
-// takes time to clear it waits AUTO_BACKOFF seconds; otherwise it tries again next call. One push when it can't
-// close, one when it has closed.
-void AutoCloseAtTime(ulong ticket, int k, string label, bool sessionOpen)
+// Closes the selected position at the set hour. `send` is false while the schedule says the market is closed (no
+// request then); after a refusal that takes time to clear it waits AUTO_BACKOFF seconds; otherwise it tries again
+// next call. One push when it has closed, and one when it can't: told at once for a closed market or a back-off
+// refusal, after 30 s of failures otherwise, so a one-off requote that works a second later isn't pushed.
+void AutoCloseAtTime(ulong ticket, int k, string label, bool send, bool sessionOpen)
 {
    bool buy = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
    double open = PositionGetDouble(POSITION_PRICE_OPEN);
    string reason = "the market is closed";
-   if(sessionOpen)
+   bool tell = !sessionOpen;
+   if(send)
    {
       AutoTradeSetup();
       if(g_trade.PositionClose(ticket) && AutoDone(g_trade.ResultRetcode()))
       {
+         g_autoTrades[k].closeFailSince = 0;
          string sent = AutoTicketName("C", ticket);
          if(GlobalVariableCheck(sent)) return;   // pushed already (an earlier part of the close)
          AutoSetFlag(sent, 1);
@@ -786,10 +806,13 @@ void AutoCloseAtTime(ulong ticket, int k, string label, bool sessionOpen)
       }
       reason = AutoReason();
       AutoBackoff(k);
+      datetime now = TimeLocal();
+      if(g_autoTrades[k].closeFailSince == 0) g_autoTrades[k].closeFailSince = now;
+      tell = tell || AutoBackoffCode(g_trade.ResultRetcode()) || now - g_autoTrades[k].closeFailSince >= 30;
    }
    AutoWarn("close " + (string)ticket, StringFormat("Auto trade: couldn't close #%I64u at %02d:00 UTC (%s): trying again",
                                                   ticket, InpCloseUTC, reason));
-   if(AutoClaim(AutoTicketName("F", ticket)))
+   if(tell && AutoClaim(AutoTicketName("F", ticket)))
       AutoPush(label + StringFormat(": can't close at %02d:00 UTC (%s), retrying", InpCloseUTC, reason));
 }
 
@@ -830,6 +853,7 @@ void AutoHalfStep(ulong ticket, int k, string label)
    long positionId = PositionGetInteger(POSITION_IDENTIFIER);
    double gain;
    if(!AutoGain(gain)) return;
+   if(h == HALF_NONE && gain < InpHalfAt) return;   // not reached after all (the price moved before the lock)
 
    if((h == HALF_NONE || h == HALF_REACHED) && gain > 0)
    {
@@ -894,11 +918,21 @@ void AutoHalfStep(ulong ticket, int k, string label)
       return;
    }
 
+   // The broker refuses an SL closer to the price than its stop level: wait until the gain is past it (or the price
+   // is back at the entry, which closes it above).
+   double stopsLevel = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(stopsLevel > 0 && gain <= stopsLevel)
+   {
+      AutoWarn("stops " + (string)ticket, StringFormat("Auto trade: #%I64u's SL waits until the price is more than the broker's stop level (%s) from the entry",
+                                                     ticket, DoubleToString(stopsLevel, _Digits)));
+      return;
+   }
    bool moved = g_trade.PositionModify(ticket, AutoNormPrice(open), tp);
    uint rc = g_trade.ResultRetcode();
    if(!(moved && AutoDone(rc)) && rc != TRADE_RETCODE_NO_CHANGES)   // "no changes": it's at entry already
    {
-      AutoBackoff(k);
+      if(rc == TRADE_RETCODE_INVALID_STOPS) g_autoTrades[k].retryAt = TimeLocal() + 10;   // too close to the price for now
+      else AutoBackoff(k);
       AutoWarn("sl " + (string)ticket, StringFormat("Auto trade: couldn't move #%I64u's SL to entry: %s. Trying again.", ticket, AutoFail()));
       return;
    }
@@ -934,8 +968,11 @@ void AutoManageOne(ulong ticket)
    g_autoTrades[k].blockedSince = 0;
    if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return;      // again when MT5 is back online
    if(TimeLocal() < g_autoTrades[k].retryAt) return;          // backing off after a refusal
+   // While the schedule says the market is closed, nothing is sent, except one request every 5 minutes in case the
+   // schedule is wrong; a real "market closed" reply then backs off as usual.
    bool sessionOpen = AutoSessionOpen();
-   if(!sessionOpen && due == 1)
+   bool send = sessionOpen || TimeLocal() >= g_autoTrades[k].scheduleTryAt;
+   if(!send && due == 1)
    {
       AutoWarn("session " + (string)ticket, StringFormat("Auto trade: #%I64u's +$%s step waits for the market to open", ticket, AutoNum(InpHalfAt)));
       return;
@@ -944,12 +981,13 @@ void AutoManageOne(ulong ticket)
    string lock = AutoTicketName("M", ticket);
    double stamp;
    if(!AutoLockTrade(lock, stamp)) return;   // another chart is acting on this trade right now
+   if(!sessionOpen && send) g_autoTrades[k].scheduleTryAt = TimeLocal() + 300;
    // Read it again under the lock: another chart may have just acted on it.
    if(PositionSelectByTicket(ticket))
    {
       due = AutoDue(ticket);
-      if(due == 2)      AutoCloseAtTime(ticket, k, label, sessionOpen);
-      else if(due == 1) AutoHalfStep(ticket, k, label);
+      if(due == 2)                AutoCloseAtTime(ticket, k, label, send, sessionOpen);
+      else if(due == 1 && send)   AutoHalfStep(ticket, k, label);
    }
    AutoUnlockTrade(lock, stamp);
 }
@@ -993,6 +1031,7 @@ void AutoOnTransaction(const MqlTradeTransaction &trans)
 
    long magic = HistoryDealGetInteger(deal, DEAL_MAGIC);
    double price = HistoryDealGetDouble(deal, DEAL_PRICE);
+   double dealSl = HistoryDealGetDouble(deal, DEAL_SL);   // the trade's SL when it closed
    long positionId = HistoryDealGetInteger(deal, DEAL_POSITION_ID);
    bool buy = HistoryDealGetInteger(deal, DEAL_TYPE) == DEAL_TYPE_SELL;   // a sell deal closes a buy
    if(magic != InpMagic)   // the broker's close may not carry the magic: the trade's entry decides
@@ -1005,9 +1044,11 @@ void AutoOnTransaction(const MqlTradeTransaction &trans)
    double open = AutoOpenPrice(positionId);
    string label = open > 0 ? StringFormat("%s @%s", buy ? "BUY" : "SELL", Px(open)) : (buy ? "BUY" : "SELL");
    string pips = open > 0 ? " " + Pips((price - open) * (buy ? 1 : -1)) + " pips" : "";
-   if(reason == DEAL_REASON_TP)                               AutoPush(label + ": TP hit" + pips);
-   else if(reason == DEAL_REASON_SO)                          AutoPush(label + ": stopped out by the broker (margin)" + pips);
-   else if(open > 0 && MathAbs(price - open) < 2 * _Point)    AutoPush(label + ": Stopped at entry");
-   else                                                       AutoPush(label + ": SL hit" + pips);
+   // Stopped at entry: the SL was at the entry, or the stop filled within $0.30 of it (slippage)
+   bool atEntry = open > 0 && (MathAbs(price - open) <= 0.30 + 1e-9 || (dealSl > 0 && MathAbs(dealSl - open) < 2 * _Point));
+   if(reason == DEAL_REASON_TP)       AutoPush(label + ": TP hit" + pips);
+   else if(reason == DEAL_REASON_SO)  AutoPush(label + ": stopped out by the broker (margin)" + pips);
+   else if(atEntry)                   AutoPush(label + ": Stopped at entry");
+   else                               AutoPush(label + ": SL hit" + pips);
 }
 //+------------------------------------------------------------------+
