@@ -103,6 +103,10 @@ string   g_csv = "";
 
 const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 
+#include "GoldZoneSignals\\Push.mqh"
+
+bool     g_startupDue = false;   // the start-up push waits until MT5 knows the account
+
 //+------------------------------------------------------------------+
 int OnInit()
 {
@@ -131,13 +135,26 @@ int OnInit()
    PrintFormat("Gold Zone Signals ready on %s. Signals %02d:%02d-%02d:%02d UTC, trigger %s, log %s",
                _Symbol, InpStartUTC, InpStartMin, InpEndUTC, InpEndMin, TfName(InpTriggerTF),
                g_csv == "" ? "off" : "Common\\Files\\" + g_csv);
+
+   if(!EventSetTimer(1))   // sends queued pushes
+      PrintFormat("Couldn't start the 1-second timer (error %d): pushes won't be sent", GetLastError());
+   // Changing the chart's timeframe re-runs OnInit: only a real start tells the phone
+   if(!g_tester && _UninitReason != REASON_CHARTCHANGE)
+      StartupPush();
    return INIT_SUCCEEDED;
 }
 
 void OnDeinit(const int reason)
 {
+   EventKillTimer();
    ObjectsDeleteAll(0, "GZS_");
    Comment("");
+}
+
+void OnTimer()
+{
+   if(g_startupDue) StartupPush();
+   PushPump();
 }
 
 void OnTick()
@@ -511,33 +528,40 @@ void FollowOpenSignals()
       g_open[i].best = MathMax(g_open[i].best, p);
       g_open[i].worst = MathMin(g_open[i].worst, p);
       string side = g_open[i].dir > 0 ? "buy" : "sell";
+      // The push's start, e.g. "Gold BUY @4180.50: "
+      string head = StringFormat("Gold %s @%s: ", g_open[i].dir > 0 ? "BUY" : "SELL", Px(g_open[i].entry));
 
       if(!g_open[i].half && p <= -g_open[i].risk)
-         Finish(i, -g_open[i].risk, "sl_hit", StringFormat("Gold %s from %s: SL hit (%s pips).", side, Px(g_open[i].entry), Pips(-g_open[i].risk)));
+         Finish(i, -g_open[i].risk, "sl_hit", StringFormat("Gold %s from %s: SL hit (%s pips).", side, Px(g_open[i].entry), Pips(-g_open[i].risk)),
+                head + StringFormat("SL hit (%s pips)", Pips(-g_open[i].risk)));
       else if(g_open[i].half && p <= 0)
          Finish(i, g_open[i].banked, "entry_after_half", StringFormat("Gold %s from %s: rest closed at entry after the half close (%s pips banked).",
-                                                                       side, Px(g_open[i].entry), Pips(g_open[i].banked)));
+                                                                       side, Px(g_open[i].entry), Pips(g_open[i].banked)),
+                head + StringFormat("stopped at entry, %s pips banked", Pips(g_open[i].banked)));
       else if(InpCloseAt > 0 && p >= InpCloseAt)
          Finish(i, g_open[i].half ? g_open[i].banked + InpCloseAt / 2 : InpCloseAt, "target",
-                StringFormat("%s pips running gold. Close all position now. (%s from %s)", Pips(InpCloseAt), side, Px(g_open[i].entry)));
+                StringFormat("%s pips running gold. Close all position now. (%s from %s)", Pips(InpCloseAt), side, Px(g_open[i].entry)),
+                head + StringFormat("%s pips, close all", Pips(InpCloseAt)));
       else if(InpHalfAt > 0 && !g_open[i].half && p >= InpHalfAt)
       {
          g_open[i].half = true;
          g_open[i].banked = InpHalfAt / 2;
          Notify(StringFormat("%s pips running gold. Close half position now and move SL to entry (%s). (%s from %s)",
-                             Pips(InpHalfAt), Px(g_open[i].entry), side, Px(g_open[i].entry)), "");
+                             Pips(InpHalfAt), Px(g_open[i].entry), side, Px(g_open[i].entry)),
+                head + StringFormat("%s pips, close half, move SL to %s", Pips(InpHalfAt), Px(g_open[i].entry)));
       }
       else if(g_open[i].closeAtUtc > 0 && utc >= g_open[i].closeAtUtc)
          Finish(i, g_open[i].half ? g_open[i].banked + p / 2 : p, "time",
-                StringFormat("Close all position now at %s pips (%02d:00 UTC). (%s from %s)", Pips(p), InpCloseUTC, side, Px(g_open[i].entry)));
+                StringFormat("Close all position now at %s pips (%02d:00 UTC). (%s from %s)", Pips(p), InpCloseUTC, side, Px(g_open[i].entry)),
+                head + StringFormat("close now at %s pips (%02d:00 UTC)", Pips(p), InpCloseUTC));
    }
 }
 
 string Pips(double usd) { return StringFormat("%+.0f", usd * 10); }
 
-void Finish(int i, double resultUsd, string outcome, string message)
+void Finish(int i, double resultUsd, string outcome, string message, string shortText)
 {
-   Notify(message, "");
+   Notify(message, shortText);
    Log(StringFormat("result,%I64d,%s,,,,,,,,,,%.2f,%.2f,%.2f,%s",
                     g_open[i].id, Stamp(UtcNow()), resultUsd, g_open[i].best, g_open[i].worst, outcome));
    int n = ArraySize(g_open);
@@ -548,12 +572,22 @@ void Finish(int i, double resultUsd, string outcome, string message)
 //+------------------------------------------------------------------+
 //| Output                                                           |
 //+------------------------------------------------------------------+
+// The pop-up and Telegram get the full text; the phone gets the short one, through the push queue.
 void Notify(string text, string shortText)
 {
    if(g_tester) { Print(text); return; }
    if(InpPopup) Alert(text);
-   if(InpPush) SendNotification(StringSubstr(shortText != "" ? shortText : text, 0, 255));
+   if(InpPush) PushQueue(shortText != "" ? shortText : text);
    SendTelegram(text);
+}
+
+// "GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO)". Waits (OnTimer retries) while MT5 is still
+// logging in and doesn't know the account yet.
+void StartupPush()
+{
+   g_startupDue = AccountInfoInteger(ACCOUNT_LOGIN) == 0;
+   if(!g_startupDue)
+      PushQueue("GoldZoneSignals is running on " + AccountLabel());
 }
 
 void Log(string line)
