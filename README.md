@@ -177,8 +177,10 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
 - **When it's on,** each signal is traded at the market with its SL ($12) and a TP at +$25. At +$12 it closes half
   (when the lot can be split) and moves the SL to entry, and it closes what's left at 17:00 UTC. Pushes say what it
   did.
-- **Turning it off** stops new trades. Trades already open are still managed to the end, even after MT5 restarts.
-- **A live account** asks you to confirm once, naming the account.
+- **Turning it off** stops new trades. Trades already open are still managed to the end, even after MT5 restarts, as
+  long as the EA stays on the chart, MT5 stays open and Algo Trading is on.
+- **A live account** asks you to confirm, naming the account. A Yes is remembered for that account; a No leaves Auto
+  trade off, and it asks again next time.
 - **It needs** MT5's **Algo Trading** button on and "Allow Algo Trading" ticked in the EA's settings.
 - **Limits** (EA inputs):
   - risk 1% per trade
