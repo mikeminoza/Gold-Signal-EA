@@ -1,0 +1,299 @@
+import re
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from goldsignals import zoneea
+from goldsignals.zoneea import (
+    EA_SOURCE,
+    Mt5Install,
+    common_files,
+    compile_with_metaeditor,
+    ea_installed,
+    find_installs,
+    install_ea,
+    read_status,
+    status_summary,
+)
+
+# Exactly what the EA writes (mql5/GoldZoneSignals/Status.mqh), with its \r\n line ends
+SAMPLE = (
+    "version=1\r\n"
+    "time_utc=2026-12-01 13:45:10\r\n"
+    "account=87654321\r\n"
+    "server=MetaQuotes-Demo\r\n"
+    "demo=1\r\n"
+    "symbol=XAUUSD\r\n"
+    "push=1\r\n"
+    "mqid=1\r\n"
+    "algo=1\r\n"
+    "auto=0\r\n"
+    "last_signal_utc=2026-12-01 13:30\r\n"
+)
+WRITTEN_AT = datetime(2026, 12, 1, 13, 45, 10, tzinfo=UTC)
+
+NOT_SEEN = "The EA hasn't run yet: attach GoldZoneSignals to an XAUUSD chart."
+PUSH_OFF = "Push notifications are off in MT5: Tools › Options › Notifications."
+NO_ID = "MT5 has no MetaQuotes ID: paste it in Tools › Options › Notifications."
+NO_MT5 = "MetaTrader 5 isn't installed on this PC (no data folder under %APPDATA%\\MetaQuotes\\Terminal)."
+
+
+def write_status(appdata: Path, content: str | bytes) -> Path:
+    path = appdata / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "ea.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content.encode() if isinstance(content, str) else content)
+    return path
+
+
+def test_paths():
+    assert EA_SOURCE == Path(__file__).resolve().parents[1] / "mql5"
+    assert common_files(Path("C:/A")) == Path("C:/A/MetaQuotes/Terminal/Common/Files")
+
+
+def test_reads_status_file(tmp_path):
+    write_status(tmp_path, SAMPLE)
+    st = read_status(tmp_path)
+    assert st is not None
+    assert st.account == "87654321" and st.server == "MetaQuotes-Demo" and st.symbol == "XAUUSD"
+    assert st.demo and st.push and st.mqid and st.algo and not st.auto
+    assert st.at == WRITTEN_AT
+    assert st.last_signal == datetime(2026, 12, 1, 13, 30, tzinfo=UTC)
+
+
+def test_reads_other_line_ends_and_no_signal_yet(tmp_path):
+    no_signal = SAMPLE.replace("last_signal_utc=2026-12-01 13:30", "last_signal_utc=")
+    for text in (no_signal.replace("\r\n", "\n"), no_signal.replace("\r\n", "\r\r\n")):
+        write_status(tmp_path, text)
+        st = read_status(tmp_path)
+        assert st is not None and st.account == "87654321" and st.at == WRITTEN_AT
+        assert st.last_signal is None
+
+
+def test_bad_status_files_are_none(tmp_path):
+    assert read_status(tmp_path) is None  # no file
+    lines = SAMPLE.splitlines(keepends=True)
+    bad = [
+        "",
+        SAMPLE.replace("version=1", "version=2"),
+        SAMPLE.replace("time_utc=2026-12-01 13:45:10\r\n", ""),
+        SAMPLE.replace("time_utc=2026-12-01 13:45:10", "time_utc=garbage"),
+        "".join(lines[:3]),  # half a file
+        SAMPLE[: SAMPLE.index("13:30") + 2],  # cut off in the middle of the last line
+        SAMPLE.replace("push=1", "push=yes"),
+        SAMPLE.replace("last_signal_utc=2026-12-01 13:30", "last_signal_utc=soon"),
+        "nothing like the format\r\n",
+    ]
+    for text in bad:
+        write_status(tmp_path, text)
+        assert read_status(tmp_path) is None, text
+    write_status(tmp_path, b"version=1\r\n\xff\xfe\x00" + bytes(range(256)))  # not text at all
+    assert read_status(tmp_path) is None
+    path = write_status(tmp_path, "")
+    path.unlink()
+    path.mkdir()  # something odd in its place
+    assert read_status(tmp_path) is None
+
+
+def test_summary_fresh_and_problems(tmp_path):
+    write_status(tmp_path, SAMPLE)
+    st = read_status(tmp_path)
+
+    s = status_summary(st, WRITTEN_AT + timedelta(seconds=30))
+    assert s == {
+        "seen": True, "fresh": True, "age_minutes": 0, "push_ready": True, "algo": True, "auto": False,
+        "demo": True, "account": "87654321", "symbol": "XAUUSD", "problem": None,
+    }
+    assert status_summary(st, WRITTEN_AT + timedelta(seconds=60))["fresh"]
+
+    stale = status_summary(st, WRITTEN_AT + timedelta(minutes=12, seconds=40))
+    assert not stale["fresh"] and stale["age_minutes"] == 12
+    assert stale["problem"] == "The EA isn't on a chart (last seen 12 min ago)."
+    assert not status_summary(st, WRITTEN_AT + timedelta(seconds=61))["fresh"]
+    assert not status_summary(st, WRITTEN_AT - timedelta(minutes=2))["fresh"]  # a time in the future
+
+    now = WRITTEN_AT + timedelta(seconds=5)
+    no_push = status_summary(replace(st, push=False), now)
+    assert no_push["problem"] == PUSH_OFF and not no_push["push_ready"]
+    no_id = status_summary(replace(st, mqid=False), now)
+    assert no_id["problem"] == NO_ID and not no_id["push_ready"]
+    # the first problem wins: a stale file with push off still says it isn't on a chart
+    assert "isn't on a chart" in status_summary(replace(st, push=False), WRITTEN_AT + timedelta(hours=1))["problem"]
+
+    unseen = status_summary(None, now)
+    assert unseen["seen"] is False and not unseen["fresh"] and not unseen["push_ready"]
+    assert unseen["problem"] == NOT_SEEN
+
+
+def test_finds_installs_from_origin(tmp_path):
+    terminal = tmp_path / "MetaQuotes" / "Terminal"
+    mt5 = tmp_path / "MT5"
+    mt5.mkdir()
+    (mt5 / "MetaEditor64.exe").write_bytes(b"")
+    (terminal / "ABC").mkdir(parents=True)
+    (terminal / "ABC" / "origin.txt").write_text(str(mt5) + "\r\n", encoding="utf-16")
+    (terminal / "DEF").mkdir()
+    (terminal / "DEF" / "origin.txt").write_text(str(tmp_path / "Gone"), encoding="utf-16")  # moved away
+    (terminal / "NOORIGIN").mkdir()  # skipped
+    (terminal / "BROKEN").mkdir()
+    (terminal / "BROKEN" / "origin.txt").write_bytes(b"\xff\xfeC\x00:")  # cut short: skipped
+    (terminal / "Common" / "Files").mkdir(parents=True)  # MT5's shared folder, not an install
+
+    assert find_installs(tmp_path) == [
+        Mt5Install(terminal / "ABC", mt5 / "MetaEditor64.exe"),
+        Mt5Install(terminal / "DEF", None),
+    ]
+    assert find_installs(tmp_path / "nowhere") == []
+
+
+def fake_source(tmp_path: Path) -> Path:
+    source = tmp_path / "src-mql5"
+    (source / "GoldZoneSignals").mkdir(parents=True)
+    (source / "GoldZoneSignals.mq5").write_text("// the EA")
+    (source / "GoldZoneSignals" / "Push.mqh").write_text("// push")
+    return source
+
+
+def an_install(tmp_path: Path, name: str = "ABC") -> Mt5Install:
+    data_dir = tmp_path / "Terminal" / name
+    data_dir.mkdir(parents=True)
+    return Mt5Install(data_dir, tmp_path / "MT5" / "MetaEditor64.exe")
+
+
+def test_install_copies_and_compiles(tmp_path):
+    inst = an_install(tmp_path)
+    experts = inst.data_dir / "MQL5" / "Experts"
+    (experts / "GoldZoneSignals").mkdir(parents=True)
+    (experts / "GoldZoneSignals" / "Old.mqh").write_text("// from an older version")  # replaced, not merged
+    calls = []
+
+    def fake_compile(metaeditor, mq5):
+        calls.append((metaeditor, mq5))
+        mq5.with_suffix(".ex5").write_bytes(b"ex5")
+        return True, ""
+
+    assert not ea_installed([inst])
+    result = install_ea([inst], source=fake_source(tmp_path), compile=fake_compile)
+    assert result == {"ok": True, "results": [{"folder": str(inst.data_dir), "ok": True, "error": ""}], "error": None}
+    assert (experts / "GoldZoneSignals.mq5").read_text() == "// the EA"
+    assert (experts / "GoldZoneSignals" / "Push.mqh").read_text() == "// push"
+    assert not (experts / "GoldZoneSignals" / "Old.mqh").exists()
+    assert calls == [(inst.metaeditor, experts / "GoldZoneSignals.mq5")]
+    assert ea_installed([inst])
+
+
+def test_install_reports_compile_error(tmp_path):
+    inst = an_install(tmp_path)
+    result = install_ea(
+        [inst], source=fake_source(tmp_path), compile=lambda me, mq5: (False, "GoldZoneSignals.mq5(12,3) : error 256")
+    )
+    assert result["ok"] is False and result["error"]
+    assert result["results"] == [
+        {"folder": str(inst.data_dir), "ok": False, "error": "GoldZoneSignals.mq5(12,3) : error 256"}
+    ]
+    assert not ea_installed([inst])
+
+
+def test_install_without_metaeditor_fails_that_folder(tmp_path):
+    good, bare = an_install(tmp_path, "GOOD"), replace(an_install(tmp_path, "BARE"), metaeditor=None)
+
+    def fake_compile(metaeditor, mq5):
+        mq5.with_suffix(".ex5").write_bytes(b"ex5")
+        return True, ""
+
+    result = install_ea([good, bare], source=fake_source(tmp_path), compile=fake_compile)
+    assert result["ok"] is False and "1 of 2" in result["error"]
+    by_folder = {r["folder"]: r for r in result["results"]}
+    assert by_folder[str(good.data_dir)]["ok"] is True
+    assert by_folder[str(bare.data_dir)]["ok"] is False and "MetaEditor" in by_folder[str(bare.data_dir)]["error"]
+    assert ea_installed([good, bare])
+
+
+def test_install_without_mt5_explains():
+    assert install_ea([]) == {"ok": False, "results": [], "error": NO_MT5}
+
+
+class FakeMetaEditor:
+    """Stands in for subprocess.run: writes MetaEditor's UTF-16 log, and the .ex5 when it compiles."""
+
+    def __init__(self, log_lines, make_ex5=True, raises=None):
+        self.log_lines, self.make_ex5, self.raises = log_lines, make_ex5, raises
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append((args, kwargs))
+        if self.raises:
+            raise self.raises
+        mq5 = Path(re.search(r'/compile:"([^"]+)"', args).group(1))
+        log = Path(re.search(r'/log:"([^"]+)"', args).group(1))
+        text = "\r\n".join(line.replace("{dir}", str(mq5.parent)) for line in self.log_lines)
+        log.write_text(text, encoding="utf-16")
+        if self.make_ex5:
+            mq5.with_suffix(".ex5").write_bytes(b"ex5")
+        return subprocess.CompletedProcess(args, 1)
+
+
+def test_metaeditor_command_quotes_only_the_paths():
+    # MetaEditor ignores "/compile:C:\a b\x.mq5" (the whole argument quoted) when a path has a space
+    editor, mq5, log = Path("C:/MT 5/MetaEditor64.exe"), Path("C:/Users/A B/x.mq5"), Path("C:/T/c.log")
+    assert zoneea.metaeditor_command(editor, mq5, log) == f'"{editor}" /compile:"{mq5}" /log:"{log}"'
+
+
+def test_compile_reads_the_utf16_log(tmp_path, monkeypatch):
+    experts = tmp_path / "User Name" / "Experts"  # a space in the path, as under a Windows user name with one
+    experts.mkdir(parents=True)
+    editor, mq5 = tmp_path / "MetaTrader 5" / "MetaEditor64.exe", experts / "GoldZoneSignals.mq5"
+    mq5.write_text("// the EA")
+
+    # as MetaEditor really writes it (UTF-16, \r\n), less its progress lines
+    ok = FakeMetaEditor(
+        [
+            "",
+            "{dir}\\GoldZoneSignals.mq5 : information: compiling {dir}\\GoldZoneSignals.mq5",
+            " : information: code generated",
+            "Result: 0 errors, 0 warnings, 397 ms elapsed, cpu='X64 Regular'",
+        ]
+    )
+    monkeypatch.setattr(zoneea.subprocess, "run", ok)
+    assert compile_with_metaeditor(editor, mq5) == (True, "")
+    (cmd, kwargs), = ok.calls
+    assert cmd.startswith(f'"{editor}" /compile:"{mq5}" /log:"')
+    assert kwargs["timeout"] == 120 and kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    mq5.with_suffix(".ex5").unlink()
+
+    bad = FakeMetaEditor(
+        [
+            "{dir}\\GoldZoneSignals.mq5 : information: compiling",
+            "{dir}\\GoldZoneSignals\\Push.mqh(12,3) : error 256: 'x' - undeclared identifier",
+            "Result: 1 errors, 0 warnings, 90 msec elapsed",
+        ],
+        make_ex5=False,
+    )
+    monkeypatch.setattr(zoneea.subprocess, "run", bad)
+    good_flag, text = compile_with_metaeditor(editor, mq5)
+    assert not good_flag
+    assert text == "GoldZoneSignals\\Push.mqh(12,3) : error 256: 'x' - undeclared identifier"  # path shortened
+
+    no_ex5 = FakeMetaEditor(["Result: 0 errors, 0 warnings"], make_ex5=False)
+    monkeypatch.setattr(zoneea.subprocess, "run", no_ex5)
+    assert compile_with_metaeditor(editor, mq5)[0] is False
+
+    no_log = FakeMetaEditor([], make_ex5=True)
+    monkeypatch.setattr(zoneea.subprocess, "run", no_log)
+    assert compile_with_metaeditor(editor, mq5)[0] is False  # an .ex5 alone doesn't prove this compile worked
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("MetaEditor64.exe", 120), FileNotFoundError("gone")])
+def test_compile_survives_metaeditor_failing(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(zoneea.subprocess, "run", FakeMetaEditor([], raises=error))
+    ok, text = compile_with_metaeditor(tmp_path / "MetaEditor64.exe", tmp_path / "GoldZoneSignals.mq5")
+    assert ok is False and text
+
+
+def test_compile_never_runs_the_terminal(tmp_path, monkeypatch):
+    fake = FakeMetaEditor(["Result: 0 errors, 0 warnings"])
+    monkeypatch.setattr(zoneea.subprocess, "run", fake)
+    ok, text = compile_with_metaeditor(tmp_path / "terminal64.exe", tmp_path / "GoldZoneSignals.mq5")
+    assert ok is False and text and fake.calls == []
