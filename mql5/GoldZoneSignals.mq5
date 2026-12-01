@@ -2,13 +2,15 @@
 //|                                              GoldZoneSignals.mq5 |
 //|  Gold signals in the Telegram group's style: a supply/demand     |
 //|  zone retest confirmed by an engulfing or rejection candle,      |
-//|  during the New York open. Signals only: it never trades.        |
+//|  during the New York open. With the chart's Auto trade switch ON |
+//|  it also trades its own signals, within the limits it is given.  |
 //+------------------------------------------------------------------+
 #property copyright "mike"
 #property version   "1.00"
 #property description "Gives XAUUSD signals the way the group trades them: supply/demand zones (RBR, DBR, DBD, RBD)"
 #property description "and flipped zones (SBR, RBS), entered on a retest with an engulfing or rejection candle,"
-#property description "12:00-15:30 UTC. Posts follow-ups (close half, close all, SL hit). Never places orders."
+#property description "12:00-15:30 UTC. Posts follow-ups (close half, close all, SL hit). Trades them only when the"
+#property description "chart's Auto trade button is ON (OFF by default; a live account asks once to confirm)."
 
 // How the group trades, from its own "Reason Buy/Sell Setup" posts and 427 signals (Sep 2025 - Nov 2026):
 //  - Zones: Rally-Base-Rally / Drop-Base-Rally demand, Drop-Base-Drop / Rally-Base-Drop supply, on M30/H1/H4.
@@ -68,6 +70,17 @@ input string InpTgChat      = "";    // Telegram chat id for the bot to message
 input bool   InpDraw        = true;  // Draw zones and signals on the chart
 input string InpCsv         = "GoldZoneSignals.csv"; // Signal log in the Common\Files folder ("" = off)
 
+input group "Auto trade (button on the chart)"
+input long   InpMagic         = 26120101; // Magic number of the EA's trades
+input double InpRiskPct       = 1.0;      // Risk per trade, % of the balance lost at the SL
+input double InpMaxLot        = 0.10;     // Largest lot
+input double InpMinLotCeilPct = 2.0;      // Minimum lot only if it risks at most this % of the balance
+input double InpMaxSpread     = 0.60;     // Largest spread to open at, $
+input int    InpMaxTrades     = 2;        // Most EA trades open at once (1 on a netting account)
+input int    InpMaxTradesDay  = 3;        // Most EA trades a day (UTC)
+input double InpDailyStopPct  = 3.0;      // Daily stop: no new trades once today's closed loss is this % of the balance
+input int    InpSlippage      = 30;       // Most slippage, points
+
 struct Zone
 {
    ENUM_TIMEFRAMES tf;
@@ -88,6 +101,7 @@ struct Signal         // a signal being followed, for follow-ups and its result
    double   banked;   // $ locked in by the half close
    double   best, worst;
    datetime closeAtUtc;
+   bool     traded;   // Auto trade opened a trade for it: the trade's own pushes replace its follow-ups
 };
 
 Zone     g_zones[];
@@ -103,7 +117,9 @@ string   g_csv = "";
 
 const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 
+#include <Trade\Trade.mqh>
 #include "GoldZoneSignals\\Push.mqh"
+#include "GoldZoneSignals\\Trade.mqh"
 
 bool     g_startupDue = false;   // the start-up push waits until MT5 is logged in and connected
 long     g_startupLogin = 0;     // the account the start-up push was last sent for
@@ -154,11 +170,13 @@ void OnDeinit(const int reason)
 void OnTimer()
 {
    if(g_startupDue) StartupPush();
+   AutoManage();
    PushPump();
 }
 
 void OnTick()
 {
+   AutoManage();
    FollowOpenSignals();
 
    datetime bar = iTime(_Symbol, InpTriggerTF, 0);
@@ -175,6 +193,11 @@ void OnTick()
    g_bias = StructureBias();
    CheckForSignal();
    ShowStatus();
+}
+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+{
+   AutoOnTransaction(trans);
 }
 
 //+------------------------------------------------------------------+
@@ -499,6 +522,9 @@ void Emit(int dir, const Zone &z, string pattern, int also)
       s.closeAtUtc = dayStart + InpCloseUTC * 3600;
       if(s.closeAtUtc <= utc) s.closeAtUtc += 86400;
    }
+   // Trade first, for the best fill; the "not traded" push waits until after the signal's own push.
+   string autoWhy = "";
+   s.traded = AutoTrySignal(dir, nearEdge, sl, s.id, autoWhy);   // AUTO_OFF when the switch is off
    int k = ArraySize(g_open);
    ArrayResize(g_open, k + 1);
    g_open[k] = s;
@@ -506,6 +532,7 @@ void Emit(int dir, const Zone &z, string pattern, int also)
    g_lastSignalUtc = utc;
 
    Notify(text, shortText);
+   if(!s.traded && autoWhy != AUTO_OFF) PushQueue("Not traded: " + autoWhy);
    DrawSignal(dir, nearEdge, z);
    Log(StringFormat("signal,%I64d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,,,",
                     s.id, Stamp(utc), side, Px(nearEdge), Px(sl), TfName(z.tf), z.kind, Px(z.lo), Px(z.hi),
@@ -513,6 +540,7 @@ void Emit(int dir, const Zone &z, string pattern, int also)
 }
 
 // Follows each open signal on every tick: SL hit, close half (SL to entry), close all, or close at the set hour.
+// A signal Auto trade traded is still followed and logged, but pushes nothing: its trade's own pushes say what happened.
 void FollowOpenSignals()
 {
    int n = ArraySize(g_open);
@@ -546,9 +574,10 @@ void FollowOpenSignals()
       {
          g_open[i].half = true;
          g_open[i].banked = InpHalfAt / 2;
-         Notify(StringFormat("%s pips running gold. Close half position now and move SL to entry (%s). (%s from %s)",
-                             Pips(InpHalfAt), Px(g_open[i].entry), side, Px(g_open[i].entry)),
-                head + StringFormat("%s pips, close half, move SL to %s", Pips(InpHalfAt), Px(g_open[i].entry)));
+         if(!g_open[i].traded)
+            Notify(StringFormat("%s pips running gold. Close half position now and move SL to entry (%s). (%s from %s)",
+                                Pips(InpHalfAt), Px(g_open[i].entry), side, Px(g_open[i].entry)),
+                   head + StringFormat("%s pips, close half, move SL to %s", Pips(InpHalfAt), Px(g_open[i].entry)));
       }
       else if(g_open[i].closeAtUtc > 0 && utc >= g_open[i].closeAtUtc)
          Finish(i, g_open[i].half ? g_open[i].banked + p / 2 : p, "time",
@@ -561,7 +590,7 @@ string Pips(double usd) { return StringFormat("%+.0f", usd * 10); }
 
 void Finish(int i, double resultUsd, string outcome, string message, string shortText)
 {
-   Notify(message, shortText);
+   if(!g_open[i].traded) Notify(message, shortText);
    Log(StringFormat("result,%I64d,%s,,,,,,,,,,%.2f,%.2f,%.2f,%s",
                     g_open[i].id, Stamp(UtcNow()), resultUsd, g_open[i].best, g_open[i].worst, outcome));
    int n = ArraySize(g_open);
@@ -581,7 +610,7 @@ void Notify(string text, string shortText)
    SendTelegram(text);
 }
 
-// "GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO)". Waits (OnTimer retries) until MT5 is logged in
+// "GoldZoneSignals is running on 87654321 MetaQuotes-Demo (DEMO), Auto trade OFF". Waits (OnTimer retries) until MT5 is logged in
 // and connected, so the server and DEMO/REAL are known. Sent once per account: changing the chart's timeframe or
 // the inputs re-runs OnInit but keeps g_startupLogin, so only a new start or another account tells the phone.
 void StartupPush()
@@ -590,7 +619,7 @@ void StartupPush()
    g_startupDue = login == 0 || !TerminalInfoInteger(TERMINAL_CONNECTED);
    if(g_startupDue || login == g_startupLogin) return;
    g_startupLogin = login;
-   PushQueue("GoldZoneSignals is running on " + AccountLabel());
+   PushQueue("GoldZoneSignals is running on " + AccountLabel() + ", Auto trade " + (AutoIsOn() ? "ON" : "OFF"));
 }
 
 void Log(string line)
@@ -674,8 +703,8 @@ void ShowStatus()
 {
    if(g_tester && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
    datetime utc = UtcNow();
-   Comment(StringFormat("Gold Zone Signals (signals only, never trades)\n%s UTC - %s\n%s structure: %s | zones: %d | open signals: %d | today: %d/%d",
-                        TimeToString(utc, TIME_MINUTES),
+   Comment(StringFormat("Gold Zone Signals - Auto trade %s\n%s UTC - %s\n%s structure: %s | zones: %d | open signals: %d | today: %d/%d",
+                        AutoIsOn() ? "ON" : "OFF", TimeToString(utc, TIME_MINUTES),
                         InSession(utc) ? "watching for signals" : StringFormat("signals %02d:%02d-%02d:%02d UTC", InpStartUTC, InpStartMin, InpEndUTC, InpEndMin),
                         TfName(InpStructureTF), BiasName(g_bias), ArraySize(g_zones), ArraySize(g_open), g_dayCount, InpMaxPerDay));
 }
