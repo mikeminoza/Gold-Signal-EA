@@ -521,8 +521,12 @@ void Emit(int dir, const Zone &z, string pattern, int also)
                : "TP: Open";
    string text = StringFormat("Gold %s now @ %s-%s\n\nSL: %s\n%s\n\n** entry slowly\n** manage your risk\n\nWhy: %s\n(EA signal, not from the group)",
                               side, Px(nearEdge), Px(farEdge), Px(sl), tp, why);
-   string shortText = StringFormat("EA: Gold %s now @ %s-%s, SL %s. %s %s + %s %s",
-                                   side, Px(nearEdge), Px(farEdge), Px(sl), TfName(z.tf), z.kind, TfName(InpTriggerTF), pattern);
+   // The push's TP, the same as the long text's: "TP open", or "TP1 x TP2 y" when the TPs are shown
+   string shortTp = InpShowTPs && InpHalfAt > 0
+                    ? "TP1 " + Px(nearEdge + dir * InpHalfAt) + (InpCloseAt > 0 ? " TP2 " + Px(nearEdge + dir * InpCloseAt) : "")
+                    : "TP open";
+   string shortText = StringFormat("EA: Gold %s now @ %s-%s, SL %s, %s. %s %s + %s %s",
+                                   side, Px(nearEdge), Px(farEdge), Px(sl), shortTp, TfName(z.tf), z.kind, TfName(InpTriggerTF), pattern);
 
    datetime utc = UtcNow();
    Signal s;

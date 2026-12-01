@@ -267,6 +267,7 @@ function renderSettings(error = "") {
     ? `<div class="hint num">${exportResult.ok ? `Saved ${plural(exportResult.rows, "signal")} to ${esc(exportResult.path)}` : esc(exportResult.error)}</div>`
     : "";
   const bk = S.backup || {};
+  lastSettingsEaKey = JSON.stringify([eaStatusText(), eaInstalledText()]);
   $("sheet").innerHTML = `${head("Settings")}
     <div class="scroll">
       <div class="sect">Lot sizes</div>
@@ -283,8 +284,8 @@ function renderSettings(error = "") {
       <p class="hint">Gold Signals never opens MT5 by itself and never trades without your confirmation. Open MT5 and log in to see live prices and place orders.</p>
       <div class="sect">GoldZoneSignals EA</div>
       <div class="setlist num">
-        <div class="it"><span>Status</span><span class="v wrap">${eaStatusText()}</span></div>
-        <div class="it"><span>Installed in MT5</span><span class="v">${S.zone_ea && S.zone_ea.installed ? "Yes" : "Not yet"}</span></div>
+        <div class="it"><span>Status</span><span class="v wrap" id="ea-status-line">${eaStatusText()}</span></div>
+        <div class="it"><span>Installed in MT5</span><span class="v" id="ea-installed">${eaInstalledText()}</span></div>
       </div>
       <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only installs it and reads its status; it never opens MT5.</p>
       <div class="btns"><button class="btn" data-action="ea-guide">Open the guide</button>${eaInstallButton()}</div>
@@ -434,45 +435,57 @@ const AUTO_LIMITS = [
 ];
 const autoLimitsList = () => `<ul>${AUTO_LIMITS.map(([what, limit]) => `<li>${what}: <b>${limit}</b></li>`).join("")}</ul>`;
 const EA_SECTION = "Phone alerts from the EA";
+const ALGO_OFF = "Auto trade is on but Algo Trading is off in MT5: it can't trade or manage trades.";
+const MANAGED = "as long as the EA stays on the chart, MT5 stays open and Algo Trading is on";
+// The EA's status says Auto trade is on, but MT5 (or the EA's own "Allow Algo Trading") won't let it trade
+const eaAlgoOff = () => { const z = S.zone_ea; return !!(z && z.fresh && z.auto && !z.algo); };
 
 function eaSteps() {
   const g = S.guide;
+  const full = ["ea-guide", "Full guide"];
   const steps = [
     { id: "ea-phone", done: g.ea_push_ready, title: "MT5 on your phone",
       body: `Install <b>MetaTrader 5</b> on your phone from the App Store or Google Play, and log in. Then find your <b>MetaQuotes ID</b>
         in the phone app's <b>Settings</b>, under <b>Messages</b> (or "Chat and Messages"). This ticks itself when the next step is done.`,
-      actions: [["ea-guide", "Full guide"]] },
+      actions: [full] },
     { id: "ea-push", done: g.ea_push_ready, title: "Turn on push in desktop MT5",
       body: `In MT5 on this PC: <b>Tools › Options › Notifications</b>. Tick <b>Enable Push Notifications</b>, paste your MetaQuotes ID
         and press <b>Test</b>: a test message should reach your phone. This ticks itself once the EA is running and sees push turned on.`,
-      actions: [] },
+      actions: [full] },
     { id: "ea-install", done: g.ea_installed, title: "Install the EA",
       body: `Copies GoldZoneSignals into MT5's <b>Experts</b> folder and compiles it there. It doesn't open MT5 or change anything else.
         If this PC has more than one MT5, it goes into each.`,
-      actions: [["ea-install", eaInstalling ? "Installing…" : "Install the EA in MT5"]] },
+      actions: [["ea-install", eaInstalling ? "Installing…" : "Install the EA in MT5"], full] },
     { id: "ea-attach", done: g.ea_attached, title: "Attach it",
       body: `In MT5, open an <b>XAUUSD M15</b> chart (some brokers name it XAUUSD.m or GOLD). Drag <b>GoldZoneSignals</b> onto it from
         <b>Navigator › Expert Advisors</b> (Ctrl+N). Tick <b>Allow Algo Trading</b> if you'll use Auto trade, then OK.
         Your phone gets "GoldZoneSignals is running".`,
-      actions: [] },
+      actions: [full] },
     { id: "ea-check", done: g.ea_push_arrived, title: "Check the phone",
       body: `Did "GoldZoneSignals is running on …" reach your phone? If not, the usual causes are:
         <ul><li>push is off in MT5, or the MetaQuotes ID is missing or mistyped (step 2)</li>
           <li>the EA isn't on a chart, or MT5 is closed</li>
           <li>the phone's notifications are off for MetaTrader 5</li></ul>
         It's sent once when the EA starts: to send it again, remove the EA from the chart and attach it again.`,
-      actions: [["ea-arrived", "It arrived"]] },
+      actions: [["ea-arrived", "It arrived"], full] },
     { id: "ea-auto", done: g.ea_auto, title: "Auto trade",
       body: `The <b>Auto trade</b> button on the EA's chart panel lets the EA trade its own signals on that MT5 account. It's off until you
-        turn it on: first MT5's <b>Algo Trading</b> button, then the panel's button. A live (REAL) account asks you to confirm once.
+        turn it on: first MT5's <b>Algo Trading</b> button, then the panel's button. A live (REAL) account asks you to confirm first;
+        a Yes is remembered for that account.
         <b>In testing this strategy lost money (−1,235 pips over 75 signals). The limits below are its only brake.</b>
         ${autoLimitsList()}
-        Turning it off stops new trades; trades it already opened are still managed to the end.`,
-      actions: [["ea-guide", "Full guide"]] },
+        Turning it off stops new trades; trades it already opened are still managed to the end, ${MANAGED}.`,
+      actions: [full] },
   ];
-  const problem = S.zone_ea && S.zone_ea.problem;
-  const first = steps.find((s) => !s.done);
-  if (problem && first) first.problem = problem;
+  // Each problem goes on the step that fixes it. Never seen: nothing until the EA is installed (then "Attach it");
+  // gone quiet: "Attach it"; push off or no MetaQuotes ID: "Turn on push".
+  const z = S.zone_ea;
+  const at = (id, text) => { steps.find((s) => s.id === id).problem = text; };
+  if (z && z.problem) {
+    if (z.seen && z.fresh) at("ea-push", z.problem);
+    else if (z.seen || g.ea_installed) at("ea-attach", z.problem);
+  }
+  if (eaAlgoOff()) at("ea-auto", ALGO_OFF);
   return steps.map((s) => ({ ...s, optional: true, section: EA_SECTION }));
 }
 
@@ -565,8 +578,13 @@ async function installZoneEa(show) {
   } finally {
     eaInstalling = false;
   }
-  const installed = (r.results || []).filter((x) => x.ok).length;
-  show(r.ok ? `Installed in ${plural(installed, "MT5 folder")}.` : r.error || "The EA couldn't be installed.");
+  await refresh(); // "Installed in MT5" and the guide's tick are current when the result shows
+  const results = r.results || [];
+  const installed = results.filter((x) => x.ok).length;
+  const skipped = results.filter((x) => x.skipped).length;
+  show(r.ok
+    ? `Installed in ${plural(installed, "MT5 folder")}.${skipped ? ` Skipped ${plural(skipped, "folder")} without MetaEditor64.exe.` : ""}`
+    : r.error || "The EA couldn't be installed.");
 }
 const eaInstallButton = () =>
   `<button class="btn" data-action="ea-install" ${eaInstalling ? "disabled" : ""}>${eaInstalling ? "Installing…" : "Install the EA in MT5"}</button>`;
@@ -580,7 +598,19 @@ function eaStatusText() {
   const z = S.zone_ea;
   if (!z) return "—";
   if (z.problem) return esc(z.problem);
-  return `Running on ${esc(z.account)} (${z.demo ? "DEMO" : "REAL"}) · Auto trade ${z.auto ? "ON" : "OFF"}`;
+  const running = `Running on ${esc(z.account)} (${z.demo ? "DEMO" : "REAL"}) · Auto trade ${z.auto ? "ON" : "OFF"}`;
+  return eaAlgoOff() ? `${running}<br><span class="bad">⚠ ${esc(ALGO_OFF)}</span>` : running;
+}
+const eaInstalledText = () => (S.zone_ea && S.zone_ea.installed ? "Yes" : "Not yet");
+
+// Settings is drawn once (it has inputs being typed in), so the EA's two lines are updated in place as it changes
+let lastSettingsEaKey = "";
+function updateSettingsEa() {
+  const key = JSON.stringify([eaStatusText(), eaInstalledText()]);
+  if (key === lastSettingsEaKey || !$("ea-status-line")) return;
+  lastSettingsEaKey = key;
+  $("ea-status-line").innerHTML = eaStatusText();
+  $("ea-installed").textContent = eaInstalledText();
 }
 
 /* the GoldZoneSignals guide */
@@ -623,7 +653,7 @@ const EA_INPUTS = [
 
 // What each push means: [what, the push with Auto trade off, what to do, the push with Auto trade on, what the EA did]
 const EA_PUSHES = [
-  ["A signal", "EA: Gold buy now @ 4180.50-4170.50, SL 4168.50. H1 RBR + M15 bullish engulfing",
+  ["A signal", "EA: Gold buy now @ 4180.50-4170.50, SL 4168.50, TP open. H1 RBR + M15 bullish engulfing",
     "Buy at the market (inside the range), SL 4168.50, no TP: the next pushes say when to take profit.",
     "Opened BUY 0.01 @4180.62 SL 4168.50 TP 4205.50 (GZS 1796131800)",
     "After the same signal push: the EA opened the trade. Nothing to do."],
@@ -653,6 +683,10 @@ const EA_SKIPS = [
   ["daily stop: today's P/L is $-31.20, the stop is $-30.00 (3% of the balance)", "Today's closed losses reached 3%: no new trades until 00:00 UTC."],
   ["0.01 lot risks $12.00 (2.4%), over the 2% limit", "The balance is too small for even the smallest lot at these limits."],
   ["the price is already past the SL", "Price moved too fast before the trade could open."],
+  ["no price from the broker", "MT5 had no price for gold right then, often a lost connection."],
+  ["the smallest lot, 0.10, is over the max lot 0.05", "Your broker's smallest lot is bigger than the Largest lot input: raise the input or use another account."],
+  ["check the Auto trade inputs: the max lot must be above 0", "An Auto trade input is out of range: fix it in the EA's Inputs tab."],
+  ["the order failed: <the broker's reason> (<its code>)", "The broker refused the order, for example because the market is closed or the margin is too low."],
 ];
 
 let lastEaGuideKey = "";
@@ -677,7 +711,7 @@ function eaGuideHtml() {
       is where it paused and then dropped: Drop-Base-Drop or Rally-Base-Drop. The EA finds zones on <b>M30, H1 and H4</b>. A zone that
       price closes through <b>flips</b> once: support becomes resistance (SBR), resistance becomes support (RBS).</p>
     <p><b>The trigger.</b> Price comes back into a zone, then a <b>15-minute engulfing or rejection-wick candle</b> confirms it, in the
-      direction of the <b>H1 market structure</b>. An engulfing candle's body covers the whole candle before it; a rejection wick is a
+      direction of the <b>H1 market structure</b>. An engulfing candle's body covers the body of the candle before it; a rejection wick is a
       long tail where price was pushed back out of the zone. The structure is the way H1 last broke a swing high or low: up for buys,
       down for sells.</p>
     <p><b>The signal,</b> in the group's format: an entry range <b>$10</b> wide from the current price, the SL <b>$2</b> beyond it (so
@@ -700,10 +734,10 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
       <li><b>On:</b> each new signal that passes the checks below is traded on the MT5 account the EA runs on: at the market, with the
         signal's SL and a TP at +$25. At +$12 it closes half and moves the SL to the entry (with the smallest lot, 0.01, there's no
         half to close, so only the SL moves). At 17:00 UTC it closes what's left.</li>
-      <li>Turning it <b>off</b> stops new trades and deletes any pending order the EA placed. Trades it already opened are always managed
-        to the end: the half close, the SL move and the 17:00 close.</li>
-      <li>On a <b>live (REAL) account</b>, the first time you turn it on, MT5 asks you to confirm, naming the account. Your answer is
-        remembered for that account. A demo account doesn't ask.</li>
+      <li>Turning it <b>off</b> stops new trades and deletes any pending order the EA placed. Trades it already opened are managed
+        to the end (the half close, the SL move and the 17:00 close), ${MANAGED}.</li>
+      <li>On a <b>live (REAL) account</b>, the first time you turn it on, MT5 asks you to confirm, naming the account. A Yes is remembered
+        for that account; No leaves Auto trade off, and it asks again next time. A demo account doesn't ask.</li>
       <li>If MT5 restarts, nothing is closed: the EA finds its trades again, and the switch comes back as it was.</li>
     </ul>
     <p><b>Its limits</b> are EA inputs; these are the defaults. They're checked before every trade. A failed check skips the trade and
@@ -736,7 +770,7 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
         <b>Auto trade</b> button is in the top-left corner.</li>
       <li><b>Check the phone</b> for "GoldZoneSignals is running on … Auto trade OFF".</li>
       <li><b>Auto trade (optional).</b> Turn on MT5's <b>Algo Trading</b> button on the toolbar, then click the panel's
-        <b>Auto trade: OFF</b> button so it turns green and says ON. On a live account, confirm once.</li>
+        <b>Auto trade: OFF</b> button so it turns green and says ON. On a live account, say Yes when MT5 asks.</li>
       <li><b>Keep it running:</b> the PC on, MT5 open, the chart open, and Windows set not to sleep (Settings › System › Power &amp;
         sleep). Gold Signals doesn't need to be running for the pushes or the trades. Use <b>one PC</b> only (see part 5).</li>
     </ol>
@@ -772,19 +806,20 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
         signal twice but trades it only once.</li>
       <li><b>Run the EA on one PC, in one MT5, only.</b> Two MT5s logged into the same account (for example this PC and an MQL5 VPS)
         would both trade every signal.</li>
-      <li><b>Gold Signals says the EA isn't on a chart:</b> MT5 or the chart is closed, or the EA was removed. While it runs, the EA
-        tells Gold Signals it's there every 10 seconds.</li>
+      <li><b>Gold Signals says the EA isn't on a chart:</b> MT5 or the chart is closed, the EA was removed, or
+        MT5 isn't logged into an account (the EA writes no status then). While it runs, the EA tells Gold Signals it's there
+        every 10 seconds.</li>
     </ul>`;
 }
 
 function renderEaGuide(force = false) {
   const z = S.zone_ea;
-  const key = JSON.stringify([z && [z.problem, z.account, z.demo, z.auto, z.installed], eaInstalling, eaInstallNote]);
+  const key = JSON.stringify([z && [z.problem, z.account, z.demo, z.auto, z.algo, z.fresh, z.installed], eaInstalling, eaInstallNote]);
   if (!force && key === lastEaGuideKey) return;
   lastEaGuideKey = key;
   const scroll = $("ea-guide-scroll") ? $("ea-guide-scroll").scrollTop : 0; // re-drawing keeps the reader's place
   $("sheet").innerHTML = `${head("GoldZoneSignals guide")}
-    <div class="ea-status ${z && !z.problem ? "ok" : ""}">${eaStatusText()}</div>
+    <div class="ea-status ${z && !z.problem && !eaAlgoOff() ? "ok" : ""}">${eaStatusText()}</div>
     <div class="scroll ea-guide selectable" id="ea-guide-scroll">${eaGuideHtml()}</div>
     <div class="row"><a data-action="back-to-guide">‹ Getting started</a><button class="btn primary" data-action="close">Close</button></div>`;
   if (scroll) $("ea-guide-scroll").scrollTop = scroll;
@@ -1107,6 +1142,7 @@ async function refresh() {
   if (sheet === "review") renderReview();
   if (sheet === "guide") renderGuide();
   if (sheet === "ea-guide") renderEaGuide();
+  if (sheet === "settings") updateSettingsEa();
 }
 
 async function start() {

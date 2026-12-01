@@ -62,6 +62,7 @@ class Bridge:
         self._compile_ea = compile_ea or compile_with_metaeditor
         self._ea_installs: list = []
         self._ea_installs_at: float | None = None  # time.monotonic() of the last look
+        self._ea_status = None  # the last good read of the EA's status file (kept while MT5 has it busy)
         self._ea_installing = threading.Lock()  # one install at a time (double clicks)
         self._ensure_config()
         self._toaster = toaster
@@ -297,7 +298,8 @@ class Bridge:
     def _zone_ea(self) -> dict:
         """The GoldZoneSignals EA as the page shows it: its status file's summary, and whether it's installed."""
         try:
-            summary = status_summary(read_status(self._ea_appdata), datetime.now(UTC))
+            self._ea_status = read_status(self._ea_appdata, previous=self._ea_status)
+            summary = status_summary(self._ea_status, datetime.now(UTC))
             summary["installed"] = ea_installed(self._mt5_installs())
             return summary
         except Exception:  # the EA's part must never break the window's state
@@ -428,7 +430,7 @@ class Bridge:
             "backup_done": s["backup"]["last_at"] is not None,
             "dismissed": dismissed,
             # "Phone alerts from the EA" (optional), ticked from the EA's status file where it can be
-            "ea_installed": ea["installed"],
+            "ea_installed": ea["installed"] or ea["seen"],  # seen running: installed some other way (by hand, portable)
             "ea_push_ready": ea["push_ready"],
             "ea_attached": ea["fresh"],
             "ea_push_arrived": ea_push_arrived,

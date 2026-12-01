@@ -208,3 +208,4 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .push .two > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pushtext { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--ink); background: var(--sunken); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; }
 .pushtext.inline { display: inline; padding: 1px 5px; border-radius: 4px; }
+.setlist .bad, .ea-status .bad { color: var(--loss); }

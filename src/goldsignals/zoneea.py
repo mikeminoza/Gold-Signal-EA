@@ -27,7 +27,7 @@ FRESH_SECONDS = 60  # the EA writes every 10 s, so a file older than this means 
 COMPILE_TIMEOUT = 120  # seconds
 
 NOT_SEEN = "The EA hasn't run yet: attach GoldZoneSignals to an XAUUSD chart."
-STALE = "The EA isn't on a chart (last seen {n} min ago)."
+STALE = "The EA isn't on a chart (last seen {ago} ago)."
 PUSH_OFF = "Push notifications are off in MT5: Tools › Options › Notifications."
 NO_MQID = "MT5 has no MetaQuotes ID: paste it in Tools › Options › Notifications."
 NO_MT5 = "MetaTrader 5 isn't installed on this PC (no data folder under %APPDATA%\\MetaQuotes\\Terminal)."
@@ -75,12 +75,19 @@ def _flag(text: str) -> bool:
     return text == "1"
 
 
-def read_status(appdata: Path) -> EaStatus | None:
-    """The EA's last status, or None when there's no usable file (missing, unreadable, another version, cut short,
-    or a key missing or garbled). Never raises."""
+def read_status(appdata: Path, previous: EaStatus | None = None) -> EaStatus | None:
+    """The EA's last status, or None when there's no usable file (missing, another version, cut short, or a key
+    missing or garbled). When the file is there but can't be opened right now (MT5 swapping in the new one: a sharing
+    violation), it's `previous`, the last good status, so the EA doesn't flicker to "not seen". Never raises."""
     path = common_files(appdata) / "GoldSignals" / "ea.txt"
     try:
-        text = path.read_bytes().decode("utf-8-sig")
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:  # PermissionError and the like: the file is busy, not gone
+        return previous
+    try:
+        text = raw.decode("utf-8-sig")
         values: dict[str, str] = {}
         for line in text.splitlines():  # \r\n, \n, even \r\r\n
             key, sep, value = line.partition("=")
@@ -100,8 +107,19 @@ def read_status(appdata: Path) -> EaStatus | None:
             auto=_flag(values["auto"]),
             last_signal=_utc(values["last_signal_utc"]) if values["last_signal_utc"] else None,
         )
-    except (OSError, ValueError):  # ValueError covers bad UTF-8, times and flags
+    except ValueError:  # bad UTF-8, times and flags
         return None
+
+
+def _ago(minutes: int) -> str:
+    """12 min, 3 hours, 2 days."""
+    if minutes < 60:
+        return f"{minutes} min"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hour{'' if hours == 1 else 's'}"
+    days = hours // 24
+    return f"{days} day{'' if days == 1 else 's'}"
 
 
 def status_summary(st: EaStatus | None, now: datetime) -> dict:
@@ -114,7 +132,7 @@ def status_summary(st: EaStatus | None, now: datetime) -> dict:
     fresh = 0 <= age <= FRESH_SECONDS
     age_minutes = max(0, int(age // 60))
     if not fresh:
-        problem = STALE.format(n=age_minutes)
+        problem = STALE.format(ago=_ago(age_minutes))
     elif not st.push:
         problem = PUSH_OFF
     elif not st.mqid:
@@ -137,7 +155,8 @@ class Mt5Install:
 
 def find_installs(appdata: Path) -> list[Mt5Install]:
     """Every MT5 data folder on this PC. Each one's origin.txt (UTF-16) names the program folder it belongs to, where
-    MetaEditor64.exe is. Folders without a readable origin.txt (like Common) aren't installs."""
+    MetaEditor64.exe is. Skipped, as not MT5 installs: folders without a readable origin.txt (like Common), MT4's
+    (they share this folder but have MQL4, not MQL5), and ones whose program folder is gone (uninstalled or moved)."""
     root = appdata / "MetaQuotes" / "Terminal"
     try:
         folders = sorted(p for p in root.iterdir() if p.is_dir())
@@ -148,13 +167,15 @@ def find_installs(appdata: Path) -> list[Mt5Install]:
         if folder.name.lower() == "common":
             continue
         try:
+            if not (folder / "MQL5").is_dir():
+                continue
             program = (folder / "origin.txt").read_text(encoding="utf-16").strip().strip("\x00").strip()
+            if not program or not Path(program).is_dir():
+                continue
+            editor = Path(program) / "MetaEditor64.exe"
+            installs.append(Mt5Install(folder, editor if editor.is_file() else None))
         except (OSError, ValueError):  # missing, locked, or not UTF-16
             continue
-        if not program:
-            continue
-        editor = Path(program) / "MetaEditor64.exe"
-        installs.append(Mt5Install(folder, editor if editor.is_file() else None))
     return installs
 
 
@@ -175,11 +196,22 @@ def metaeditor_command(metaeditor: Path, mq5: Path, log: Path) -> str:
     return f'"{metaeditor}" /compile:"{mq5}" /log:"{log}"'
 
 
+def _mtime(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def compile_with_metaeditor(metaeditor: Path, mq5: Path) -> tuple[bool, str]:
-    """Compile `mq5` with MetaEditor's command line, hidden. Ok only when its log's Result line says 0 errors and the
-    .ex5 is there; otherwise the log's error lines (paths shortened to the EA's folder). Never starts the terminal."""
+    """Compile `mq5` with MetaEditor's command line, hidden. Ok when its log's Result line says 0 errors and the .ex5
+    is there. A MetaEditor in another language writes no English "Result:" line: then it's ok when this run wrote
+    the .ex5 (its time moved forward) and the log has no error lines. Otherwise the log's error lines (paths shortened
+    to the EA's folder). Never starts the terminal."""
     if not metaeditor.name.lower().startswith("metaeditor"):
         return False, f"Not MetaEditor: {metaeditor.name}"
+    ex5 = mq5.with_suffix(".ex5")
+    ex5_before = _mtime(ex5)
     with tempfile.TemporaryDirectory(prefix="goldsignals-compile-", ignore_cleanup_errors=True) as tmp:
         log = Path(tmp) / "compile.log"
         try:
@@ -198,11 +230,15 @@ def compile_with_metaeditor(metaeditor: Path, mq5: Path) -> tuple[bool, str]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     result = next((line for line in reversed(lines) if line.startswith("Result:")), None)
     errors = re.search(r"(\d+)\s+error", result or "")
-    if errors and errors.group(1) == "0" and mq5.with_suffix(".ex5").is_file():
+    if errors and errors.group(1) == "0" and ex5.is_file():
         return True, ""
     prefix = str(mq5.parent) + os.sep
     problems = [line.replace(prefix, "") for line in lines if re.search(r"\berror\b", line, re.IGNORECASE)
                 and not line.startswith("Result:")][:20]
+    ex5_after = _mtime(ex5)
+    wrote_ex5 = ex5_after is not None and (ex5_before is None or ex5_after > ex5_before)
+    if result is None and wrote_ex5 and not problems:
+        return True, ""
     if problems:
         return False, "\n".join(problems)
     if result is None:
@@ -234,23 +270,31 @@ def _install_one(inst: Mt5Install, source: Path, compile) -> tuple[bool, str]:
 
 
 def install_ea(installs: list[Mt5Install], source: Path = EA_SOURCE, compile=compile_with_metaeditor) -> dict:
-    """Copy the EA into every install's MQL5\\Experts and compile it there. One result per data folder; `ok` only
-    when every folder worked (so at least one did), else `error` says what went wrong."""
+    """Copy the EA into every install's MQL5\\Experts and compile it there. One result per data folder. An install
+    without MetaEditor64.exe can't compile it, so it's `skipped` (nothing copied), not a failure. `ok` when at least
+    one folder was installed and none of the others failed; else `error` says what went wrong."""
     if not installs:
         return {"ok": False, "results": [], "error": NO_MT5}
     if not (source / f"{EA_NAME}.mq5").is_file():
         return {"ok": False, "results": [], "error": f"The EA's source is missing: {source / f'{EA_NAME}.mq5'}"}
     results = []
     for inst in installs:
+        if inst.metaeditor is None:
+            results.append({"folder": str(inst.data_dir), "ok": False, "error": NO_METAEDITOR, "skipped": True})
+            continue
         ok, error = _install_one(inst, source, compile)
-        results.append({"folder": str(inst.data_dir), "ok": ok, "error": error})
-    failed = [r for r in results if not r["ok"]]
-    if not failed:
+        results.append({"folder": str(inst.data_dir), "ok": ok, "error": error, "skipped": False})
+    tried = [r for r in results if not r["skipped"]]
+    failed = [r for r in tried if not r["ok"]]
+    if tried and not failed:
         return {"ok": True, "results": results, "error": None}
-    if len(results) == 1:
+    if not tried:
+        error = NO_METAEDITOR if len(results) == 1 else (
+            f"None of the {len(results)} MT5 installs on this PC has MetaEditor64.exe, so the EA can't be compiled here.")
+    elif len(tried) == 1:
         error = failed[0]["error"]
     else:
-        error = (f"The EA didn't install in {len(failed)} of {len(results)} MT5 data folders "
+        error = (f"The EA didn't install in {len(failed)} of {len(tried)} MT5 data folders "
                  f"({Path(failed[0]['folder']).name}: {failed[0]['error']}).")
     return {"ok": False, "results": results, "error": error}
 

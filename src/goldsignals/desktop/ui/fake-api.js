@@ -66,7 +66,7 @@
       open_exports: () => ok(), set_start_with_windows: () => ok(),
       set_guide_dismissed: () => ok(),
       install_zone_ea: () => later({ ok: true, error: null,
-        results: [{ folder: String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`, ok: true, error: "" }] }, 1200),
+        results: [{ folder: String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`, ok: true, error: "", skipped: false }] }, 1200),
       set_ea_push_arrived: () => ok(),
       backup_now: () => ok({ path: "...\GoldSignals-backup.zip" }), set_backup_dir: () => ok(), open_backups: () => ok(),
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),

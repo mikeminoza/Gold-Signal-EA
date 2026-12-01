@@ -403,10 +403,34 @@ def test_zone_ea_status_and_guide(tmp_path):
     assert ea["fresh"] and ea["push_ready"] and ea["problem"] is None and ea["account"] == "87654321"
     g = s["guide"]
     assert g["ea_attached"] and g["ea_push_ready"]
-    assert not g["ea_installed"] and not g["ea_push_arrived"] and not g["ea_auto"]
+    assert not ea["installed"] and g["ea_installed"]  # seen running, so installed some other way (by hand)
+    assert not g["ea_push_arrived"] and not g["ea_auto"]
 
     assert b.set_ea_push_arrived() == {"ok": True}
     assert b.state()["guide"]["ea_push_arrived"] is True
+
+
+def test_busy_status_file_keeps_the_last_good_status(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    status = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "ea.txt"
+    status.parent.mkdir(parents=True)
+    status.write_bytes(EA_STATUS.format(now=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")).encode())
+    b, _ = bridge(tmp_path)
+    assert b.state()["zone_ea"]["fresh"] is True
+    real_read = Path.read_bytes
+
+    def busy(self):  # MT5 is swapping in the new file: a sharing violation
+        if self.name == "ea.txt":
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", busy)
+    ea = b.state()["zone_ea"]
+    assert ea["seen"] and ea["fresh"] and ea["problem"] is None
+    monkeypatch.setattr(Path, "read_bytes", real_read)
+    status.unlink()
+    assert b.state()["zone_ea"]["seen"] is False  # really gone
 
 
 def test_install_zone_ea_through_the_bridge(tmp_path):
@@ -414,7 +438,7 @@ def test_install_zone_ea_through_the_bridge(tmp_path):
     program.mkdir()
     (program / "MetaEditor64.exe").write_bytes(b"")
     data = tmp_path / "MetaQuotes" / "Terminal" / "ABC123"
-    data.mkdir(parents=True)
+    (data / "MQL5").mkdir(parents=True)
     (data / "origin.txt").write_text(str(program), encoding="utf-16")
     compiled = []
 

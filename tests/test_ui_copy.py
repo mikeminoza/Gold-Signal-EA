@@ -36,6 +36,12 @@ def test_ea_guide_states_the_strategy_and_its_result():
         "Phone alerts from the EA", "GoldZoneSignals guide", "What the strategy is", "Set it up, step by step",
         "The settings", "What each push means", "Troubleshooting", "Install the EA in MT5", "Open the guide",
         "It arrived", "Full guide",
+        # the review's wording
+        "body covers the body of the candle before it", "A Yes is remembered",
+        "No leaves Auto trade off, and it asks again next time",
+        "as long as the EA stays on the chart, MT5 stays open and Algo Trading is on",
+        "Auto trade is on but Algo Trading is off in MT5: it can't trade or manage trades.",
+        "MT5 isn't logged into an account (the EA writes no status then)",
     ]
     missing = [text for text in pinned if text not in js]
     assert missing == []
@@ -62,4 +68,20 @@ def test_page_calls_only_what_the_bridge_and_the_preview_offer():
     assert [name for name in sorted(called) if f"{name}:" not in fake] == []  # and the dev preview has it
     for action in ("ea-guide", "ea-install", "ea-arrived"):
         assert f'"{action}"' in js
-    assert '"ea-guide"' in fake and "zone_ea:" in fake
+    assert '"ea-guide"' in fake and "ea_attached:" in fake and "zone_ea," in fake
+
+
+def test_push_examples_use_the_eas_own_words():
+    js = read("app.js")
+    root = Path(__file__).resolve().parents[1] / "mql5"
+    ea = (root / "GoldZoneSignals.mq5").read_text(encoding="utf-8")
+    trade = (root / "GoldZoneSignals" / "Trade.mqh").read_text(encoding="utf-8")
+    # the signal push carries its TP, as the guide's example shows
+    assert '"TP open"' in ea and '"TP1 "' in ea and "SL %s, %s. %s %s + %s %s" in ea
+    assert "EA: Gold buy now @ 4180.50-4170.50, SL 4168.50, TP open. H1 RBR + M15 bullish engulfing" in js
+    # each skip reason the guide quotes is the EA's own text
+    for why in ["no price from the broker", "the price is already past the SL", "check the Auto trade inputs: ",
+                "the order failed: ", "Algo Trading is off in MT5 (the toolbar button)",
+                "the max lot must be above 0", "the smallest lot, %s, is over the max lot %s"]:
+        assert why in trade, why
+        assert why.replace("%s", "{}").format("0.10", "0.05") in js, why
