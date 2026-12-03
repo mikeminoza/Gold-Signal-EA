@@ -313,6 +313,17 @@ def test_a_market_entry_whose_reply_was_lost_is_found_before_it_is_called_too_la
     assert "min after the post" not in trade
 
 
+def test_the_readme_says_the_copier_trades_the_setup_of_the_ea_in_use():  # final review M6
+    readme = (MQL.parent / "README.md").read_text(encoding="utf-8")
+    start = readme.index("## Trading the group's own signals: the GoldGroupCopier EA")
+    section = readme[start:readme.index("\n## ", start + 1)]
+    assert "the way that did best under Results" not in section
+    assert "the setup of the group's EA in use" in section and "within 5 minutes of the post" in section
+    edit = section[section.index("**An edit before the fill:**"):]
+    edit = edit[:edit.index("\n- ")]
+    assert "skipped" in edit  # under the market entry an edit can't wait an hour as a limit can
+
+
 def test_the_copier_checks_use_the_apps_group_keys():
     checks = (MQL / "GoldGroupCopierChecks.mq5").read_text(encoding="utf-8")
     pairs = re.findall(r'GroupKey\("([^"]*)"\) == "([0-9A-F]{8})"', checks)

@@ -343,7 +343,8 @@ and attach it again. An EA whose copy in MT5 isn't this app's version always sho
 nothing on its own. An EA built from prices can't copy the group: the GoldZoneSignals EA above tried and matched its
 calls only by chance. So the copier takes the signals straight from the app.
 
-It trades them **the way that did best under Results**, not with the group's own exits:
+It trades them **the setup of the group's EA in use** (one of the four ways above, from the EA page), not with the
+group's own exits. Every group's EA starts with today's way:
 - **Entry:** a limit at the first price of the range (the top of a buy range, the bottom of a sell range). If the
   price is already there or better, it fills at the market. If the price is already past the SL, the signal is
   skipped.
@@ -355,14 +356,20 @@ It trades them **the way that did best under Results**, not with the group's own
   **24 hours after the post**.
 - **The group's messages are ignored:** "TP hit", "close half", "close all" and "move SL".
 
-On the group's May–Nov 2026 signals, months these exits weren't picked from, this won 55% for +2,365 pips. The
+The other ways change the entry or the exits. **At the market:** it enters at the market price when it reads the
+signal, only **within 5 minutes of the post** (later, or past the SL, the signal is skipped), and the risk is from that
+price to the SL. **All at 1x:** no half step; the TP is at 1× the risk.
+
+On the group's May–Nov 2026 signals, months these exits weren't picked from, today's way won 55% for +2,365 pips. The
 group's own exits lost 648 pips on the same signals. Past results don't promise future ones.
 
 **How it gets the signals:** while Gold Signals runs in **Live** mode, it writes the group's signals from the last 26
 hours to `Common\Files\GoldSignals\group_signals.csv`. It updates the file within 2 seconds of a change and rewrites
 it every 30 seconds anyway, and the EA reads it every second. Practice signals are never written.
 - **An edit before the fill:** if the group changes a signal's entry or SL, or you fix its reading, the copier
-  deletes the waiting limit and places the new one. Once filled, a trade keeps its own levels.
+  deletes the waiting limit and places the new one. At the market nothing waits: a signal not placed yet is placed
+  with the new numbers only within 5 minutes of the post, and is skipped after that. Once filled, a trade keeps its
+  own levels.
 - **Cancelled:** a signal the group deletes, or one you mark **I didn't take it**, has its waiting limit deleted.
 - **Placed from the app:** the copier never places a signal you placed with **Place in MT5**. Place in MT5 refuses a
   signal the copier has waiting or open, so nothing is traded twice.
