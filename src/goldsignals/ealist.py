@@ -27,6 +27,7 @@ class InUse:
 
 
 def rows(conn: sqlite3.Connection) -> list[dict]:
+    """The list, in the order added. A saved entry that isn't a row (a damaged list) is skipped."""
     raw = get_setting(conn, EA_LIST)
     if not raw:
         return []
@@ -34,7 +35,7 @@ def rows(conn: sqlite3.Connection) -> list[dict]:
         data = json.loads(raw)
     except ValueError:
         return []
-    return data if isinstance(data, list) else []
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
 
 
 def _save(conn: sqlite3.Connection, items: list[dict]) -> None:

@@ -38,4 +38,5 @@ def test_the_most_pips_wins_and_a_tie_goes_to_the_earlier_way():
 def test_a_setup_round_trips_and_unknown_values_are_refused():
     assert Setup.from_dict(TODAY.as_dict()) == TODAY
     assert Setup.from_dict({"entry": "stop", "exits": "half"}) is None
+    assert Setup.from_dict("limit half") is None and Setup.from_dict(None) is None  # a damaged saved row  # final review M3
     assert TODAY.grade_options() == {"style": "limit", "exits": "fixed_r", "half_at": 1.0, "target": 2.0}

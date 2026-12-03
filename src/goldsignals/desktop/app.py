@@ -105,6 +105,7 @@ class Bridge:
         self._copier_state = "none"  # ea_state() for the copier, as of the last look at the installs
         self._copier_status = None  # the last good read of copier.txt
         self._feed = FeedWriter(self._ea_appdata)
+        self._setup_warned = None  # the in-use EA's damaged setup last logged by `_feed_head` (logged once)
         self._copier_trades = CopierTrades(self._ea_appdata)
         self._choice = ChoiceWriter(self._ea_appdata)  # which EA may trade, written for both EAs to read
         # One EA action at a time (Use, Remove, Add, Update the setup, the installs; double clicks): taken without
@@ -456,6 +457,10 @@ class Bridge:
             use = ealist.in_use(self._settings_conn)
             row = ealist.find(self._settings_conn, use.group) if use.kind == "group" and use.group else None
         setup = Setup.from_dict(row.get("setup")) if row else None
+        bad = (use.group, repr(row.get("setup"))) if row is not None and setup is None else None
+        if bad is not None and bad != self._setup_warned:  # a damaged saved row: once, not every 2 s
+            log.warning("the setup saved for group %s's EA can't be read (%s): the copier places nothing", *bad)
+        self._setup_warned = bad
         if row is None or setup is None:
             return FeedHead(str(group), "", None)
         return FeedHead(str(group), use.group, setup)
@@ -587,7 +592,7 @@ class Bridge:
                 rows.append({"kind": "zone", "key": "zone", "name": ZONE_NAME, **state})
             elif r.get("kind") == "group":
                 group, name = r.get("group"), self._row_name(r, read)
-                setup = Setup.from_dict(r.get("setup") or {})
+                setup = Setup.from_dict(r.get("setup"))
                 rows.append({"kind": "group", "key": group, "group": group, "name": name,
                              **{k: r.get(k) for k in SETUP_FIELDS}, "label": setup.label if setup else None,
                              **state, "is_read": group == read["group"]})

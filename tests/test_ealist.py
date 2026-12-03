@@ -50,6 +50,13 @@ def test_rows_keep_the_order_added_and_a_group_is_replaced_in_place(conn):
     assert ealist.find(conn, "-1001")["setup"] == {"entry": "market", "exits": "all1"}
 
 
+def test_a_saved_row_that_isnt_a_row_is_skipped(conn):  # final review M3
+    ealist.ensure(conn, None, NOW)
+    ealist.put_group(conn, ealist.new_group_row("-1001", "A", NOW))
+    set_setting(conn, "ea_list", get_setting(conn, "ea_list").replace("[", '["oops", 5, null, [1], ', 1))
+    assert [r.get("group") for r in ealist.rows(conn)] == [None, "-1001"] and ealist.find(conn, "-1001")["name"] == "A"
+
+
 def test_removing_the_ea_in_use_sets_none_first(conn):
     ealist.ensure(conn, None, NOW)
     ealist.put_group(conn, ealist.new_group_row("-1001", "A", NOW))

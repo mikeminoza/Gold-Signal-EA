@@ -37,6 +37,9 @@ class Setup:
 
     @staticmethod
     def from_dict(d: dict) -> Setup | None:
+        """The setup saved as `as_dict` gave it; None for anything else (a damaged saved row included)."""
+        if not isinstance(d, dict):
+            return None
         entry, exits = d.get("entry"), d.get("exits")
         return Setup(entry, exits) if entry in ENTRIES and exits in EXITS else None
 

@@ -899,6 +899,26 @@ def test_a_row_is_never_named_with_the_title_of_the_reader_being_switched_away_f
     assert b._group_read()["name"] == "A's title" and ealist.find(b._settings_conn, "-1001")["name"] == "A's title"
 
 
+def test_a_bad_saved_row_never_breaks_the_window(tmp_path, caplog):  # final review M3
+    import json
+    from goldsignals.db import set_setting
+
+    b, _ = live_bridge(tmp_path)
+    assert b._install("GoldGroupCopier")["ok"]
+    listed(b, "-1001", "Gold VIP Signals")
+    assert b.use_ea("group", "-1001")["ok"]
+    with b._lock:  # the saved list is damaged: rows that aren't rows, and a setup that isn't one
+        items = ealist.rows(b._settings_conn)
+        items[1]["setup"] = "limit half"
+        set_setting(b._settings_conn, "ea_list", json.dumps(["oops", 5, None, *items]))
+    s = b.state()  # the window keeps refreshing
+    assert [r["key"] for r in s["eas"]["rows"]] == ["zone", "-1001"] and row(b, "-1001")["label"] is None
+    with caplog.at_level("WARNING", logger="goldsignals.desktop.app"):
+        assert b._feed_once() is True
+    assert head(tmp_path).endswith(",-1001,,,")  # a setup it can't read: the copier is told none, so it places nothing
+    assert "-1001" in caplog.text and "setup" in caplog.text
+
+
 def test_practice_mode_pauses_the_copier_with_a_file_that_places_nothing(tmp_path):  # final review I2
     """In Practice the EA in use says "Paused": the copier must be told, or it keeps the last Live file (its limits
     wait their hour, and a signal still in that file can be placed). Practice signals are never written."""
