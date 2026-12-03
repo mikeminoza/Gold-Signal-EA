@@ -43,6 +43,8 @@ input bool   InpTesterUSDST   = true;     // Strategy Tester only: broker adds a
 bool g_tester = false;
 
 #include <Trade\Trade.mqh>
+#define CHOICE_ME "copier"   // this EA in the Gold Signals app's "Which EA trades" switch
+#include "GoldGroupCopier\\Choice.mqh"
 #include "GoldGroupCopier\\Push.mqh"
 #include "GoldGroupCopier\\Feed.mqh"
 #include "GoldGroupCopier\\Trade.mqh"
@@ -84,6 +86,7 @@ int OnInit()
 
    if(!EventSetTimer(1))   // reads the app's file, places and manages trades, sends queued pushes
       PrintFormat("Couldn't start the 1-second timer (error %d): signals won't be placed", GetLastError());
+   AutoChoiceTimer();   // the app's choice before the first push, panel and status
    if(!g_tester)
       StartupPush();
    PanelCreate();
@@ -102,6 +105,7 @@ void OnDeinit(const int reason)
 
 void OnTimer()
 {
+   AutoChoiceTimer();   // the app's choice first: it decides whether this EA may trade
    if(g_startupDue) StartupPush();
    if(!g_tester) FeedRead();
    AutoCopy();
@@ -177,6 +181,8 @@ void StartupPush()
    g_startupDue = login == 0 || !TerminalInfoInteger(TERMINAL_CONNECTED);
    if(g_startupDue || login == g_startupLogin) return;
    g_startupLogin = login;
-   PushQueue("GoldGroupCopier is running on " + AccountLabel() + ", Auto trade " + (AutoIsOn() ? "ON" : "OFF"));
+   bool on = AutoSwitchOn();
+   PushQueue("GoldGroupCopier is running on " + AccountLabel() + ", Auto trade " + (on ? "ON" : "OFF") +
+             (on && !ChoiceAllows() ? ", but " + ChoiceWhy() : ""));
 }
 //+------------------------------------------------------------------+

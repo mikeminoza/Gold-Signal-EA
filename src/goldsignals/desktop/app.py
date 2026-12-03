@@ -29,6 +29,9 @@ from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
 from goldsignals.desktop.results import Results
+from goldsignals.eachoice import CHOICES, ChoiceWriter
+from goldsignals.eachoice import DEFAULT as CHOICE_DEFAULT
+from goldsignals.eachoice import LABELS as CHOICE_LABELS
 from goldsignals.desktop import single
 from goldsignals.desktop.setup import SetupFlow, update_env_file
 from goldsignals.desktop.startup import Startup
@@ -84,6 +87,7 @@ class Bridge:
         self._copier_status = None  # the last good read of copier.txt
         self._feed = FeedWriter(self._ea_appdata)
         self._copier_trades = CopierTrades(self._ea_appdata)
+        self._choice = ChoiceWriter(self._ea_appdata)  # which EA may trade, written for both EAs to read
         self._ea_installing = threading.Lock()  # one add, update or remove at a time (double clicks)
         self._ensure_config()
         self._toaster = toaster
@@ -354,13 +358,39 @@ class Bridge:
             self._mt5_installs()
             summary["install_state"] = self._ea_state
             summary["installed"] = self._ea_state != "none"
+            summary.update(self._choice_fields("zone", self._ea_status, summary))
             return summary
         except Exception:  # the EA's part must never break the window's state
             log.exception("couldn't read the EA's status")
             summary = status_summary(None, datetime.now(UTC))
             summary["install_state"] = "none"
             summary["installed"] = False
+            summary.update(self._choice_fields("zone", None, summary))
             return summary
+
+    # --- which EA trades (Settings' switch, written to ea_choice.txt for both EAs) --------------------------------
+
+    def _ea_choice(self) -> str:
+        """The EA that may trade, as chosen in Settings: "none", "copier" or "zone" (none until one is chosen)."""
+        with self._lock:
+            use = get_setting(self._settings_conn, "ea_choice")
+        return use if use in CHOICES else CHOICE_DEFAULT
+
+    def _choice_fields(self, me: str, st, summary: dict) -> dict:
+        """For an EA's summary: whether it's the one chosen, what it last read from ea_choice.txt (None when its
+        status doesn't say: a version too old to know the switch; "" when it found no file), and `ignores_switch`:
+        it's running, too old to know the switch, with its Auto trade ON, so it trades whatever is chosen."""
+        app_choice = st.values.get("app_choice") if st else None
+        ignores = bool(summary.get("fresh") and summary.get("auto")) and app_choice is None
+        return {"chosen": self._ea_choice() == me, "app_choice": app_choice, "ignores_switch": ignores}
+
+    def _choice_once(self) -> bool:
+        """Keep ea_choice.txt saying the app's choice: written when it's missing or says otherwise. Never raises."""
+        try:
+            return self._choice.ensure(self._ea_choice())
+        except Exception:
+            log.exception("writing the EA choice failed")
+            return False
 
     def _feed_once(self) -> bool:
         """Write the group's signals for the copier when they changed (or every 30 s): only in Live mode, and only once
@@ -376,6 +406,7 @@ class Bridge:
 
     def _feed_forever(self) -> None:
         while not self._closing:
+            self._choice_once()  # also writes it once MT5 appears on this PC, or if someone deleted it
             try:
                 self._feed_once()
             except Exception:
@@ -395,6 +426,7 @@ class Bridge:
         self._mt5_installs()
         summary.update({"install_state": self._copier_state, "installed": self._copier_state != "none",
                         "live": self._mode == "live", "feed": feed})
+        summary.update(self._choice_fields("copier", self._copier_status, summary))
         return summary
 
     def _copier_for(self, message_id) -> dict | None:
@@ -428,6 +460,8 @@ class Bridge:
                   "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
         s["zone_ea"] = self._zone_ea()
         s["copier"] = self._copier()
+        use = self._ea_choice()
+        s["ea_choice"] = {"use": use, "label": CHOICE_LABELS[use], "file_error": self._choice.error}
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None
@@ -569,6 +603,17 @@ class Bridge:
         with self._lock:
             set_setting(self._settings_conn, "guide_dismissed", "1" if on else "0")
         return {"ok": True}
+
+    def set_ea_choice(self, use):
+        """Settings' "Which EA trades": "none", "copier" or "zone". Saved, then written for the EAs right away (the
+        background loop retries if the file can't be written now)."""
+        use = str(use or "")
+        if use not in CHOICES:
+            return {"ok": False, "error": f"Unknown EA choice: {use}"}
+        with self._lock:
+            set_setting(self._settings_conn, "ea_choice", use)
+        self._choice_once()
+        return {"ok": True, "error": None}
 
     def set_ea_push_arrived(self):
         """The guide's "It arrived": the EA's start-up push reached the phone."""

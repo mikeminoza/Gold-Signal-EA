@@ -150,7 +150,8 @@ signal arrives; clicking it opens that signal.
 ### With MetaTrader 5 open
 
 Gold Signals **never opens MT5 by itself**, and **never trades without your confirmation**. The GoldGroupCopier EA
-(below) trades the group's signals only once you switch on its Auto trade button in MT5. When you've opened MT5 and
+(below) trades the group's signals only once you choose it under Settings › Which EA trades and switch on its Auto
+trade button in MT5. When you've opened MT5 and
 logged in, it connects by itself:
 
 - **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
@@ -235,6 +236,8 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
 - **A live account** asks you to confirm, naming the account. A Yes is remembered for that account; a No leaves Auto
   trade off, and it asks again next time.
 - **It needs** MT5's **Algo Trading** button on and "Allow Algo Trading" ticked in the EA's settings.
+- **It also needs** GoldZoneSignals chosen under Settings › **Which EA trades** in Gold Signals (the default is None;
+  see the GoldGroupCopier section below).
 - **Limits** (EA inputs):
   - risk 1% per trade
   - max lot 0.10
@@ -318,6 +321,14 @@ whether it's getting the signals.
 
 **Auto trade** works like GoldZoneSignals': a button on the chart, OFF by default, and a live account asks once. When
 it's off, nothing is placed and waiting limits are deleted; open trades are still managed to the end.
+- **Which EA trades:** Settings › **Which EA trades** picks one: None, GoldGroupCopier or GoldZoneSignals. **The default
+  is None**, so after this update no EA trades until you choose one, once both EAs in MT5 run this version: an
+  older EA ignores the switch, and Settings and the chip say so while its Auto trade is ON. Only the chosen EA trades, and only while its Auto
+  trade button is ON too. The app writes the choice to `Common\Files\GoldSignals\ea_choice.txt`, and each EA reads it
+  every second. Switching an EA off deletes its waiting limits; its open trades are still managed to the end. The chip
+  at the bottom of the main screen ("Trading: …") shows the choice. With the button ON but another EA chosen, the
+  chart's panel says so. Without the file (no Gold Signals on that PC) an EA trades as before. The Strategy Tester
+  ignores the switch.
 - **It needs** MT5's Algo Trading button on, "Allow Algo Trading" ticked, and Gold Signals running in Live mode on the
   same PC.
 - **Limits** (EA inputs): risk 1% per trade, max lot 0.10, the minimum lot only if it risks at most 2%, spread at most

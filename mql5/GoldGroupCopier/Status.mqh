@@ -5,7 +5,7 @@
 //|  rewritten every 10 seconds) and what it did with each signal    |
 //|  (copier_trades.csv, one line added each time).                  |
 //+------------------------------------------------------------------+
-// Uses from the main file: g_tester, UtcNow(), Stamp() and Px(); from Trade.mqh AutoIsOn(), AutoAlgoAllowed(),
+// Uses from the main file: g_tester, UtcNow(), Stamp() and Px(); from Trade.mqh AutoSwitchOn(), AutoAlgoAllowed(),
 // AutoWarn(), AutoLots(), AutoPendingCount() and AutoOpenCount(); g_feedWrittenUtc from Feed.mqh; and AccountIsDemo()
 // from Push.mqh.
 //
@@ -24,6 +24,7 @@
 //   feed_utc=2026-12-01 13:45:08     the app's stamp in the last complete group_signals.csv read, or empty
 //   waiting=1                        the copier's limits waiting
 //   open=0                           the copier's trades open
+//   app_choice=copier                the app's choice the copier last read (Choice.mqh's g_choiceUse), empty: no file
 // It is written to copier.tmp, then moved over copier.txt, so the app never reads a half-written file. Not written in
 // the Strategy Tester, nor before MT5 knows the account.
 //
@@ -36,7 +37,7 @@
 //   closed      closed: TP, SL, at entry, 24 h after the signal, by the broker, or in MT5 by hand
 //   expired     the limit wasn't filled within the hour
 //   cancelled   the limit was deleted: the signal changed or was deleted, marked not taken, Auto trade turned off,
-//               or deleted in MT5
+//               switched off in Gold Signals (another EA chosen), or deleted in MT5
 // In the Strategy Tester the lines go to Common\Files\Tester_copier_trades.csv, emptied when a test starts.
 
 #define STATUS_FOLDER        "GoldSignals"
@@ -99,11 +100,12 @@ void StatusWrite()
       "push=" + StatusBool(TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED) != 0) + STATUS_NL +
       "mqid=" + StatusBool(TerminalInfoInteger(TERMINAL_MQID) != 0) + STATUS_NL +
       "algo=" + StatusBool(AutoAlgoAllowed()) + STATUS_NL +
-      "auto=" + StatusBool(AutoIsOn()) + STATUS_NL +
+      "auto=" + StatusBool(AutoSwitchOn()) + STATUS_NL +
       "last_signal_utc=" + (g_autoLastUtc > 0 ? Stamp(g_autoLastUtc) : "") + STATUS_NL +
       "feed_utc=" + (g_feedWrittenUtc > 0 ? StatusStampSecs(g_feedWrittenUtc) : "") + STATUS_NL +
       "waiting=" + (string)AutoPendingCount() + STATUS_NL +
-      "open=" + (string)AutoOpenCount() + STATUS_NL;
+      "open=" + (string)AutoOpenCount() + STATUS_NL +
+      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL;
 
    FolderCreate(STATUS_FOLDER, FILE_COMMON);   // already there after the first time; a real failure shows at FileOpen
    ResetLastError();

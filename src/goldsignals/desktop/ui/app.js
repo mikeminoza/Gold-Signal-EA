@@ -110,6 +110,7 @@ function renderLeft() {
   const st = S.settings;
   $("settings-summary").textContent = `Risk ${pct(st.risk_pct)} · balance ${st.balance != null ? money(st.balance) : "not set"} · MT5 ${mt5Short()}`;
   $("open-messages").innerHTML = `Messages${n ? `<span class="count">${n}</span>` : ""}`;
+  $("ea-choice-chip").innerHTML = eaChoiceChip();
 }
 
 function mt5Short() {
@@ -844,9 +845,15 @@ function renderSettings(error = "") {
           <button class="toggle ${st.open_tp_target ? "on" : ""}" data-action="toggle-open-tp"></button></div>
       </div>
       <p class="hint">Gold Signals never opens MT5 by itself and never trades without your confirmation. Open MT5 and log in to see live prices and place orders.</p>
+      <div class="sect">Which EA trades</div>
+      <div id="ea-choice-seg">${eaChoiceSeg()}</div>
+      <p class="hint">Only the chosen EA places trades, and only while its Auto trade button in MT5 is ON too. Switching an EA
+        off deletes its waiting limits; its open trades are still managed to the end.</p>
+      <div id="ea-choice-note">${eaChoiceNote()}</div>
       <div class="sect">GoldZoneSignals EA</div>
       <div class="setlist num">
         <div class="it"><span>Status</span><span class="v wrap" id="ea-status-line">${eaStatusText()}</span></div>
+        <div class="it"><span>Trades</span><span class="v wrap" id="ea-trades-line">${eaTradesText(S.zone_ea)}</span></div>
         <div class="it"><span>Installed in MT5</span><span class="v" id="ea-installed">${eaInstalledText()}</span></div>
       </div>
       <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only adds, updates or removes it and reads its status; it never opens MT5. Add and Update first get the newest version from GitHub.</p>
@@ -855,13 +862,14 @@ function renderSettings(error = "") {
       <div class="sect">GoldGroupCopier EA (trades the group's signals)</div>
       <div class="setlist num">
         <div class="it"><span>Status</span><span class="v wrap" id="copier-status-line">${copierStatusText()}</span></div>
+        <div class="it"><span>Trades</span><span class="v wrap" id="copier-trades-line">${eaTradesText(S.copier)}</span></div>
         <div class="it"><span>Installed in MT5</span><span class="v" id="copier-installed">${copierInstalledText()}</span></div>
         <div class="it"><span>Signals sent to it</span><span class="v wrap" id="copier-feed-line">${copierFeedText()}</span></div>
       </div>
       <p class="hint">It places each of the group's signals in MT5 the way they did best under Results: a limit at the first price of
         the range for an hour, their SL, half closed and the SL moved to entry at 1× the risk, the rest at 2× the risk or 24 hours
-        after the post. The group's "close" messages are ignored. Nothing is placed until you click <b>Auto trade</b> on its chart
-        (a live account asks once). Its limits: 1% risk, 0.10 lot at most, 3 trades open or waiting, 5 a day, a 5% daily stop.
+        after the post. The group's "close" messages are ignored. Nothing is placed until it's chosen under Which EA trades and you
+        click <b>Auto trade</b> on its chart (a live account asks once). Its limits: 1% risk, 0.10 lot at most, 3 trades open or waiting, 5 a day, a 5% daily stop.
         It needs Gold Signals running in Live mode on this PC: the app sends it each signal as it reads it.</p>
       <div class="btns" id="copier-buttons">${copierButtons()}</div>
       ${copierNote ? `<div class="hint note">${esc(copierNote)}</div>` : ""}
@@ -1056,7 +1064,7 @@ function eaSteps() {
     { id: "ea-auto", done: g.ea_auto, title: "Auto trade",
       body: `The <b>Auto trade</b> button on the EA's chart panel lets the EA trade its own signals on that MT5 account. It's off until you
         turn it on: first MT5's <b>Algo Trading</b> button, then the panel's button. A live (REAL) account asks you to confirm first;
-        a Yes is remembered for that account.
+        a Yes is remembered for that account. It also trades only while GoldZoneSignals is chosen under Settings › Which EA trades.
         <b>In testing this strategy lost money (−1,235 pips over 75 signals). The limits below are its only brake.</b>
         ${autoLimitsList()}
         Turning it off stops new trades; trades it already opened are still managed to the end, ${MANAGED}.`,
@@ -1240,7 +1248,8 @@ const eaInstalledText = () => {
 // Settings is drawn once (it has inputs being typed in), so the EA's lines and buttons are updated in place as it changes
 let lastSettingsEaKey = "";
 const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons(),
-  copierStatusText(), copierInstalledText(), copierFeedText(), copierButtons()]);
+  copierStatusText(), copierInstalledText(), copierFeedText(), copierButtons(),
+  eaChoiceSeg(), eaChoiceNote(), eaTradesText(S.zone_ea), eaTradesText(S.copier)]);
 function geminiStatusText() {
   const g = S.gemini || {};
   if (!g.configured) return g.waiting ? `Not set up · ${plural(g.waiting, "message")} waiting` : "Not set up";
@@ -1258,6 +1267,37 @@ function updateSettingsEa() {
   $("copier-installed").textContent = copierInstalledText();
   $("copier-feed-line").innerHTML = copierFeedText();
   $("copier-buttons").innerHTML = copierButtons();
+  $("ea-choice-seg").innerHTML = eaChoiceSeg();
+  $("ea-choice-note").innerHTML = eaChoiceNote();
+  $("ea-trades-line").innerHTML = eaTradesText(S.zone_ea);
+  $("copier-trades-line").innerHTML = eaTradesText(S.copier);
+}
+
+/* Which EA trades: Settings' switch. The app writes the choice to ea_choice.txt; each EA trades only when it's the one
+   chosen and its own Auto trade button is ON. */
+
+const EA_CHOICES = [["none", "None"], ["copier", "GoldGroupCopier"], ["zone", "GoldZoneSignals"]];
+const eaChoice = () => (S.ea_choice && S.ea_choice.use) || "none";
+const eaChoiceSeg = () => `<span class="seg">${EA_CHOICES.map(([v, label]) =>
+  `<button class="${eaChoice() === v ? "on" : ""}" data-action="ea-choice" data-use="${v}">${label}</button>`).join("")}</span>`;
+const eaChoiceNote = () => S.ea_choice && S.ea_choice.file_error ? `<div class="hint note">${esc(S.ea_choice.file_error)}</div>` : "";
+// The main screen's chip; it warns when an EA too old to know the switch is trading anyway (its Auto trade is ON)
+function eaChoiceChip() {
+  const old = [[S.zone_ea, "GoldZoneSignals"], [S.copier, "GoldGroupCopier"]].filter(([e]) => e && e.ignores_switch).map(([, n]) => n);
+  return `Trading: ${eaChoice() === "none" ? "no EA" : esc(S.ea_choice.label)}` +
+    (old.length ? ` · <span class="bad">old ${old.join(" and ")} ${old.length === 1 ? "trades" : "trade"} anyway</span>` : "");
+}
+
+// One EA's "Trades" row: whether it's the one chosen, and whether the running EA has picked the choice up
+function eaTradesText(e) {
+  if (!e) return "—";
+  const use = eaChoice();
+  const fix = e.install_state === "old" ? "use Update below" : "remove it from the chart and attach it again";
+  if (e.ignores_switch) return `<span class="bad">Yes, whatever is chosen: this version ignores the switch and its Auto trade is ON · ${fix}</span>`;
+  let text = e.chosen ? "Yes: it's chosen above" : use === "none" ? "No: no EA is chosen above" : `No: ${esc(S.ea_choice.label)} is chosen above`;
+  if (e.seen && e.fresh && e.app_choice == null) text += ` · <span class="bad">this version doesn't know the switch: ${fix}</span>`;
+  else if (e.seen && e.fresh && e.app_choice !== use) text += " · hasn't picked up the change yet";
+  return text;
 }
 
 /* the GoldGroupCopier EA: it places the group's own signals the tested way, from the signals the app writes for it */
@@ -1331,7 +1371,7 @@ async function installCopier() {
     ? `${fetched}${updating ? "Updated" : "Added"} in ${plural(installed, "MT5 folder")}. ` +
       (updating ? "If it's on a chart, remove it from the chart and attach it again to run the new version."
         : "In MT5, open an XAUUSD chart, drag GoldGroupCopier from the Navigator's Expert Advisors onto it, tick \"Allow Algo Trading\", " +
-          "then click Auto trade on the chart when you want it to trade. Try a demo account first.")
+          "then choose it under Which EA trades and click Auto trade on the chart when you want it to trade. Try a demo account first.")
     : `${fetched}${r.error || "The copier couldn't be installed."}`);
 }
 
@@ -1849,6 +1889,11 @@ document.addEventListener("click", async (e) => {
       await api.set_bring_to_front(!S.settings.bring_to_front);
       await refresh();
       return renderSettings();
+    }
+    case "ea-choice": {
+      const r = await api.set_ea_choice(t.dataset.use);
+      await refresh();
+      return renderSettings(r.ok ? "" : r.error);
     }
     case "toggle-open-tp": {
       await api.set_open_tp_target(!S.settings.open_tp_target);

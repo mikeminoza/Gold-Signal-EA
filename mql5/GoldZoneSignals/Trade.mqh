@@ -6,7 +6,8 @@
 //|  restarts: half close and SL to entry at +$12, close at 17:00.   |
 //+------------------------------------------------------------------+
 // Uses from the main file: the "Auto trade" inputs, InpHalfAt, InpCloseAt, InpCloseUTC, g_tester, g_lastTrigger,
-// UtcNow(), GmtOffset(), Px() and Pips(); and PushQueue(), AccountIsDemo() and AccountLabel() from Push.mqh.
+// UtcNow(), GmtOffset(), Px() and Pips(); ChoiceRead(), ChoiceAllows(), ChoiceKnown() and ChoiceWhy() from Choice.mqh; and
+// PushQueue(), AccountIsDemo() and AccountLabel() from Push.mqh.
 //
 // Its state lives in MT5's global variables (F3), shared by every chart in this terminal. <acct> is the login and a
 // short hash of the server, so the same login at another broker never shares them:
@@ -322,13 +323,32 @@ bool AutoEntryMagic(long positionId, long &magic)
 //+------------------------------------------------------------------+
 //| The switch                                                       |
 //+------------------------------------------------------------------+
-// ON only when GZS_AUTO_<acct> is 1 and, on a live account, its confirmation was accepted. Never in the tester.
-bool AutoIsOn()
+// The chart's button: ON when GZS_AUTO_<acct> is 1 and, on a live account, its confirmation was accepted. Never in
+// the tester.
+bool AutoSwitchOn()
 {
    if(g_tester || !AutoLoggedIn()) return false;
    string key = AutoName("AUTO");
    if(!GlobalVariableCheck(key) || GlobalVariableGet(key) < 0.5) return false;
    return AccountIsDemo() || GlobalVariableCheck(AutoName("LIVEOK"));
+}
+
+// Auto trade: the button is ON and the Gold Signals app lets this EA trade (Choice.mqh). The tester ignores the app.
+bool AutoIsOn() { return AutoSwitchOn() && (g_tester || ChoiceAllows()); }
+
+// First in OnTimer, live only: reads the app's choice. While the button is ON but the app has chosen another EA (or
+// none), this EA's pending orders are deleted (its entries are at the market, so there are normally none); its open
+// trades are still managed to the end.
+void AutoChoiceTimer()
+{
+   if(g_tester) return;
+   bool before = ChoiceAllows();
+   ChoiceRead();
+   if(ChoiceAllows() || !ChoiceKnown() || !AutoSwitchOn()) return;   // not read yet: hold, delete nothing
+   if(before)
+      PrintFormat("Auto trade: switched off in Gold Signals (%s): no new trades; trades already open are still managed",
+                  ChoiceWhy());
+   AutoDeletePending();   // a refused delete is tried again next second
 }
 
 bool AutoInputsOk(string &why)
@@ -566,8 +586,8 @@ double AutoLot(int dir, double price, double sl, string &why)
 
 int AutoTry(int dir, double entry, double sl, long sigId, string &why, string &opened)
 {
-   // 1. Auto is on (with usable inputs)
-   if(!AutoIsOn()) { why = AUTO_OFF; return AUTO_NOT; }
+   // 1. Auto is on (and this EA is the one chosen in the app), with usable inputs
+   if(!AutoIsOn()) { why = AutoSwitchOn() ? ChoiceWhy() : AUTO_OFF; return AUTO_NOT; }
    if(!AutoInputsOk(why)) return AUTO_NOT;
    // 2. Algo trading is allowed
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) { why = "Algo Trading is off in MT5 (the toolbar button)"; return AUTO_NOT; }

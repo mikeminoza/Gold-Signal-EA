@@ -121,6 +121,8 @@ string   g_csv = "";
 const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
 
 #include <Trade\Trade.mqh>
+#define CHOICE_ME "zone"   // this EA in the Gold Signals app's "Which EA trades" switch
+#include "GoldZoneSignals\\Choice.mqh"
 #include "GoldZoneSignals\\Push.mqh"
 #include "GoldZoneSignals\\Trade.mqh"
 #include "GoldZoneSignals\\Panel.mqh"
@@ -166,6 +168,7 @@ int OnInit()
 
    if(!EventSetTimer(1))   // sends queued pushes
       PrintFormat("Couldn't start the 1-second timer (error %d): pushes won't be sent", GetLastError());
+   AutoChoiceTimer();   // the app's choice before the first push, panel and status
    if(!g_tester)
       StartupPush();
    PanelCreate();
@@ -184,6 +187,7 @@ void OnDeinit(const int reason)
 
 void OnTimer()
 {
+   AutoChoiceTimer();   // the app's choice first: it decides whether this EA may trade
    if(g_startupDue) StartupPush();
    AutoManage();
    PushPump();
@@ -737,7 +741,9 @@ void StartupPush()
    g_startupDue = login == 0 || !TerminalInfoInteger(TERMINAL_CONNECTED);
    if(g_startupDue || login == g_startupLogin) return;
    g_startupLogin = login;
-   PushQueue("GoldZoneSignals is running on " + AccountLabel() + ", Auto trade " + (AutoIsOn() ? "ON" : "OFF"));
+   bool on = AutoSwitchOn();
+   PushQueue("GoldZoneSignals is running on " + AccountLabel() + ", Auto trade " + (on ? "ON" : "OFF") +
+             (on && !ChoiceAllows() ? ", but " + ChoiceWhy() : ""));
 }
 
 void Log(string line)

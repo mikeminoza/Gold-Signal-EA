@@ -587,3 +587,92 @@ def test_place_in_mt5_waits_while_the_copier_has_the_trade(tmp_path):
     with trades.open("a") as f:
         f.write("2026-12-03 10:41:00,1,87654321,expired,123456,0.05,2650.00,not filled within 60 min of the signal\n")
     assert b.prepare_order(1)["ok"] is True
+
+
+# --- Which EA trades: the app's switch (eachoice.py) -------------------------------------------------------------
+
+
+def status_dir(tmp_path):
+    d = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def test_ea_choice_defaults_to_none_and_is_written(tmp_path):
+    from goldsignals.eachoice import read_choice_file
+
+    b, _ = bridge(tmp_path)
+    assert b.state()["ea_choice"] == {"use": "none", "label": "No EA", "file_error": None}
+    b._choice_once()
+    assert read_choice_file(tmp_path) is None  # no MT5 on this "PC": nothing written, no error
+    (tmp_path / "MetaQuotes" / "Terminal" / "Common").mkdir(parents=True)
+    b._choice_once()
+    assert read_choice_file(tmp_path) == "none"
+
+
+def test_ea_choice_is_saved_and_survives_a_restart(tmp_path):
+    from goldsignals.eachoice import read_choice_file
+
+    (tmp_path / "MetaQuotes" / "Terminal" / "Common").mkdir(parents=True)
+    b, _ = bridge(tmp_path)
+    assert b.set_ea_choice("copier") == {"ok": True, "error": None}
+    assert read_choice_file(tmp_path) == "copier"
+    again, _ = bridge(tmp_path)
+    assert again.state()["ea_choice"]["use"] == "copier"
+    assert again.state()["ea_choice"]["label"] == "GoldGroupCopier"
+
+
+def test_unknown_ea_choice_is_refused(tmp_path):
+    b, _ = bridge(tmp_path)
+    r = b.set_ea_choice("both")
+    assert r["ok"] is False and "both" in r["error"]
+    assert b.state()["ea_choice"]["use"] == "none"
+
+
+def test_each_ea_says_whether_it_is_chosen(tmp_path):
+    b, _ = bridge(tmp_path)
+    b.set_ea_choice("zone")
+    s = b.state()
+    assert s["zone_ea"]["chosen"] is True and s["copier"]["chosen"] is False
+    b.set_ea_choice("none")
+    s = b.state()
+    assert s["zone_ea"]["chosen"] is False and s["copier"]["chosen"] is False
+
+
+def test_an_ea_too_old_for_the_switch_reports_no_app_choice(tmp_path):
+    from datetime import UTC, datetime
+
+    b, _ = bridge(tmp_path)
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    zone, copier = status_dir(tmp_path) / "ea.txt", status_dir(tmp_path) / "copier.txt"
+    zone.write_bytes(EA_STATUS.format(now=now).encode())
+    assert b.state()["zone_ea"]["app_choice"] is None  # running, but doesn't know the switch
+    zone.write_bytes((EA_STATUS.format(now=now) + "app_choice=zone\r\n").encode())
+    assert b.state()["zone_ea"]["app_choice"] == "zone"
+    zone.write_bytes((EA_STATUS.format(now=now) + "app_choice=\r\n").encode())
+    assert b.state()["zone_ea"]["app_choice"] == ""  # knows the switch, found no file
+    copier.write_bytes((EA_STATUS.format(now=now) + "app_choice=copier\r\n").encode())
+    assert b.state()["copier"]["app_choice"] == "copier"
+
+
+def test_an_old_ea_with_auto_trade_on_is_flagged_as_ignoring_the_switch(tmp_path):
+    """A running EA too old to know the switch trades whatever is chosen once its Auto trade is ON: the app must say
+    so, not show it as off."""
+    from datetime import UTC, datetime, timedelta
+
+    b, _ = bridge(tmp_path)
+    now = datetime.now(UTC)
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    zone = status_dir(tmp_path) / "ea.txt"
+    old_on = EA_STATUS.format(now=stamp).replace("auto=0", "auto=1")
+    zone.write_bytes(old_on.encode())
+    s = b.state()
+    assert s["zone_ea"]["ignores_switch"] is True  # trading although "none" is chosen
+    assert s["copier"]["ignores_switch"] is False  # not running at all
+    zone.write_bytes(EA_STATUS.format(now=stamp).encode())  # old, but its Auto trade is OFF: it can't trade
+    assert b.state()["zone_ea"]["ignores_switch"] is False
+    zone.write_bytes((old_on + "app_choice=none\r\n").encode())  # this version obeys the switch
+    assert b.state()["zone_ea"]["ignores_switch"] is False
+    an_hour_ago = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    zone.write_bytes(EA_STATUS.format(now=an_hour_ago).replace("auto=0", "auto=1").encode())  # not running now
+    assert b.state()["zone_ea"]["ignores_switch"] is False

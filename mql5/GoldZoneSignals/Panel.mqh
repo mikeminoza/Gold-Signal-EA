@@ -5,7 +5,7 @@
 //+------------------------------------------------------------------+
 // Uses from the main file: g_tester, g_zones, g_zoneBar, g_bias, g_open, g_day, g_dayCount, g_lastSignalUtc,
 // g_lastSignalDir, g_check, g_checkUtc, InpPush, the session inputs, InpMaxPerDay, InpTriggerTF, InpStructureTF,
-// UtcNow(), InSession(), LocalOffset(), LocalHm(), TfName(), BiasName() and Stamp(); from Trade.mqh AutoIsOn(),
+// UtcNow(), InSession(), LocalOffset(), LocalHm(), TfName(), BiasName() and Stamp(); from Trade.mqh AutoSwitchOn(),
 // AutoSetOn(), AutoAlgoAllowed(), AutoToday(), AutoDailyStopHit(), AutoLastResult() and AutoMoney(); and
 // AccountIsDemo() and AccountLabel() from Push.mqh.
 //
@@ -126,8 +126,10 @@ void PanelBuild(bool on)
    TimeToStruct(utc, d);
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
 
-   // Auto trade is ON but MT5 won't let the EA trade
-   if(on && !AutoAlgoAllowed())
+   // Auto trade is ON but won't trade: the Gold Signals app chose another EA (or none), or MT5 won't let the EA trade
+   if(on && !g_tester && !ChoiceAllows())
+      PanelAdd("Auto trade can't trade: " + ChoiceWhy(), PANEL_WARN, "Gold Signals: Settings > Which EA trades");
+   else if(on && !AutoAlgoAllowed())
       PanelAdd(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)
                ? "Auto trade can't trade: \"Allow Algo Trading\" is off in the EA's settings"
                : "Auto trade can't trade: Algo Trading is off in MT5 (the toolbar button)", PANEL_WARN);
@@ -334,7 +336,7 @@ void PanelLayout(bool on, int top)
 void PanelUpdate()
 {
    if(!PanelShown()) return;
-   bool on = AutoIsOn();
+   bool on = AutoSwitchOn();   // the button; the panel warns when it can't trade
    PanelBuild(on);
    int top = PanelTop();
    string sig = StringFormat("%d|%d", on ? 1 : 0, top);
@@ -357,7 +359,7 @@ void PanelClick()
 {
    ObjectSetInteger(0, PANEL_BUTTON, OBJPROP_STATE, false);   // MT5 leaves a clicked button pressed
    ChartRedraw();
-   bool turnOn = !AutoIsOn();
+   bool turnOn = !AutoSwitchOn();
    string why = "";
    if(!AutoSetOn(turnOn, why))
       Alert(StringFormat("Auto trade %s: %s", turnOn ? "not turned on" : "not turned off", why));

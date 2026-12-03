@@ -65,13 +65,17 @@
   const eaStale = view === "guide";
   const zone_ea = { seen: true, fresh: !eaStale, age_minutes: eaStale ? 12 : 0, push_ready: true, algo: true, auto: false,
     demo: true, account: "87654321", symbol: "XAUUSD", installed: true, install_state: "old",
-    problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null };
+    problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null, chosen: false, app_choice: null, ignores_switch: false };
   // The GoldGroupCopier EA (#copier-off: not in MT5 yet, practice mode's "not sent")
   const copierOff = view === "copier-off";
   const copier = { seen: !copierOff, fresh: !copierOff, age_minutes: 0, push_ready: true, algo: true, auto: true, demo: true,
     account: "87654321", symbol: "XAUUSD", problem: copierOff ? "The copier hasn't run yet: attach GoldGroupCopier to an XAUUSD chart." : null,
     feed_at: at(0.05), waiting: 0, open: 0, installed: !copierOff, install_state: copierOff ? "none" : "current", live: true,
-    feed: { path: "", mt5_here: true, written_at: copierOff ? null : at(0.03), signals: 3, error: null } };
+    feed: { path: "", mt5_here: true, written_at: copierOff ? null : at(0.03), signals: 3, error: null },
+    chosen: true, app_choice: "copier", ignores_switch: false };
+  // Which EA trades (Settings' switch): the copier
+  const EA_LABELS = { none: "No EA", copier: "GoldGroupCopier", zone: "GoldZoneSignals" };
+  const ea_choice = { use: "copier", label: EA_LABELS.copier, file_error: null };
   const copierRecords = {
     1: [["placed", 60 * 20 - 1, 888001, 0.05, 4155, "BUY limit until " + new Date(now.getTime() - (60 * 19) * 60000).toISOString().slice(11, 16) + " UTC"],
       ["filled", 60 * 20 - 12, 888001, 0.05, 4155, ""], ["half", 60 * 19 - 20, 888001, 0.02, 4165, "closed half: +100 pips"],
@@ -221,7 +225,7 @@
         signals, gemini, settings, mt5, select: view === "copier" ? 1 : null, show_message: null, start_with_windows: true,
         guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
-        zone_ea, copier,
+        zone_ea, copier, ea_choice,
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
@@ -264,6 +268,14 @@
       },
       practice_post: () => ok({ kind: "signal" }), set_mode: () => ok(),
       set_open_tp_target: (on) => { settings.open_tp_target = on; return ok(); },
+      set_ea_choice: (use) => {
+        if (!(use in EA_LABELS)) return Promise.resolve({ ok: false, error: `Unknown EA choice: ${use}` });
+        Object.assign(ea_choice, { use, label: EA_LABELS[use] });
+        zone_ea.chosen = use === "zone";
+        copier.chosen = use === "copier";
+        copier.app_choice = use; // the copier picks it up; the old zone EA never reports it
+        return ok({ error: null });
+      },
       prepare_order: () => ok({
         order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: settings.open_tp_target ? 4194.3 : null, price: 4188.4 },
         tp_from_risk: settings.open_tp_target,

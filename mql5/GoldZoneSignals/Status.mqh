@@ -2,9 +2,9 @@
 //|                                      GoldZoneSignals/Status.mqh |
 //|  The status file the Gold Signals app reads for its guide:       |
 //|  Common\Files\GoldSignals\ea.txt, rewritten every 10 seconds.    |
-//|  Nothing goes the other way: the app never writes to the EA.     |
+//|  The app's only word back is its choice (Choice.mqh).            |
 //+------------------------------------------------------------------+
-// Uses from the main file: g_tester, g_lastSignalUtc, UtcNow() and Stamp(); from Trade.mqh AutoIsOn(),
+// Uses from the main file: g_tester, g_lastSignalUtc, UtcNow() and Stamp(); from Trade.mqh AutoSwitchOn(),
 // AutoAlgoAllowed() and AutoWarn(); and AccountIsDemo() from Push.mqh.
 //
 // The format is fixed: the app parses it exactly. ASCII, one key=value per line, in this order:
@@ -19,6 +19,7 @@
 //   algo=1                           MT5's Algo Trading button and the EA's "Allow Algo Trading" tick
 //   auto=0                           the chart's Auto trade switch
 //   last_signal_utc=2026-12-01 13:30 empty when there hasn't been a signal since the EA started
+//   app_choice=zone                  the app's choice this EA last read (Choice.mqh's g_choiceUse), empty: no file
 // It is written to ea.tmp, then moved over ea.txt, so the app never reads a half-written file. Not written in the
 // Strategy Tester, nor before MT5 knows the account.
 
@@ -79,8 +80,9 @@ void StatusWrite()
       "push=" + StatusBool(TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED) != 0) + STATUS_NL +
       "mqid=" + StatusBool(TerminalInfoInteger(TERMINAL_MQID) != 0) + STATUS_NL +
       "algo=" + StatusBool(AutoAlgoAllowed()) + STATUS_NL +
-      "auto=" + StatusBool(AutoIsOn()) + STATUS_NL +
-      "last_signal_utc=" + (g_lastSignalUtc > 0 ? Stamp(g_lastSignalUtc) : "") + STATUS_NL;
+      "auto=" + StatusBool(AutoSwitchOn()) + STATUS_NL +
+      "last_signal_utc=" + (g_lastSignalUtc > 0 ? Stamp(g_lastSignalUtc) : "") + STATUS_NL +
+      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL;
 
    FolderCreate(STATUS_FOLDER, FILE_COMMON);   // already there after the first time; a real failure shows at FileOpen
    ResetLastError();
