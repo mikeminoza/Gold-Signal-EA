@@ -315,7 +315,8 @@ signals: …** for a group's EA, with its setup.
 - **Add:** **+ Add an EA for** the group the app reads in Live mode, once it has at least 50 signals. The app works
   out the EA's setup in the background (with a progress line). **Add GoldZoneSignals** puts it back on the list.
 - **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another
-  group (or is in Practice mode) its row says "Paused: the app is reading …" and the footer chip says "(paused)".
+  group (or is in Practice mode) its row says "Paused: the app is reading …" and the footer chip says "(paused)":
+  the copier places nothing new and deletes its waiting limits (its open trades are still managed to the end).
   **Switch back** makes it the one in use again, switching the app back to its group.
 - **Details:** GoldZoneSignals opens its replay with **Open the guide**. A group's EA shows its setup and the four
   ways it chose from, with **Update the setup** and **Results ›**.

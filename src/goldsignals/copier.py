@@ -24,7 +24,9 @@ placed it from the app, so the copier must not place it too).
 
 The EA writes back GoldSignals\\copier.txt (its status, in the zone EA's ea.txt format plus `feed_utc`, `waiting` and
 `open`) and adds a line to GoldSignals\\copier_trades.csv each time it does something with a signal (see
-mql5/GoldGroupCopier/Status.mqh for the states). Practice mode never writes the file: its signals aren't real.
+mql5/GoldGroupCopier/Status.mqh for the states). Practice mode never writes its signals (they aren't real): its file
+holds none and names no group's EA in use (`feed,2,<t>,<group read>,,,`), so the copier places nothing and deletes
+its waiting limits.
 """
 
 from __future__ import annotations

@@ -426,16 +426,23 @@ class Bridge:
             return False
 
     def _feed_once(self) -> bool:
-        """Write the group's signals for the copier when they changed (or every 30 s): only in Live mode, and only once
-        the copier is in MT5. The database is read under the lock; the file is written outside it."""
+        """Write the group's signals for the copier when they changed (or every 30 s), once the copier is in MT5. Only
+        Live mode's signals: in Practice the file holds none and names no group's EA in use (`feed,2,<t>,<group>,,,`),
+        so the copier places nothing and deletes its waiting limits: the EA in use is paused, as its row says. The
+        database is read under the lock; the file is written outside it."""
         self._mt5_installs()
-        if self._mode != "live" or self._copier_state == "none":
+        if self._copier_state == "none":
             return False
+        group = None if self._mode == "live" else self._settings().group  # the group Practice's file names as read
         with self._lock:
-            if self._conn is None or self._mode != "live":
+            if self._mode == "live":
+                if self._conn is None:
+                    return False
+                rows, head = feed_rows(self._conn, self._feed.since()), self._feed_head()
+            elif group:
+                rows, head = [], FeedHead(str(group), "", None)
+            else:  # no group set up: no Live file was ever written to pause
                 return False
-            rows = feed_rows(self._conn, self._feed.since())
-            head = self._feed_head()
         return head is not None and self._feed.offer(rows, head)
 
     def _feed_head(self) -> FeedHead | None:

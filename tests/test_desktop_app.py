@@ -875,6 +875,33 @@ def test_a_switch_that_fails_inside_use_puts_the_group_back_and_says_so(tmp_path
     assert s["mode"] == "live" and s["eas"]["in_use"]["kind"] == "none" and b._engine is not None  # reading -1001 again
 
 
+def test_practice_mode_pauses_the_copier_with_a_file_that_places_nothing(tmp_path):  # final review I2
+    """In Practice the EA in use says "Paused": the copier must be told, or it keeps the last Live file (its limits
+    wait their hour, and a signal still in that file can be placed). Practice signals are never written."""
+    from datetime import UTC, datetime
+    from goldsignals.db import save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+
+    b, _ = live_bridge(tmp_path)
+    listed(b, "-1001", "Gold VIP Signals")
+    assert b.use_ea("group", "-1001")["ok"]
+    with b._lock:
+        save_message(b._conn, RawMessage(77, datetime.now(UTC), "Gold buy now @ 2645-2650"))
+        save_parse(b._conn, 77, 0, Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True))
+    feed = status_dir(tmp_path) / "group_signals.csv"
+    assert b._feed_once() is True and "\r\n77," in feed.read_bytes().decode("ascii")
+    assert b.set_mode("practice")["ok"]
+    b.practice_post(GOLD)
+    assert row(b, "-1001")["state"] == "paused" and b.state()["ea_choice"]["paused"] is True
+    assert b._feed_once() is True
+    lines = feed.read_bytes().decode("ascii").split("\r\n")
+    assert lines[0].endswith(",-1001,,,")  # the group read, and no group's EA in use: the copier places nothing
+    assert lines[1:] == ["id,rev,posted_utc,direction,entry_low,entry_high,sl,state", "end", ""]  # no signals at all
+    assert b._feed_once() is False  # nothing changed: written again only for the 30-second heartbeat
+    assert b.set_mode("live")["ok"] and b._feed_once() is True
+    assert head(tmp_path).endswith(",-1001,-1001,limit,half") and "\r\n77," in feed.read_bytes().decode("ascii")
+
+
 def test_update_in_mt5_replaces_an_old_copy_one_ea_action_at_a_time(tmp_path):  # final review C2
     from goldsignals.desktop.app import EA_BUSY
 
