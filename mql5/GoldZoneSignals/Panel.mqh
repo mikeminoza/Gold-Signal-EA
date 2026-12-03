@@ -4,17 +4,18 @@
 //|  and what the EA is doing now. It replaces the chart comment.    |
 //+------------------------------------------------------------------+
 // Uses from the main file: g_tester, g_zones, g_zoneBar, g_bias, g_open, g_day, g_dayCount, g_lastSignalUtc,
-// g_lastSignalDir, InpPush, the session inputs, InpMaxPerDay, InpTriggerTF, InpStructureTF, UtcNow(), InSession(),
-// TfName(), BiasName() and Stamp(); from Trade.mqh AutoIsOn(), AutoSetOn(), AutoAlgoAllowed(), AutoToday(),
-// AutoDailyStopHit(), AutoLastResult() and AutoMoney(); and AccountIsDemo() and AccountLabel() from Push.mqh.
+// g_lastSignalDir, g_check, g_checkUtc, InpPush, the session inputs, InpMaxPerDay, InpTriggerTF, InpStructureTF,
+// UtcNow(), InSession(), LocalOffset(), LocalHm(), TfName(), BiasName() and Stamp(); from Trade.mqh AutoIsOn(),
+// AutoSetOn(), AutoAlgoAllowed(), AutoToday(), AutoDailyStopHit(), AutoLastResult() and AutoMoney(); and
+// AccountIsDemo() and AccountLabel() from Push.mqh.
 //
-// Its objects are GZS_p_bg (the background), GZS_p_title, the text rows GZS_p_0 to GZS_p_11, and the button
+// Its objects are GZS_p_bg (the background), GZS_p_title, the text rows GZS_p_0 to GZS_p_13, and the button
 // GZS_btn_auto. The button only switches Auto trade ON or OFF (AutoSetOn): it never trades by itself.
 // Not shown in the Strategy Tester, except in visual mode.
 
 #define PANEL_PREFIX  "GZS_p_"
 #define PANEL_BUTTON  "GZS_btn_auto"
-#define PANEL_ROWS    12                    // text rows under the title: 6 lines at most, each on 2 rows at most
+#define PANEL_ROWS    14                    // text rows under the title: 7 lines at most, each on 2 rows at most
 #define PANEL_FONT    "Segoe UI"
 #define PANEL_FONT_B  "Segoe UI Semibold"
 #define PANEL_PT      9                     // font size, points
@@ -152,10 +153,18 @@ void PanelBuild(bool on)
                    : StringFormat("zones and %s structure at the next %s candle", TfName(InpStructureTF), TfName(InpTriggerTF));
    PanelAdd("Push to phone: " + push + dot + market);
 
-   // 13:42 UTC - watching for signals
+   // 13:42 UTC - watching for signals; or outside them: 09:10 UTC - signals 12:00-15:30 UTC (20:00-23:30 on this PC), Mon-Fri
+   string onPc = LocalOffset() == 0 ? ""
+                 : " (" + LocalHm(InpStartUTC, InpStartMin) + "-" + LocalHm(InpEndUTC, InpEndMin) + " on this PC)";
    PanelAdd(TimeToString(utc, TIME_MINUTES) + " UTC" + dot +
             (InSession(utc) ? "watching for signals"
-                            : StringFormat("signals %02d:%02d-%02d:%02d UTC, Mon-Fri", InpStartUTC, InpStartMin, InpEndUTC, InpEndMin)));
+                            : StringFormat("signals %02d:%02d-%02d:%02d UTC", InpStartUTC, InpStartMin, InpEndUTC, InpEndMin) +
+                              onPc + ", Mon-Fri"));
+
+   // Last check 13:30 UTC - no signal: buy engulfing, not at a buy zone: closed $32.1 above the nearest, ...
+   // Today's only: a new UTC day starts without one until its first check in the session.
+   if(g_checkUtc > 0 && (long)g_checkUtc / 86400 == (long)utc / 86400)
+      PanelAdd("Last check " + TimeToString(g_checkUtc, TIME_MINUTES) + " UTC" + dot + g_check);
 
    // Last signal: SELL 13:30 UTC - traded #123456
    if(g_lastSignalUtc > 0)

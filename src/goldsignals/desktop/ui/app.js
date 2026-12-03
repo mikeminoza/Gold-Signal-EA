@@ -797,6 +797,10 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
       <li><b>No pushes at all:</b> no MetaQuotes ID, or push notifications are off (Tools › Options › Notifications, then <b>Test</b>);
         the EA isn't on a chart, or MT5 is closed (or the PC is asleep); it's outside 12:00–15:30 UTC, or a weekend; the market is
         closed; or the phone's notifications are off for MetaTrader 5.</li>
+      <li><b>No signal all evening:</b> that's normal. In testing, only about 1 weekday in 5 had a signal. The EA only looks
+        12:00–15:30 UTC (the panel shows those hours in this PC's time too), and only when a 15-minute engulfing or rejection-wick
+        candle closes at a zone, in the direction of the H1 structure. The panel's <b>Last check</b> line says why the last candle
+        gave no signal, and MT5's Experts tab (Ctrl+T › Experts) lists every check of the session.</li>
       <li><b>Auto trade is on, but nothing trades:</b> MT5's <b>Algo Trading</b> button is off (the panel says so); "Allow Algo
         Trading" is unticked in the EA's settings (right-click the chart › Expert Advisors › Properties › Common); a limit was reached
         (the "Not traded" push says which); or the spread was too wide.</li>

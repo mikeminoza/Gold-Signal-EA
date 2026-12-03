@@ -114,6 +114,8 @@ int      g_day = -1;
 int      g_dayCount = 0;
 datetime g_lastSignalUtc = 0;
 int      g_lastSignalDir = 0;   // the last signal: +1 buy, -1 sell (for the panel)
+string   g_check = "";          // what the last check in the session found: the signal, or why there was none
+datetime g_checkUtc = 0;        // when that check ran, UTC (0 = none since the EA started)
 string   g_csv = "";
 
 const ENUM_TIMEFRAMES ZONE_TFS[3] = {PERIOD_M30, PERIOD_H1, PERIOD_H4};
@@ -266,6 +268,20 @@ string Stamp(datetime t)
 }
 
 string TfName(ENUM_TIMEFRAMES tf) { return StringSubstr(EnumToString(tf), 7); }
+
+// This PC's clock minus UTC, in seconds (0 in the Strategy Tester, whose local time is the server's)
+int LocalOffset()
+{
+   if(g_tester) return 0;
+   return (int)MathRound((TimeLocal() - TimeGMT()) / 1800.0) * 1800;
+}
+
+// "20:00": a UTC hour and minute on this PC's clock
+string LocalHm(int hour, int minute)
+{
+   int m = ((hour * 60 + minute + LocalOffset() / 60) % 1440 + 1440) % 1440;
+   return StringFormat("%02d:%02d", m / 60, m % 60);
+}
 
 //+------------------------------------------------------------------+
 //| Zones                                                            |
@@ -436,18 +452,46 @@ string BiasName(int b) { return b > 0 ? "bullish" : (b < 0 ? "bearish" : "unclea
 //+------------------------------------------------------------------+
 //| Signals                                                          |
 //+------------------------------------------------------------------+
+// Keeps what this candle's check found, for the panel, and prints it to the Experts tab (MT5 adds the PC's time).
+void Checked(datetime utc, string what)
+{
+   g_check = what;
+   g_checkUtc = utc;
+   if(!g_tester || MQLInfoInteger(MQL_VISUAL_MODE))
+      PrintFormat("%s UTC check: %s", TimeToString(utc, TIME_MINUTES), what);
+}
+
+// Runs once per trigger candle. In the session, every way out says why there was no signal (Checked).
 void CheckForSignal()
 {
    datetime utc = UtcNow();
    MqlDateTime d;
    TimeToStruct(utc, d);
    if(d.day_of_year != g_day) { g_day = d.day_of_year; g_dayCount = 0; }
-   if(!InSession(utc) || g_dayCount >= InpMaxPerDay || ArraySize(g_open) >= InpMaxOpen) return;
-   if(g_lastSignalUtc > 0 && utc - g_lastSignalUtc < InpGapMinutes * 60) return;
+   if(!InSession(utc)) return;
+   if(g_dayCount >= InpMaxPerDay)
+   {
+      Checked(utc, StringFormat("no signal: %d of %d signals today already", g_dayCount, InpMaxPerDay));
+      return;
+   }
+   if(ArraySize(g_open) >= InpMaxOpen)
+   {
+      Checked(utc, StringFormat("no signal: %d signals still running (at most %d)", ArraySize(g_open), InpMaxOpen));
+      return;
+   }
+   if(g_lastSignalUtc > 0 && utc - g_lastSignalUtc < InpGapMinutes * 60)
+   {
+      Checked(utc, StringFormat("no signal: %d min since the last signal (waits %d)", (int)((utc - g_lastSignalUtc) / 60), InpGapMinutes));
+      return;
+   }
 
    MqlRates c[];
    ArraySetAsSeries(c, true);
-   if(CopyRates(_Symbol, InpTriggerTF, 1, 2, c) != 2) return;   // c[0] the candle that just closed
+   if(CopyRates(_Symbol, InpTriggerTF, 1, 2, c) != 2)   // c[0] the candle that just closed
+   {
+      Checked(utc, StringFormat("no signal: the %s candles aren't loaded yet", TfName(InpTriggerTF)));
+      return;
+   }
 
    int dir = 0;
    string pattern = "";
@@ -468,23 +512,43 @@ void CheckForSignal()
       if(lowerWick >= InpWickBody * b && lowerWick >= 0.5 * range0)      { dir = 1;  pattern = "rejection wick"; }
       else if(upperWick >= InpWickBody * b && upperWick >= 0.5 * range0) { dir = -1; pattern = "rejection wick"; }
    }
-   if(dir == 0) return;
-   if(InpStructure && g_bias != 0 && g_bias != dir) return;
+   if(dir == 0)
+   {
+      Checked(utc, StringFormat("no signal: no engulfing or rejection candle on %s", TfName(InpTriggerTF)));
+      return;
+   }
+   string side = dir > 0 ? "buy" : "sell";
+   if(InpStructure && g_bias != 0 && g_bias != dir)
+   {
+      Checked(utc, StringFormat("no signal: %s %s, but %s structure is %s (%s only)", side, pattern,
+                                TfName(InpStructureTF), BiasName(g_bias), g_bias > 0 ? "buys" : "sells"));
+      return;
+   }
 
    double touchLo = MathMin(c[0].low, c[1].low), touchHi = MathMax(c[0].high, c[1].high);
    int best = -1;
+   int used = -1, fresh = -1, closest = -1;   // for the reason when there's no signal
+   double nearDist = DBL_MAX;
    for(int i = 0; i < ArraySize(g_zones); i++)
    {
       Zone z = g_zones[i];
-      if(z.dir != dir || z.since > c[1].time) continue;
+      if(z.dir != dir) continue;
+      double dist = c[0].close > z.hi ? c[0].close - z.hi : (c[0].close < z.lo ? z.lo - c[0].close : 0);
+      if(dist < nearDist) { nearDist = dist; closest = i; }
       bool retest = dir > 0 ? (touchLo <= z.hi && c[0].close >= z.lo && c[0].close - z.hi <= InpMaxChase)
                             : (touchHi >= z.lo && c[0].close <= z.hi && z.lo - c[0].close <= InpMaxChase);
-      if(!retest || GlobalVariableCheck(ZoneKey(z))) continue;
+      if(!retest) continue;
+      if(z.since > c[1].time) { fresh = i; continue; }
+      if(GlobalVariableCheck(ZoneKey(z))) { used = i; continue; }
       if(best < 0 || PeriodSeconds(z.tf) > PeriodSeconds(g_zones[best].tf) ||
          (z.tf == g_zones[best].tf && z.since > g_zones[best].since))
          best = i;
    }
-   if(best < 0) return;
+   if(best < 0)
+   {
+      Checked(utc, NoZoneReason(side, pattern, dir, c[0].close, touchLo, touchHi, used, fresh, closest, nearDist));
+      return;
+   }
 
    Zone z = g_zones[best];
    int also = 0;   // other timeframes agreeing at the same spot
@@ -493,7 +557,34 @@ void CheckForSignal()
          also++;
 
    GlobalVariableSet(ZoneKey(z), (double)TimeCurrent());   // each zone gives one signal, even after a restart
+   Checked(utc, StringFormat("%s signal: %s at the %s %s zone %s-%s", dir > 0 ? "BUY" : "SELL", pattern,
+                             TfName(z.tf), z.kind, Px(z.lo), Px(z.hi)));
    Emit(dir, z, pattern, also);
+}
+
+// Why a trigger candle in the right direction gave no signal: the zone it reached is spent or too new, there's no
+// zone of its side, or it wasn't at one (didn't reach it, or closed too far past it).
+string NoZoneReason(string side, string pattern, int dir, double close, double touchLo, double touchHi,
+                    int used, int fresh, int closest, double nearDist)
+{
+   string head = "no signal: " + side + " " + pattern;
+   if(used >= 0)
+      return StringFormat("%s at the %s %s zone %s-%s, but that zone already gave its signal", head,
+                          TfName(g_zones[used].tf), g_zones[used].kind, Px(g_zones[used].lo), Px(g_zones[used].hi));
+   if(fresh >= 0)
+      return StringFormat("%s at the %s %s zone %s-%s, but that zone only just formed", head,
+                          TfName(g_zones[fresh].tf), g_zones[fresh].kind, Px(g_zones[fresh].lo), Px(g_zones[fresh].hi));
+   if(closest < 0)
+      return StringFormat("%s, but there are no %s zones", head, side);
+
+   Zone z = g_zones[closest];
+   bool touched = dir > 0 ? touchLo <= z.hi : touchHi >= z.lo;
+   bool past = dir > 0 ? close > z.hi : close < z.lo;   // closed on the signal's side of the zone
+   if(touched && past)
+      return StringFormat("%s touched the %s zone %s-%s but closed $%.1f past it (at most $%.1f)", head, side,
+                          Px(z.lo), Px(z.hi), nearDist, InpMaxChase);
+   return StringFormat("%s, not at a %s zone: closed $%.1f %s the nearest, %s-%s", head, side, nearDist,
+                       close > z.hi ? "above" : "below", Px(z.lo), Px(z.hi));
 }
 
 string ZoneKey(const Zone &z)
