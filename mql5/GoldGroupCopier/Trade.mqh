@@ -11,27 +11,35 @@
 // differs: the entry is a limit at the signal's own price, and each trade keeps its own levels (where half is closed,
 // when the rest is), saved when it's placed.
 //
-// Uses from the main file: the inputs, g_tester, UtcNow(), GmtOffset(), Px() and Pips(); g_feed from Feed.mqh;
-// ChoiceRead(), ChoiceAllows(), ChoiceKnown() and ChoiceWhy() from Choice.mqh; PushQueue(), AccountIsDemo() and AccountLabel() from
-// Push.mqh; and RecordAdd() from Status.mqh.
+// Uses from the main file: the inputs, g_tester, UtcNow(), GmtOffset(), Px() and Pips(); g_feed, g_feedHead and
+// g_feedGroupKey from Feed.mqh; FeedHeadPlaces(), GroupKeepsLimit(), GroupKeyNum(), GroupKeyText() and
+// GroupLegacyApplies() from Groups.mqh; ChoiceRead(), ChoiceAllows(), ChoiceKnown() and ChoiceWhy() from Choice.mqh;
+// PushQueue(), AccountIsDemo() and AccountLabel() from Push.mqh; and RecordAdd() from Status.mqh.
 //
 // Its state lives in MT5's global variables (F3), shared by every chart in this terminal. <acct> is the login and a
 // short hash of the server, so the same login at another broker never shares them. <ticket> is the ticket of the
-// order placed for a signal, which is also the id of the position it opens:
+// order placed for a signal, which is also the id of the position it opens. <key> is the signal's group's key
+// (Groups.mqh's GroupKey), because Telegram numbers messages per group: two groups can both have a signal 812.
 //   GGC_AUTO_<acct>            1 = Auto trade ON for that account (missing or 0 = OFF)
 //   GGC_LIVEOK_<acct>          the live-account confirmation was accepted
-//   GGC_S_<acct>_<id>          the signal's rev the EA acted on: placed, or skipped for good
-//   GGC_O_<acct>_<id>          the ticket of the order placed for it (0 = none, or deleted by the EA)
+//   GGC_V2_<acct>              when this copier first read a file that names the groups (format 2), UTC
+//   GGC_S_<acct>_<key>_<id>    the signal's rev the EA acted on: placed, or skipped for good
+//   GGC_O_<acct>_<key>_<id>    the ticket of the order placed for it (0 = none, or deleted by the EA)
 //   GGC_I_<acct>_<ticket>      the signal of that order
+//   GGC_G_<acct>_<ticket>      the signal's group: GroupKeyNum of its key (missing: not known)
 //   GGC_X_<acct>_<ticket>      when its limit is deleted if not filled, UTC: the post + InpFillMinutes
 //   GGC_L_<acct>_<ticket>      the price where half is closed and the SL moved to entry (0 = never)
 //   GGC_E_<acct>_<ticket>      when what's left is closed, UTC: the post + InpCloseHours (0 = never)
 //   GGC_H_<acct>_<ticket>      the half step: 4 reached, 1 half closed, 2 not split, 3 done
 //   GGC_C_<acct>_<ticket>      the time close was pushed
-//   GGC_P_<acct>_<id>          temporary: a chart is placing, replacing or cancelling that signal's order right now
+//   GGC_P_<acct>_<key>_<id>    temporary: a chart is placing, replacing or cancelling that signal's order right now
 //   GGC_M_<acct>_<ticket>      temporary: a chart is acting on that trade right now
 //   GGC_R_<acct>_<ticket>      temporary: the end of that limit (expired, cancelled) was recorded
 //   GGC_F_, GGC_A_, GGC_D_     temporary: one push each for "can't close", "Algo Trading is off", and a deal
+// The order comment is "GGC <id> <key>". Under format 1 (an app from before the EA page) the signal names and the
+// comment have no key, as copier 1.00's did. Under format 2, 1.00's names (GGC_S_<acct>_<id>, ...) and its comment
+// "GGC <id>" count only for a signal posted before GGC_V2_ (Groups.mqh's GroupLegacyApplies): what 1.00 placed in the
+// last hour isn't placed again, and a 1.00 name from weeks ago doesn't block another group's signal with that id.
 
 #define AUTO_OFF        "Auto trade is off"
 #define AUTO_LOCK_SECS  600   // a lock older than this was left by a chart that stopped mid-step
@@ -113,6 +121,7 @@ struct AutoTradeState
 struct AutoWaitState
 {
    long     id;
+   string   group;          // the signal's group's key ("" under format 1)
    string   why;
    datetime retryAt;        // TimeLocal()
 };
@@ -157,10 +166,25 @@ string AutoAccountKey() { return StringFormat("%I64d_%s", AccountInfoInteger(ACC
 string AutoName(string what) { return "GGC_" + what + "_" + AutoAccountKey(); }
 // At most 4 + 1 + 1 + 29 + 1 + 20 = 56 characters, under MT5's 63
 string AutoTicketName(string what, ulong ticket) { return StringFormat("GGC_%s_%s_%I64u", what, AutoAccountKey(), ticket); }
-string AutoSignalName(string what, long id) { return StringFormat("GGC_%s_%s_%I64d", what, AutoAccountKey(), id); }
-string AutoTag(long id) { return StringFormat("GGC %I64d", id); }
+// A signal's name in its group, GGC_S_<acct>_<key>_<id>: at most 4 + 1 + 1 + 29 + 1 + 8 + 1 + 10 = 55 characters, as a
+// Telegram message id has at most 10 digits. Without a key it's copier 1.00's GGC_S_<acct>_<id>.
+string AutoGroupSignalName(string what, string key, long id)
+{
+   if(key == "") return StringFormat("GGC_%s_%s_%I64d", what, AutoAccountKey(), id);
+   return StringFormat("GGC_%s_%s_%s_%I64d", what, AutoAccountKey(), key, id);
+}
+// The name for a signal of the file's group: without a key under format 1, as today
+string AutoSignalName(string what, long id) { return AutoGroupSignalName(what, g_feedGroupKey, id); }
+// An order's comment, "GGC 812 772C642C": the signal and its group's key, at most 4 + 10 + 1 + 8 = 23 of MT5's 31
+// characters. "GGC 812" under format 1, as copier 1.00's.
+string AutoTag(long id)
+{
+   if(g_feedGroupKey == "") return StringFormat("GGC %I64d", id);
+   return StringFormat("GGC %I64d %s", id, g_feedGroupKey);
+}
 
-// The signal id in an order's comment, "GGC 812" (0 if it isn't one). The broker may add to the end.
+// The signal id in an order's comment, "GGC 812 772C642C" or 1.00's "GGC 812" (0 if it isn't one). The broker may add
+// to the end.
 long AutoTagId(string comment)
 {
    if(StringFind(comment, "GGC ") != 0) return 0;
@@ -169,7 +193,37 @@ long AutoTagId(string comment)
    return k > 4 ? StringToInteger(StringSubstr(comment, 4, k - 4)) : 0;
 }
 
+bool AutoHexDigit(ushort c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); }
+
+// The group key in an order's comment: "772C642C" for "GGC 812 772C642C", "" for copier 1.00's "GGC 812" (or anything
+// else). The broker may add to the end.
+string AutoTagGroup(string comment)
+{
+   if(AutoTagId(comment) <= 0) return "";
+   int n = StringLen(comment), k = 4;
+   while(k < n && StringGetCharacter(comment, k) >= '0' && StringGetCharacter(comment, k) <= '9') k++;
+   if(k + 9 > n || StringGetCharacter(comment, k) != ' ') return "";   // a space, then 8 hex digits
+   for(int i = k + 1; i < k + 9; i++)
+      if(!AutoHexDigit(StringGetCharacter(comment, i))) return "";
+   if(k + 9 < n && AutoHexDigit(StringGetCharacter(comment, k + 9))) return "";   // more than 8: not a key
+   return StringSubstr(comment, k + 1, 8);
+}
+
 double AutoGetNum(string name, double otherwise) { return GlobalVariableCheck(name) ? GlobalVariableGet(name) : otherwise; }
+
+// The group of the signal an order or trade was placed for (GGC_G_), "" when it isn't known: copier 1.00's or
+// placed under format 1, until the first format-2 file gives them its group (AutoGroupAdopt).
+string AutoTicketGroup(ulong ticket) { return ticket > 0 ? GroupKeyText(AutoGetNum(AutoTicketName("G", ticket), 0)) : ""; }
+
+// An order's or trade's group: GGC_G_, else its comment's (MT5 stopped before the EA saved its ticket).
+string AutoOrderGroup(ulong ticket, string comment)
+{
+   string key = AutoTicketGroup(ticket);
+   return key != "" ? key : AutoTagGroup(comment);
+}
+
+// When this copier first read a file that names the groups (format 2), UTC; 0 not yet
+datetime AutoV2() { return (datetime)(long)AutoGetNum(AutoName("V2"), 0); }
 
 // The signal an order or position was placed for: saved when it was placed, or its comment. 0 if not known.
 long AutoTicketSignal(ulong ticket, string comment)
@@ -530,6 +584,22 @@ bool AutoDeleteOrder(ulong ticket, string state, string detail)
    return true;
 }
 
+// After the EA deleted a limit: its signal's order name (GGC_O_) is set to 0, deleted by the EA, so a signal that
+// changes later is placed again rather than taken as filled. That's the name that holds this ticket: its group's, or
+// copier 1.00's, never another group's signal with the same id.
+void AutoForgetOrder(ulong ticket)
+{
+   long id = AutoTicketSignal(ticket, "");
+   if(id <= 0) return;
+   string key = AutoTicketGroup(ticket);
+   string names[2];
+   names[0] = AutoGroupSignalName("O", key, id);
+   names[1] = AutoGroupSignalName("O", "", id);   // the same name when the key isn't known
+   for(int i = 0; i < 2; i++)
+      if(GlobalVariableCheck(names[i]) && (ulong)MathRound(GlobalVariableGet(names[i])) == ticket)
+         AutoSetFlag(names[i], 0);
+}
+
 // Deletes all the EA's waiting limits on this symbol (Auto trade turned off).
 void AutoDeleteAllPending(string detail)
 {
@@ -539,11 +609,7 @@ void AutoDeleteAllPending(string detail)
       ulong ticket = OrderGetTicket(i);
       if(ticket == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
       if(!AutoPendingType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE))) continue;
-      if(AutoDeleteOrder(ticket, "cancelled", detail))
-      {
-         long id = AutoTicketSignal(ticket, "");
-         if(id > 0) AutoSetFlag(AutoSignalName("O", id), 0);
-      }
+      if(AutoDeleteOrder(ticket, "cancelled", detail)) AutoForgetOrder(ticket);
    }
 }
 
@@ -565,6 +631,60 @@ void AutoManagePending()
          continue;
       }
       AutoDeleteOrder(ticket, "expired", StringFormat("not filled within %d min of the signal", InpFillMinutes));
+   }
+}
+
+// Whether an order or trade is the EA's: its magic, or a GGC comment (a chart with another magic number)
+bool AutoIsGgc(long magic, string comment) { return magic == InpMagic || AutoTagId(comment) > 0; }
+
+// The first time a file names the groups (GGC_V2_<acct> not set yet): that time is saved, and every EA order and trade
+// without a group (copier 1.00's, or placed under format 1) is given the file's group, the group the app was reading
+// when they were placed. From then on 1.00's names count only for signals posted before that time.
+void AutoGroupAdopt()
+{
+   string v2 = AutoName("V2");
+   if(g_feedGroupKey == "" || GlobalVariableCheck(v2)) return;
+   double key = GroupKeyNum(g_feedGroupKey);
+   int adopted = 0;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0 || !AutoIsGgc(OrderGetInteger(ORDER_MAGIC), OrderGetString(ORDER_COMMENT))) continue;
+      if(AutoTicketGroup(ticket) != "") continue;
+      GlobalVariableSet(AutoTicketName("G", ticket), key);
+      adopted++;
+   }
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0 || !AutoIsGgc(PositionGetInteger(POSITION_MAGIC), PositionGetString(POSITION_COMMENT))) continue;
+      ulong pid = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(AutoTicketGroup(pid) != "") continue;
+      GlobalVariableSet(AutoTicketName("G", pid), key);
+      adopted++;
+   }
+   GlobalVariableSet(v2, (double)UtcNow());
+   GlobalVariablesFlush();
+   PrintFormat("Auto trade: Gold Signals now names the groups. Orders and trades from before: %d, given the group it reads (%s)",
+               adopted, g_feedGroupKey);
+}
+
+// Every second, live, once a file that names the groups (format 2) has been read: the EA's waiting limits on this
+// symbol that aren't the group in use's are deleted. All of them while the file doesn't place (no group's EA in use,
+// the app reading another group, a setup this copier doesn't know); else those of another group (the app switched).
+// Open trades are left alone: they finish with their own levels.
+void AutoGroupPending()
+{
+   if(g_tester || g_feedHead.format != 2 || InpMagic <= 0 || !AutoLoggedIn()) return;
+   AutoGroupAdopt();
+   string why;
+   if(FeedHeadPlaces(g_feedHead, why)) why = "Gold Signals switched to another group";
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if(!AutoPendingType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE))) continue;
+      if(GroupKeepsLimit(g_feedHead, GroupKeyNum(AutoOrderGroup(ticket, OrderGetString(ORDER_COMMENT))))) continue;
+      if(AutoDeleteOrder(ticket, "cancelled", why)) AutoForgetOrder(ticket);   // a refused delete is tried again next second
    }
 }
 
@@ -723,20 +843,35 @@ bool AutoGone(ulong ticket)
    return false;
 }
 
+// Whether an order's or trade's comment says it was placed for this signal of the file's group. Under format 1 the id
+// decides, as today. Under format 2 the comment's key must be the group's; copier 1.00's comment, without a key,
+// counts for a signal posted before this copier first read format 2, unless its order was given another group.
+bool AutoTagIsSignal(const FeedSignal &s, ulong ticket, string comment)
+{
+   if(AutoTagId(comment) != s.id) return false;
+   if(g_feedGroupKey == "") return true;
+   string key = AutoTagGroup(comment);
+   if(key != "") return key == g_feedGroupKey;
+   if(!GroupLegacyApplies(s.postedUtc, AutoV2())) return false;
+   string given = AutoTicketGroup(ticket);
+   return given == "" || given == g_feedGroupKey;
+}
+
 // An order or open trade of the EA's for this signal, by its comment: found when the reply to the order was lost
 // (a timeout) or MT5 stopped before the EA saved its ticket. 0 when there's none.
-ulong AutoFindByTag(long id)
+ulong AutoFindByTag(const FeedSignal &s)
 {
    for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
       ulong ticket = OrderGetTicket(i);
       if(ticket == 0 || AutoGone(ticket) || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
-      if(AutoTagId(OrderGetString(ORDER_COMMENT)) == id) return ticket;
+      if(AutoTagIsSignal(s, ticket, OrderGetString(ORDER_COMMENT))) return ticket;
    }
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       if(PositionGetTicket(i) == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
-      if(AutoTagId(PositionGetString(POSITION_COMMENT)) == id) return (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      ulong pid = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(AutoTagIsSignal(s, pid, PositionGetString(POSITION_COMMENT))) return pid;
    }
    return 0;
 }
@@ -745,6 +880,7 @@ ulong AutoFindByTag(long id)
 void AutoRemember(const FeedSignal &s, const CopyPlan &p, ulong ticket, datetime untilUtc)
 {
    GlobalVariableSet(AutoTicketName("I", ticket), (double)s.id);
+   if(g_feedGroupKey != "") GlobalVariableSet(AutoTicketName("G", ticket), GroupKeyNum(g_feedGroupKey));
    GlobalVariableSet(AutoTicketName("X", ticket), (double)untilUtc);
    GlobalVariableSet(AutoTicketName("L", ticket), p.half);
    GlobalVariableSet(AutoTicketName("E", ticket), InpCloseHours > 0 ? (double)(s.postedUtc + InpCloseHours * 3600) : 0.0);
@@ -780,8 +916,10 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
 {
    why = "";
    retry = 0;
-   // 1. Auto trade is on (and this EA is the one chosen in the app), with usable inputs, and MT5 lets the EA trade
+   // 1. Auto trade is on (and this EA is the one chosen in the app), the app reads the group whose EA is in use, the
+   // inputs are usable, and MT5 lets the EA trade
    if(!AutoIsOn()) { why = AutoSwitchOn() ? ChoiceWhy() : AUTO_OFF; return PLACE_WAIT; }
+   if(!FeedHeadPlaces(g_feedHead, why)) return PLACE_WAIT;   // the file's groups don't match, or its setup is unknown
    if(!AutoInputsOk(why)) return PLACE_WAIT;
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) { why = "Algo Trading is off in MT5 (the toolbar button)"; return PLACE_WAIT; }
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) { why = "\"Allow Algo Trading\" is off in the EA's settings"; return PLACE_WAIT; }
@@ -841,7 +979,7 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    double lots = AutoLot(dir, p.first, p.sl, why);
    if(lots <= 0) return PLACE_WAIT;
    // 8. Not placed already: by another chart a moment ago, or before MT5 stopped
-   ulong found = AutoFindByTag(s.id);
+   ulong found = AutoFindByTag(s);
    if(found > 0)
    {
       AutoRemember(s, p, found, until);
@@ -857,7 +995,7 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    if(!sent || !AutoDone(g_trade.ResultRetcode()) || ticket == 0)
    {
       // A reply lost on the way (a timeout) can hide an order that went through: then it's placed, and managed.
-      found = AutoFindByTag(s.id);
+      found = AutoFindByTag(s);
       if(found == 0)
       {
          why = "the broker refused the order: " + AutoFail();
@@ -889,12 +1027,33 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    return PLACE_DONE;
 }
 
-// What a signal needs now. `ticket` is the order placed for it (0 if none).
-int AutoTodo(const FeedSignal &s, ulong &ticket)
+// The global variables that say what was done with a signal: `revKey` the rev the EA acted on (GGC_S_), `orderKey`
+// the ticket of its order (GGC_O_). Its group's names; or copier 1.00's, without a key, for a signal posted before
+// this copier first read format 2 (GroupLegacyApplies) that has 1.00's names and not yet its group's: what 1.00
+// placed or skipped in the last hour isn't placed again. 1.00's order, once given another group (AutoGroupAdopt),
+// isn't this signal's. Under format 1 the names are 1.00's, as today.
+void AutoSignalKeys(const FeedSignal &s, string &revKey, string &orderKey)
 {
-   string revKey = AutoSignalName("S", s.id);
+   revKey = AutoSignalName("S", s.id);
+   orderKey = AutoSignalName("O", s.id);
+   if(g_feedGroupKey == "" || GlobalVariableCheck(revKey) || GlobalVariableCheck(orderKey)) return;
+   if(!GroupLegacyApplies(s.postedUtc, AutoV2())) return;
+   string oldRev = AutoGroupSignalName("S", "", s.id);
+   string oldOrder = AutoGroupSignalName("O", "", s.id);
+   if(!GlobalVariableCheck(oldRev) && !GlobalVariableCheck(oldOrder)) return;
+   string given = AutoTicketGroup((ulong)AutoGetNum(oldOrder, 0));
+   if(given != "" && given != g_feedGroupKey) return;
+   revKey = oldRev;
+   orderKey = oldOrder;
+}
+
+// What a signal needs now. `ticket` is the order placed for it (0 if none); `revKey` and `orderKey` are its names
+// (AutoSignalKeys).
+int AutoTodo(const FeedSignal &s, ulong &ticket, string &revKey, string &orderKey)
+{
+   AutoSignalKeys(s, revKey, orderKey);
    bool same = GlobalVariableCheck(revKey) && MathAbs(GlobalVariableGet(revKey) - s.revNum) < 0.5;
-   ticket = (ulong)AutoGetNum(AutoSignalName("O", s.id), 0);
+   ticket = (ulong)AutoGetNum(orderKey, 0);
    bool waiting = ticket > 0 && OrderSelect(ticket);
    if(s.state != "ok") return waiting ? TODO_CANCEL : TODO_NONE;
    if(same) return TODO_NONE;
@@ -903,13 +1062,15 @@ int AutoTodo(const FeedSignal &s, ulong &ticket)
    return TODO_PLACE;
 }
 
+// The wait state of a signal of the file's group
 int AutoWaitIndex(long id)
 {
    int n = ArraySize(g_waits);
    for(int i = 0; i < n; i++)
-      if(g_waits[i].id == id) return i;
+      if(g_waits[i].id == id && g_waits[i].group == g_feedGroupKey) return i;
    ArrayResize(g_waits, n + 1);
    g_waits[n].id = id;
+   g_waits[n].group = g_feedGroupKey;
    g_waits[n].why = "";
    g_waits[n].retryAt = 0;
    return n;
@@ -930,8 +1091,8 @@ void AutoNotPlaced(const FeedSignal &s, string why, int retry)
 void AutoCopyLocked(const FeedSignal &s)
 {
    ulong ticket;
-   int todo = AutoTodo(s, ticket);
-   string orderKey = AutoSignalName("O", s.id);
+   string revKey, orderKey;
+   int todo = AutoTodo(s, ticket, revKey, orderKey);
    if(todo == TODO_NONE) return;
    if(todo == TODO_CANCEL)
    {
@@ -943,7 +1104,7 @@ void AutoCopyLocked(const FeedSignal &s)
    }
    if(todo == TODO_KEEP)   // filled, or deleted by hand, before the signal changed: the trade keeps its own levels
    {
-      AutoSetFlag(AutoSignalName("S", s.id), s.revNum);
+      AutoSetFlag(revKey, s.revNum);
       PrintFormat("Auto trade: signal %I64d changed after its order #%I64u was filled or deleted: left as it is", s.id, ticket);
       return;
    }
@@ -956,9 +1117,9 @@ void AutoCopyLocked(const FeedSignal &s)
    int retry;
    int r = AutoPlace(s, why, retry);
    if(r == PLACE_WAIT) { AutoNotPlaced(s, why, retry); return; }
-   if(r == PLACE_SKIP)
+   if(r == PLACE_SKIP)   // this copier's decision: its group's names from now on, as AutoRemember's
    {
-      AutoSetFlag(orderKey, 0);
+      AutoSetFlag(AutoSignalName("O", s.id), 0);
       AutoSetFlag(AutoSignalName("S", s.id), s.revNum);
       RecordAdd(s.id, "skipped", 0, 0, 0, why);
       AutoPush(StringFormat("Signal %I64d not traded: %s", s.id, why));
@@ -971,7 +1132,8 @@ void AutoCopyLocked(const FeedSignal &s)
 void AutoCopyOne(const FeedSignal &s)
 {
    ulong ticket;
-   int todo = AutoTodo(s, ticket);   // a first look without the lock: most seconds there's nothing to do
+   string revKey, orderKey;
+   int todo = AutoTodo(s, ticket, revKey, orderKey);   // a first look without the lock: most seconds there's nothing to do
    if(todo == TODO_NONE) return;
    if(todo == TODO_PLACE)
    {

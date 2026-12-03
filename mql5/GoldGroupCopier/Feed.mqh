@@ -4,10 +4,14 @@
 //|  Common\Files\GoldSignals\group_signals.csv, which the app       |
 //|  rewrites when its signals change, and every 30 seconds.         |
 //+------------------------------------------------------------------+
-// Uses g_tester from the main file.
+// Uses g_tester from the main file; FeedHead, FeedHeadParse(), FeedTime() and GroupKey() from Groups.mqh.
 //
 // The format is fixed (the app's copier.py writes it). ASCII, one line each:
-//   feed,1,2026-12-03 09:41:07                                format 1, written by the app at this time (UTC)
+//   feed,2,2026-12-03 09:41:07,-1002681139854,-1002681139854,limit,half
+//                                                             format 2, written by the app at this time (UTC), the
+//                                                             group it reads, the group whose EA is in use and its
+//                                                             setup (Groups.mqh). Format 1, "feed,1,<time>", from an
+//                                                             app before the EA page, is still read.
 //   id,rev,posted_utc,direction,entry_low,entry_high,sl,state the header
 //   812,1a2b3c4d,2026-12-03 09:41:02,buy,4180.00,4185.00,4175.00,ok
 //   end
@@ -33,17 +37,11 @@ struct FeedSignal
 };
 
 FeedSignal g_feed[];
+FeedHead   g_feedHead;             // the last complete file's first line (format 0 until one is read)
+string     g_feedGroupKey = "";    // GroupKey of the group it reads, which its signals' names carry ("" under format 1)
 datetime   g_feedWrittenUtc = 0;   // when the app last wrote the file, by its own clock (0 = not read yet)
 datetime   g_feedReadUtc = 0;      // when this EA last read a complete file, UTC
 bool       g_feedMissing = true;   // the file isn't there (the app hasn't run on this PC, or never wrote it)
-
-// "2026-12-03 09:41:02" (UTC) as a datetime
-datetime FeedTime(string s)
-{
-   string t = s;
-   StringReplace(t, "-", ".");
-   return StringToTime(t);
-}
 
 // "1a2b3c4d" as a number (0 to 4294967295, exact in a double)
 double FeedRevNum(string rev)
@@ -59,8 +57,8 @@ double FeedRevNum(string rev)
    return v;
 }
 
-// Reads the file into g_feed. False, with g_feed as it was, when the file is missing, still being written, or not
-// this format.
+// Reads the file into g_feed, and its first line into g_feedHead. False, with both as they were, when the file is
+// missing, still being written, or not format 1 or 2.
 bool FeedRead()
 {
    string name = g_tester ? FEED_TESTER_FILE : FEED_FILE;
@@ -73,7 +71,7 @@ bool FeedRead()
    }
    g_feedMissing = false;
    FeedSignal rows[];
-   datetime written = 0;
+   FeedHead head;
    bool ended = false, ok = true, first = true;
    while(!FileIsEnding(h))
    {
@@ -87,8 +85,7 @@ bool FeedRead()
       if(first)
       {
          first = false;
-         if(n < 3 || f[0] != "feed" || f[1] != "1") { ok = false; break; }
-         written = FeedTime(f[2]);
+         if(!FeedHeadParse(f, n, head)) { ok = false; break; }
          continue;
       }
       if(n >= 1 && f[0] == "id") continue;   // the header
@@ -106,9 +103,11 @@ bool FeedRead()
       rows[k].state = f[7];
    }
    FileClose(h);
-   if(!ok || !ended) return false;
+   if(!ok || !ended || first) return false;   // first: no first line, so not the app's file
    ArraySwap(g_feed, rows);
-   g_feedWrittenUtc = written;
+   g_feedHead = head;
+   g_feedGroupKey = head.format == 2 ? GroupKey(head.group) : "";
+   g_feedWrittenUtc = head.writtenUtc;
    g_feedReadUtc = TimeGMT();
    return true;
 }

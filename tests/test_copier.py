@@ -1,4 +1,6 @@
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from goldsignals.copier import (NOT_SEEN, CopierTrades, FeedHead, FeedRow, FeedWriter, copier_summary, feed_rows,
@@ -242,17 +244,38 @@ def test_the_copiers_status_says_what_to_fix_first(tmp_path):
     assert "isn't on a chart" in copier_summary(gone, NOW, live)["problem"]
 
 
+MQL = Path(__file__).resolve().parents[1] / "mql5"
+
+
 def test_the_ea_reads_the_same_file_names_and_states():
     """Feed.mqh, Status.mqh and Trade.mqh must agree with copier.py."""
-    from pathlib import Path
-
-    mql = Path(__file__).resolve().parents[1] / "mql5" / "GoldGroupCopier"
+    mql = MQL / "GoldGroupCopier"
     feed, status, trade = ((mql / f).read_text() for f in ("Feed.mqh", "Status.mqh", "Trade.mqh"))
     assert '"GoldSignals\\\\group_signals.csv"' in feed and '"Tester_group_signals.csv"' in feed
-    assert 'f[0] != "feed" || f[1] != "1"' in feed
+    assert "FeedHeadParse(" in feed and 'f[1] != "1"' not in feed
     assert '"GoldSignals\\\\copier.txt"' in status and '"GoldSignals\\\\copier_trades.csv"' in status
-    assert '"time_utc,id,account,state,ticket,lots,price,detail"' in status
+    assert '"time_utc,id,account,state,ticket,lots,price,detail,group"' in status
+    for key in ('"feed_group="', '"setup_group="', '"setup="'):
+        assert key in status, key
     for state in ("not_placed", "skipped", "placed", "filled", "half", "closed", "expired", "cancelled"):
         assert f'"{state}"' in trade, state
     for state in ("skip", "app"):
         assert f's.state == "{state}"' in trade
+
+
+def test_the_copier_keeps_each_groups_signals_apart():
+    groups = (MQL / "GoldGroupCopier" / "Groups.mqh").read_text(encoding="utf-8")
+    trade = (MQL / "GoldGroupCopier" / "Trade.mqh").read_text(encoding="utf-8")
+    assert "16777619" in groups and '"%08X"' in groups
+    assert '"GGC_%s_%s_%s_%I64d"' in trade and '"GGC %I64d %s"' in trade
+    for call in ('AutoTicketName("G"', 'AutoName("V2")', "GroupKeepsLimit(", "GroupLegacyApplies(",
+                 "FeedHeadPlaces(", "void AutoGroupPending()"):
+        assert call in trade, call
+    assert "AutoGroupPending();" in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
+
+
+def test_the_copier_checks_use_the_apps_group_keys():
+    checks = (MQL / "GoldGroupCopierChecks.mq5").read_text(encoding="utf-8")
+    pairs = re.findall(r'GroupKey\("([^"]*)"\) == "([0-9A-F]{8})"', checks)
+    assert ("-1002681139854", "772C642C") in pairs and ("-1001", "23DBAFD6") in pairs
+    assert all(group_key(g) == k for g, k in pairs)

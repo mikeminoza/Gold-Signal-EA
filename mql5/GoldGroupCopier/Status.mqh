@@ -6,8 +6,8 @@
 //|  (copier_trades.csv, one line added each time).                  |
 //+------------------------------------------------------------------+
 // Uses from the main file: g_tester, UtcNow(), Stamp() and Px(); from Trade.mqh AutoSwitchOn(), AutoAlgoAllowed(),
-// AutoWarn(), AutoLots(), AutoPendingCount() and AutoOpenCount(); g_feedWrittenUtc from Feed.mqh; and AccountIsDemo()
-// from Push.mqh.
+// AutoWarn(), AutoLots(), AutoPendingCount(), AutoOpenCount() and AutoTicketGroup(); g_feedWrittenUtc, g_feedHead and
+// g_feedGroupKey from Feed.mqh; GroupKey() from Groups.mqh; and AccountIsDemo() from Push.mqh.
 //
 // copier.txt has the zone EA's ea.txt format, so the app reads both the same way. ASCII, one key=value per line:
 //   version=1
@@ -25,10 +25,16 @@
 //   waiting=1                        the copier's limits waiting
 //   open=0                           the copier's trades open
 //   app_choice=copier                the app's choice the copier last read (Choice.mqh's g_choiceUse), empty: no file
+//   feed_group=772C642C              the key (Groups.mqh's GroupKey) of the group group_signals.csv holds, empty under
+//                                    format 1 or before a file is read
+//   setup_group=772C642C             the key of the group whose EA is in use, as the file says; empty: none, or format 1
+//   setup=limit half                 that EA's entry and exits, as the file says; empty under format 1 (the inputs)
 // It is written to copier.tmp, then moved over copier.txt, so the app never reads a half-written file. Not written in
 // the Strategy Tester, nor before MT5 knows the account.
 //
-// copier_trades.csv: time_utc,id,account,state,ticket,lots,price,detail. The states:
+// copier_trades.csv: time_utc,id,account,state,ticket,lots,price,detail,group. group is the key of the signal's
+// group: the group of the order or trade the line is about, else the group of the file read; empty under format 1.
+// Lines from copier 1.00 have no group field. The states:
 //   not_placed  not placed yet: detail says why (Auto trade off, spread, ...); tried again until the signal's hour is over
 //   skipped     never placed: the price was past the SL, or the signal can't be traded as written
 //   placed      a limit placed, or a trade opened at the market
@@ -37,7 +43,8 @@
 //   closed      closed: TP, SL, at entry, 24 h after the signal, by the broker, or in MT5 by hand
 //   expired     the limit wasn't filled within the hour
 //   cancelled   the limit was deleted: the signal changed or was deleted, marked not taken, Auto trade turned off,
-//               switched off in Gold Signals (another EA chosen), or deleted in MT5
+//               switched off in Gold Signals (another EA chosen), Gold Signals switched to another group or reads
+//               another group than the EA in use, or deleted in MT5
 // In the Strategy Tester the lines go to Common\Files\Tester_copier_trades.csv, emptied when a test starts.
 
 #define STATUS_FOLDER        "GoldSignals"
@@ -45,7 +52,7 @@
 #define STATUS_FILE          "GoldSignals\\copier.txt"
 #define RECORDS_FILE         "GoldSignals\\copier_trades.csv"
 #define RECORDS_TESTER_FILE  "Tester_copier_trades.csv"
-#define RECORDS_HEADER       "time_utc,id,account,state,ticket,lots,price,detail"
+#define RECORDS_HEADER       "time_utc,id,account,state,ticket,lots,price,detail,group"
 #define STATUS_EVERY_MS      10000   // how often OnTimer rewrites the status
 #define STATUS_NL            "\r\n"
 
@@ -90,6 +97,11 @@ void StatusWrite()
    if(login == 0) return;   // MT5 isn't logged in yet: OnTimer tries again next second
    g_statusAt = GetTickCount64();
 
+   // The groups and the setup the last file named (format 2); all empty under format 1 or before a file is read
+   bool named = g_feedHead.format == 2;
+   string setupGroup = named ? GroupKey(g_feedHead.setupGroup) : "";
+   string setup = named && (g_feedHead.entry != "" || g_feedHead.exits != "") ? g_feedHead.entry + " " + g_feedHead.exits : "";
+
    string body =
       "version=1" + STATUS_NL +
       "time_utc=" + StatusStampSecs(UtcNow()) + STATUS_NL +
@@ -105,7 +117,10 @@ void StatusWrite()
       "feed_utc=" + (g_feedWrittenUtc > 0 ? StatusStampSecs(g_feedWrittenUtc) : "") + STATUS_NL +
       "waiting=" + (string)AutoPendingCount() + STATUS_NL +
       "open=" + (string)AutoOpenCount() + STATUS_NL +
-      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL;
+      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL +
+      "feed_group=" + g_feedGroupKey + STATUS_NL +
+      "setup_group=" + setupGroup + STATUS_NL +
+      "setup=" + StatusAscii(setup) + STATUS_NL;
 
    FolderCreate(STATUS_FOLDER, FILE_COMMON);   // already there after the first time; a real failure shows at FileOpen
    ResetLastError();
@@ -136,13 +151,16 @@ string RecordText(string s)
    return out;
 }
 
-// Adds a line to copier_trades.csv. The app may be reading it, or another chart writing: tried a few times.
+// Adds a line to copier_trades.csv. The app may be reading it, or another chart writing: tried a few times. The line
+// ends with the signal's group: the group of the order or trade it's about, else the group of the file read.
 void RecordAdd(long id, string state, ulong ticket, double lots, double price, string detail)
 {
    string name = g_tester ? RECORDS_TESTER_FILE : RECORDS_FILE;
-   string line = StringFormat("%s,%I64d,%I64d,%s,%s,%s,%s,%s", StatusStampSecs(UtcNow()), id, AccountInfoInteger(ACCOUNT_LOGIN),
+   string group = AutoTicketGroup(ticket);   // "" without a ticket, or when its group isn't known
+   if(group == "") group = g_feedGroupKey;
+   string line = StringFormat("%s,%I64d,%I64d,%s,%s,%s,%s,%s,%s", StatusStampSecs(UtcNow()), id, AccountInfoInteger(ACCOUNT_LOGIN),
                               state, ticket > 0 ? StringFormat("%I64u", ticket) : "", lots > 0 ? AutoLots(lots) : "",
-                              price > 0 ? Px(price) : "", RecordText(detail));
+                              price > 0 ? Px(price) : "", RecordText(detail), group);
    if(!g_tester) FolderCreate(STATUS_FOLDER, FILE_COMMON);
    int h = INVALID_HANDLE, err = 0;
    for(int attempt = 0; attempt < 5 && h == INVALID_HANDLE; attempt++)

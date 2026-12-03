@@ -16,7 +16,8 @@
 // Why these exits: on the group's signals from May to Nov 2026, months the rules weren't fitted on, they won 55% for
 // +2,365 pips; the group's own exits ("TP: open", then "close half" and "close all" messages) lost 648 pips on the
 // same signals. The group's follow-up messages are ignored. The app writes the signals to
-// Common\Files\GoldSignals\group_signals.csv (Feed.mqh); nothing here decides when to buy or sell.
+// Common\Files\GoldSignals\group_signals.csv (Feed.mqh), with the group it reads and the group whose EA is in use
+// (Groups.mqh): the copier places only when they match; nothing here decides when to buy or sell.
 
 input group "The group's signals (from the Gold Signals app)"
 input int    InpFillMinutes   = 60;       // Delete a limit not filled this many minutes after the post
@@ -46,6 +47,7 @@ bool g_tester = false;
 #define CHOICE_ME "copier"   // this EA in the Gold Signals app's "Which EA trades" switch
 #include "GoldGroupCopier\\Choice.mqh"
 #include "GoldGroupCopier\\Push.mqh"
+#include "GoldGroupCopier\\Groups.mqh"
 #include "GoldGroupCopier\\Feed.mqh"
 #include "GoldGroupCopier\\Trade.mqh"
 #include "GoldGroupCopier\\Panel.mqh"
@@ -108,6 +110,7 @@ void OnTimer()
    AutoChoiceTimer();   // the app's choice first: it decides whether this EA may trade
    if(g_startupDue) StartupPush();
    if(!g_tester) FeedRead();
+   AutoGroupPending();   // live: deletes the waiting limits of any group but the one in use
    AutoCopy();
    AutoManagePending();
    AutoManage();
