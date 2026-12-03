@@ -808,6 +808,73 @@ def test_reading_another_group_pauses_the_ea_in_use_until_switch_back(tmp_path):
     assert b.use_ea("group", "-1001")["ok"] and row(b, "-1001")["state"] == "in_use"  # Switch back
 
 
+def test_switch_back_never_writes_the_new_groups_head_over_the_old_groups_signals(tmp_path):  # final review C1
+    """While Switch back stops the old reader (up to 15 s), the feed thread keeps writing the copier's file: its first
+    line must name the group whose database is open, never the group being switched to over the old group's rows."""
+    from datetime import UTC, datetime
+    from goldsignals.db import save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+
+    holder, seen = {}, []
+    feed = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "group_signals.csv"
+
+    class TickingEngine(FakeEngine):
+        def stop(self, timeout=5.0):  # the feed thread's 2-second tick, landing while the reader disconnects
+            b = holder.get("b")
+            if b is not None and b._mode == "live" and holder.get("watch"):
+                b._feed_once()
+                seen.append(feed.read_bytes().decode("ascii") if feed.exists() else "")
+
+    make_ready(tmp_path, "-1001")
+    fake_mt5(tmp_path)
+    shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
+    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=TickingEngine, clipboard=lambda t: None,
+               mt5=NullLink(), start_poller=False, ea_appdata=tmp_path, fetch_ea=no_github, compile_ea=fake_compile)
+    holder["b"] = b
+    assert b._install("GoldGroupCopier")["ok"]
+    listed(b, "-1002", "B")
+    assert b.use_ea("group", "-1002")["ok"]  # B in use, reading B
+    b.setup_choose_group(-1001)  # reading A: B's EA is paused
+    with b._lock:  # A posts signal 77 (A's own database is open now)
+        save_message(b._conn, RawMessage(77, datetime.now(UTC), "Gold buy now @ 2645-2650"))
+        save_parse(b._conn, 77, 0, Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True))
+    assert "1001" in b._db_path.name
+
+    holder["watch"] = True
+    assert b.use_ea("group", "-1002")["ok"]  # Switch back to B
+    assert seen, "the feed tick ran during the switch"
+    for text in seen:  # B read and B's EA in use (so the copier places) over A's signal 77: never
+        assert not (text.split("\r\n")[0].endswith(",-1002,-1002,limit,half") and "\r\n77," in text), text
+    holder["watch"] = False
+    b._feed_once()
+    text = feed.read_bytes().decode("ascii")
+    assert text.split("\r\n")[0].endswith(",-1002,-1002,limit,half") and "\r\n77," not in text
+
+
+def test_a_switch_that_fails_inside_use_puts_the_group_back_and_says_so(tmp_path):  # final review M1
+    class FailingOnce(FakeEngine):
+        fail = []
+
+        def start(self):
+            if FailingOnce.fail:
+                FailingOnce.fail.pop()
+                raise RuntimeError("the reader didn't start")
+
+    make_ready(tmp_path, "-1001")
+    fake_mt5(tmp_path)
+    shutil.copy(ROOT / "config.example.toml", tmp_path / "config.example.toml")
+    b = Bridge(tmp_path / "config.toml", toaster=FakeToaster(), engine_factory=FailingOnce, clipboard=lambda t: None,
+               mt5=NullLink(), start_poller=False, ea_appdata=tmp_path, fetch_ea=no_github, compile_ea=fake_compile)
+    listed(b, "-1002", "Other Group")
+    FailingOnce.fail.append(True)
+    r = b.use_ea("group", "-1002")  # the copier was added first, then the switch failed
+    assert r == {"ok": False, "error": "Couldn't switch to Other Group: the reader didn't start", "added": False,
+                 "fetch": no_github()}
+    assert b._settings().group == -1001 and "1001" in b._db_path.name  # config names the group read again
+    s = b.state()
+    assert s["mode"] == "live" and s["eas"]["in_use"]["kind"] == "none" and b._engine is not None  # reading -1001 again
+
+
 def test_use_a_groups_ea_needs_telegram_and_changes_nothing(tmp_path):
     fake_mt5(tmp_path)
     b, _ = bridge(tmp_path, compile_ea=fake_compile)

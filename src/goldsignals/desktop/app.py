@@ -62,6 +62,14 @@ GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a 
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,200}$")
 
 
+def _short(e: Exception) -> str:
+    """An error in a few words for the page: its first line (its kind when it has no text)."""
+    lines = str(e).strip().splitlines()
+    text = lines[0].strip() if lines else ""
+    text = text or type(e).__name__
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
 class Bridge:
     """Every method here is callable from the page. Internal state is underscore-prefixed, because
     pywebview exposes public attributes to JavaScript."""
@@ -119,6 +127,10 @@ class Bridge:
         read_group = self._settings().group
         ealist.ensure(self._settings_conn, str(read_group) if read_group else None, datetime.now(UTC))
         self._db_path: Path | None = None
+        # The group whose database is open in Live mode (None in Practice): set with `_db_path`, under `_lock`. While a
+        # switch of groups stops the old reader, config.toml already names the new group, so the copier's file and its
+        # lines go by this group, never by config's
+        self._db_group: str | None = None
         self._mt5 = mt5 or Mt5Link()
         self._price: dict | None = None  # latest gold price from MT5 (the poller refreshes it)
         self._mt5_status: dict = {'state': 'checking', 'detail': 'Looking for MT5…', 'account': None, 'symbol': None}
@@ -223,10 +235,12 @@ class Bridge:
                 mode = "practice"
             ai = self._gemini(settings)
             with self._lock:  # no window call is using the old connection while it closes
+                db_path = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
+                conn = connect(db_path, shared=True)  # first: if it can't be opened, the old database stays open
                 if self._conn is not None:
                     self._conn.close()
-                self._db_path = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
-                self._conn = connect(self._db_path, shared=True)
+                self._db_path, self._conn = db_path, conn
+                self._db_group = str(settings.group) if mode == "live" and settings.group is not None else None
                 api = DesktopApi(self._conn, settings, status_source=self._status,
                                  settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
                                  market=lambda: self._price, mt5_status=lambda: self._mt5_status,
@@ -426,11 +440,12 @@ class Bridge:
 
     def _feed_head(self) -> FeedHead | None:
         """The signals file's first line: the group the app reads, and the group whose EA is in use with its setup.
-        None when no group is set."""
-        group = self._settings().group
-        if not group:
-            return None
+        The group read is the one whose database is open (`_db_group`), so it always names the group of the rows below
+        it, also while a switch of groups is stopping the old reader. None when no group's database is open."""
         with self._lock:
+            group = self._db_group
+            if not group:
+                return None
             use = ealist.in_use(self._settings_conn)
             row = ealist.find(self._settings_conn, use.group) if use.kind == "group" and use.group else None
         setup = Setup.from_dict(row.get("setup")) if row else None
@@ -467,7 +482,8 @@ class Bridge:
         """What the copier did with one signal, on the account MT5 is logged into (any account when unknown)."""
         try:
             account = (self._mt5_status.get("account") or {}).get("login")
-            key = group_key(str(self._settings().group)) if self._mode == "live" else None
+            with self._lock:  # the group whose signals the page shows: its database is the one open
+                key = group_key(self._db_group) if self._mode == "live" and self._db_group else None
             return signal_copier(self._copier_trades.for_signal(int(message_id), key), account)
         except Exception:
             log.exception("couldn't read the copier's trades")
@@ -605,7 +621,11 @@ class Bridge:
                     return refuse(r["error"], fetch)
                 added = was == "none"  # an old one updated in place reloads on its chart: no second chart
             if str(self._settings().group) != group or self._mode != "live":
-                self._switch_group(group)
+                failed = self._switch_group(group, telegram["group"])
+                if failed:
+                    name = next((r.get("name") for r in items if r.get("kind") == "group" and r.get("group") == group),
+                                None) or f"Group {group}"
+                    return refuse(f"Couldn't switch to {name}: {failed}", fetch)
         elif kind == "zone":
             self._mt5_installs(fresh=True)
             if self._ea_state == "none":
@@ -619,10 +639,28 @@ class Bridge:
         self._choice_once()
         return {"ok": True, "error": None, "added": added, "fetch": fetch}
 
-    def _switch_group(self, group: str) -> None:
-        """Read `group` in Live mode, as choosing it in setup does (Telegram is set up)."""
-        update_config_value(self._config_path, "group", json.dumps(group))  # "-1001" or an @username, as setup writes
-        self._read_live()
+    def _switch_group(self, group: str, previous) -> str | None:
+        """Read `group` in Live mode, as choosing it in setup does (Telegram is set up). None when it does. When the
+        switch fails: why, in a few words, with config.toml's group put back to `previous` (the group it named before)
+        and the app reading again what it read before (its mode and that group's database)."""
+        mode = self._mode
+        try:
+            update_config_value(self._config_path, "group", json.dumps(group))  # "-1001" or an @username, as setup writes
+            self._read_live()
+            return None
+        except Exception as e:
+            log.exception("switching to group %s failed", group)
+            why = _short(e)
+        try:
+            update_config_value(self._config_path, "group", json.dumps("" if previous is None else str(previous)))
+            with self._lifecycle:
+                settings = self._settings()
+                was = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
+                if self._mode != mode or self._db_path != was or (mode == "live" and self._engine is None):
+                    self._open(mode)
+        except Exception:
+            log.exception("going back to group %s failed", previous)
+        return why
 
     def _read_live(self) -> None:
         self._run(self._setup.close())  # release the Telegram session file for the reader
