@@ -582,7 +582,7 @@ class Bridge:
         return {"use": choice, "label": label, "file_error": self._choice.error, "paused": paused}, eas
 
     def _use(self, kind: str, group: str | None) -> dict:
-        refuse = lambda error: {"ok": False, "error": error, "added": False}  # noqa: E731
+        refuse = lambda error, fetch=None: {"ok": False, "error": error, "added": False, "fetch": fetch}  # noqa: E731
         if kind not in ("none", "zone", "group"):
             return refuse(f"Unknown EA: {kind}")
         with self._lock:
@@ -591,7 +591,7 @@ class Bridge:
             return refuse(f"{ZONE_NAME} isn't on the list: click Add {ZONE_NAME} first.")
         if kind == "group" and not any(r.get("kind") == "group" and r.get("group") == group for r in items):
             return refuse(f"There's no EA for Group {group} on the list.")
-        added = False
+        added, fetch = False, None  # fetch: what GitHub gave, when Use installed or updated an EA (shown as its note)
         if kind == "group":
             telegram = self._setup.status()
             if not (telegram["has_keys"] and telegram["logged_in"]):
@@ -600,22 +600,24 @@ class Bridge:
             if self._copier_state in ("none", "old"):  # copier 1.00 can't read the group's setup (format 2)
                 was = self._copier_state
                 r = self._install(COPIER_NAME)
+                fetch = r.get("fetch")
                 if not r["ok"]:
-                    return refuse(r["error"])
-                added = was == "none"  # an update is reloaded on its chart by MT5: nothing to attach
+                    return refuse(r["error"], fetch)
+                added = was == "none"  # an old one updated in place reloads on its chart: no second chart
             if str(self._settings().group) != group or self._mode != "live":
                 self._switch_group(group)
         elif kind == "zone":
             self._mt5_installs(fresh=True)
             if self._ea_state == "none":
                 r = self._install(ZONE_NAME)
+                fetch = r.get("fetch")
                 if not r["ok"]:
-                    return refuse(r["error"])
+                    return refuse(r["error"], fetch)
                 added = True
         with self._lock:
             ealist.set_in_use(self._settings_conn, kind, group)
         self._choice_once()
-        return {"ok": True, "error": None, "added": added}
+        return {"ok": True, "error": None, "added": added, "fetch": fetch}
 
     def _switch_group(self, group: str) -> None:
         """Read `group` in Live mode, as choosing it in setup does (Telegram is set up)."""
@@ -909,9 +911,11 @@ class Bridge:
         """The EA page's Use: make one EA the only one that trades ("none": no EA trades). A group's EA needs Telegram
         set up; the copier is added to MT5 first when it isn't there or is an older version, then the app reads that
         group in Live mode. GoldZoneSignals is added to MT5 first when it isn't there. MT5 itself is never opened. An
-        install that fails changes nothing. `added`: the EA was just added to MT5 (it needs attaching to a chart)."""
+        install that fails changes nothing. `added`: the EA was just added to MT5 (it needs attaching to a chart).
+        `fetch`: what GitHub gave when Use installed or updated an EA (also when that install failed), else None."""
         kind, group = str(kind or ""), (str(group) if group not in (None, "") else None)
-        return self._alone(lambda: self._use(kind, group), {"ok": False, "error": EA_BUSY, "added": False})
+        busy = {"ok": False, "error": EA_BUSY, "added": False, "fetch": None}
+        return self._alone(lambda: self._use(kind, group), busy)
 
     def remove_ea(self, kind, group=None):
         """The EA page's Remove: the row goes, and the EA in use becomes none first. GoldZoneSignals also leaves MT5

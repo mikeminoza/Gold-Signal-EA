@@ -788,7 +788,8 @@ def test_use_a_groups_ea_reads_that_group_and_adds_the_copier(tmp_path):
     b, experts = live_bridge(tmp_path)
     listed(b, "-1002", "Other Group", "market", "all1")
     r = b.use_ea("group", "-1002")
-    assert r == {"ok": True, "error": None, "added": True} and (experts / "GoldGroupCopier.ex5").is_file()
+    assert r == {"ok": True, "error": None, "added": True, "fetch": no_github()} and (experts / "GoldGroupCopier.ex5").is_file()
+    assert r["fetch"]["note"] == "It's the newest version on GitHub."  # shown as Add showed it
     assert "1002" in b._db_path.name and read_choice_file(tmp_path) == "copier"
     assert b.state()["eas"]["in_use"] == {"kind": "group", "group": "-1002", "name": "Other Group"}
     b._feed_once()
@@ -825,12 +826,13 @@ def test_use_goldzonesignals_then_none(tmp_path):
     b, experts = live_bridge(tmp_path)
     assert b.use_ea("zone")["added"] is True and (experts / "GoldZoneSignals.ex5").is_file()
     assert read_choice_file(tmp_path) == "zone" and b.state()["ea_choice"]["label"] == "GoldZoneSignals"
-    assert b.use_ea("none")["ok"] and read_choice_file(tmp_path) == "none"
+    assert b.use_ea("none") == {"ok": True, "error": None, "added": False, "fetch": None}  # nothing installed
+    assert read_choice_file(tmp_path) == "none"
 
 
 def test_use_without_mt5_says_so_and_changes_nothing(tmp_path):
     b, _ = bridge(tmp_path)
-    assert b.use_ea("zone") == {"ok": False, "error": NO_MT5, "added": False}
+    assert b.use_ea("zone") == {"ok": False, "error": NO_MT5, "added": False, "fetch": no_github()}  # GitHub was asked first
     assert b.state()["eas"]["in_use"]["kind"] == "none"
 
 
@@ -895,7 +897,7 @@ def test_add_and_update_save_what_was_worked_out(tmp_path):
 
 def test_refusals_name_the_ea_and_update_needs_the_groups_database(tmp_path):
     b, _ = live_bridge(tmp_path)
-    assert b.use_ea("both") == {"ok": False, "error": "Unknown EA: both", "added": False}
+    assert b.use_ea("both") == {"ok": False, "error": "Unknown EA: both", "added": False, "fetch": None}
     assert "-1009" in b.use_ea("group", "-1009")["error"] and "-1009" in b.remove_ea("group", "-1009")["error"]
     listed(b, "-1002", "Other Group")
     r = b.update_ea_setup("-1002")  # never read on this PC: nothing to work it out from
