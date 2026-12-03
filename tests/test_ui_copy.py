@@ -59,16 +59,35 @@ def test_ea_guide_lists_the_real_ea_inputs():
         assert name in js, f"the guide's settings table doesn't list {name}"
 
 
-def test_page_calls_only_what_the_bridge_and_the_preview_offer():
+def test_page_calls_only_what_the_bridge_and_the_preview_offer():  # updated
     js, fake = read("app.js"), read("fake-api.js")
     called = set(re.findall(r"\bapi\.(\w+)\(", js))
-    assert {"install_zone_ea", "remove_zone_ea", "set_ea_push_arrived"} <= called
+    assert {"install_zone_ea", "use_ea", "remove_ea", "add_ea", "update_ea_setup", "set_ea_push_arrived"} <= called
     bridge = {name for name in vars(Bridge) if not name.startswith("_") and callable(getattr(Bridge, name))}
-    assert called - bridge == set()  # each one is a Bridge method
-    assert [name for name in sorted(called) if f"{name}:" not in fake] == []  # and the dev preview has it
-    for action in ("ea-guide", "ea-install", "ea-remove", "ea-arrived"):
-        assert f'"{action}"' in js
-    assert '"ea-guide"' in fake and "ea_attached:" in fake and "zone_ea," in fake
+    assert called - bridge == set()
+    assert [name for name in sorted(called) if f"{name}:" not in fake] == []
+    for action in ("ea-guide", "ea-install", "ea-arrived", "open-eas", "ea-use", "ea-remove", "ea-add",
+                   "ea-update-setup", "ea-details", "ea-switch-back"):
+        assert f'"{action}"' in js, action
+    assert '"ea-guide"' in fake and "ea_attached:" in fake and "zone_ea," in fake and "eas:" in fake
+
+
+def test_settings_no_longer_has_the_eas():
+    js = read("app.js")
+    start = js.index("function renderSettings(")
+    body = js[start:js.index("\n}\n", start)]
+    for gone in ("Which EA trades", "GoldZoneSignals EA", "GoldGroupCopier EA", "copier-install", "ea-choice"):
+        assert gone not in body, gone
+
+
+def test_the_ea_page_says_what_the_design_says():
+    js = read("app.js")
+    for text in ("Only the EA in use trades, and only while its Auto trade button in MT5 is ON too.",
+                 "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.",
+                 "the best of four ways on the same past signals, so expect less", "Switch back", "Use none",
+                 "Add GoldZoneSignals", "Add an EA for ", "Update the setup", "Copies its signals: ",
+                 "Zone strategy, not from a group"):
+        assert text in js, text
 
 
 def test_push_examples_use_the_eas_own_words():

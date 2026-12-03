@@ -166,8 +166,8 @@ signal arrives; clicking it opens that signal.
 ### With MetaTrader 5 open
 
 Gold Signals **never opens MT5 by itself**, and **never trades without your confirmation**. The GoldGroupCopier EA
-(below) trades the group's signals only once you choose it under Settings › Which EA trades and switch on its Auto
-trade button in MT5. When you've opened MT5 and
+(below) trades the group's signals only once it's in use on the EA page and you switch on its Auto trade button in
+MT5. When you've opened MT5 and
 logged in, it connects by itself:
 
 - **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
@@ -252,8 +252,8 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
 - **A live account** asks you to confirm, naming the account. A Yes is remembered for that account; a No leaves Auto
   trade off, and it asks again next time.
 - **It needs** MT5's **Algo Trading** button on and "Allow Algo Trading" ticked in the EA's settings.
-- **It also needs** GoldZoneSignals chosen under Settings › **Which EA trades** in Gold Signals (the default is None;
-  see the GoldGroupCopier section below).
+- **It also needs** GoldZoneSignals in use on the EA page in Gold Signals (the default is none in use; see The EA
+  page below).
 - **Limits** (EA inputs):
   - risk 1% per trade
   - max lot 0.10
@@ -268,16 +268,17 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
   one account, say desktop plus a VPS, would both trade.
 
 **Install and set up:**
-- **In the app:** Settings › GoldZoneSignals EA › **Add the EA to MT5**. When this copy of Gold Signals is a git clone,
+- **In the app:** the **EA** page › **Use** on GoldZoneSignals, which adds it to MT5 first when it isn't there (or
+  **Add GoldZoneSignals** if it was removed from the list). When this copy of Gold Signals is a git clone,
   it first gets the newest version from GitHub (`git pull --ff-only`), then copies the EA into every MT5 on this PC and
-  compiles it, without opening MT5. Once it's there, the same button reads **Update the EA in MT5**, and "Installed in
-  MT5" says whether MT5's copy is this version. **Remove from MT5** (click it twice) deletes the EA's files from MT5's
+  compiles it, without opening MT5. The setup guide's **Install the EA** button does the same, and its row on the EA
+  page says whether MT5's copy is this version. **Remove** (click it twice) deletes the EA's files from MT5's
   Experts folder; a chart it's running on, its log and MT5's global variables are left alone. Updates to the app's own
   code take effect when Gold Signals restarts.
 - **On another PC:** set Gold Signals up there from GitHub, then use the same buttons.
 - **The guide:** Getting started has a "Phone alerts from the EA" section that ticks itself off from the status file
-  the EA writes (`Common\Files\GoldSignals\ea.txt`). The **GoldZoneSignals guide**, opened from Settings or the
-  guide, explains the strategy, setup on the phone and the PC, every setting, every push, and troubleshooting.
+  the EA writes (`Common\Files\GoldSignals\ea.txt`). The **GoldZoneSignals guide**, opened from its Details on the
+  EA page or from the guide, explains the strategy, setup on the phone and the PC, every setting, every push, and troubleshooting.
 - **Then:** open an **XAUUSD M15** chart and drag **GoldZoneSignals** onto it.
 
 **Check it against the group before trusting it. No MT5 needed:** the app's **EA** page shows the replay below, or
@@ -299,6 +300,38 @@ This replays the EA's rules on the group's whole history. It's a line-by-line Py
 file), then `.venv\Scripts\python -m goldsignals ea-compare` gives the same report. The Strategy Tester can't tell
 the broker's time zone, so the `InpTesterGMT` input (2 by default, plus 1 hour in US summer time) must match your
 broker, or the 12:00–15:30 UTC window is shifted.
+
+## The EA page: which EA trades
+
+The **EA** button at the top (or the "Trading: …" chip at the bottom) of the main screen opens the EA page. It lists
+every EA, in the order you added them, and **only the one in use trades** (and only while its Auto trade button in MT5
+is ON too). Each row says what it is: **Zone strategy, not from a group** for GoldZoneSignals, or **Copies its
+signals: …** for a group's EA, with its setup.
+- **Use** makes that EA the one in use. It adds the EA to MT5 first when it isn't there (a group's EA uses
+  GoldGroupCopier, and updates an older copier in place), then tells you to attach it to an XAUUSD chart and turn on
+  its Auto trade. **Use none** stops every EA trading. Nothing opens MT5.
+- **Remove** (click it twice) takes the row off the list. GoldZoneSignals is also deleted from MT5; a group's EA forgets
+  its setup, and GoldGroupCopier leaves MT5 with the last group's EA.
+- **Add:** **+ Add an EA for** the group the app reads in Live mode, once it has at least 50 signals. The app works
+  out the EA's setup in the background (with a progress line). **Add GoldZoneSignals** puts it back on the list.
+- **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another
+  group (or is in Practice mode) its row says "Paused: the app is reading …" and the footer chip says "(paused)".
+  **Switch back** makes it the one in use again, switching the app back to its group.
+- **Details:** GoldZoneSignals opens its replay with **Open the guide**. A group's EA shows its setup and the four
+  ways it chose from, with **Update the setup** and **Results ›**.
+
+**The four ways.** A setup is an entry and exits: a limit at their first price for an hour, or at the market when
+posted; half at 1x the risk with the SL moved to entry and the rest at 2x, or all at 1x the risk. The app grades all
+four on the same past signals of the group, and the EA uses the way with the **most pips**. These are the best of four
+ways on the same past signals, so **expect less from it**. Each way closes 24 hours after the post at the latest,
+ignores the group's TPs and messages, uses their SL and a $0.30 spread. A row's second line shows the numbers of the
+way in use, and whether the group's strategy looks like a system or a person. **Update the setup** works it out again
+from that group's own signals.
+
+**The copier's setup comes from the app,** not from MT5's inputs: it enters at the market only **within 5 minutes of
+the post** (a limit way waits an hour), and it trades that EA's way. **Upgrading:** if you had GoldGroupCopier chosen
+before, the group the app reads gets its EA in use, with **today's setup** (the limit entry and half-and-rest exits
+below), until you press Update the setup.
 
 ## Trading the group's own signals: the GoldGroupCopier EA
 
@@ -332,19 +365,18 @@ it every 30 seconds anyway, and the EA reads it every second. Practice signals a
 
 **What it did:** each step goes to `Common\Files\GoldSignals\copier_trades.csv`, with pushes to your phone. The
 signal's page in the app shows the steps under **Copier EA**: placed, filled, half step, closed, or why it wasn't
-placed. Settings › **GoldGroupCopier EA** shows whether it's running, Auto trade, its waiting and open trades, and
-whether it's getting the signals.
+placed. The EA page shows, on the row of the group's EA in use, whether the copier is running, Auto trade, its waiting
+and open trades, and whether it's getting the signals.
 
 **Auto trade** works like GoldZoneSignals': a button on the chart, OFF by default, and a live account asks once. When
 it's off, nothing is placed and waiting limits are deleted; open trades are still managed to the end.
-- **Which EA trades:** Settings › **Which EA trades** picks one: None, GoldGroupCopier or GoldZoneSignals. **The default
-  is None**, so after this update no EA trades until you choose one, once both EAs in MT5 run this version: an
-  older EA ignores the switch, and Settings and the chip say so while its Auto trade is ON. Only the chosen EA trades, and only while its Auto
-  trade button is ON too. The app writes the choice to `Common\Files\GoldSignals\ea_choice.txt`, and each EA reads it
-  every second. Switching an EA off deletes its waiting limits; its open trades are still managed to the end. The chip
-  at the bottom of the main screen ("Trading: …") shows the choice. With the button ON but another EA chosen, the
-  chart's panel says so. Without the file (no Gold Signals on that PC) an EA trades as before. The Strategy Tester
-  ignores the switch.
+- **Which EA trades:** the **EA** page (see above) picks one. **The default is none in use**, so after this update no
+  EA trades until you press Use on one, once both EAs in MT5 run this version: an older EA ignores the switch, and the
+  chip says so while its Auto trade is ON. Only the EA in use trades, and only while its Auto trade button is ON too.
+  The app writes the choice to `Common\Files\GoldSignals\ea_choice.txt`, and each EA reads it every second. Switching an
+  EA off deletes its waiting limits; its open trades are still managed to the end. The chip at the bottom of the main
+  screen ("Trading: …") shows the EA in use. With the button ON but another EA in use, the chart's panel says so.
+  Without the file (no Gold Signals on that PC) an EA trades as before. The Strategy Tester ignores the switch.
 - **It needs** MT5's Algo Trading button on, "Allow Algo Trading" ticked, and Gold Signals running in Live mode on the
   same PC.
 - **Limits** (EA inputs): risk 1% per trade, max lot 0.10, the minimum lot only if it risks at most 2%, spread at most
@@ -355,8 +387,8 @@ it's off, nothing is placed and waiting limits are deleted; open trades are stil
 - **Use one MT5 for it.** Two copies on one terminal place each signal once, but two terminals on one account, say a
   desktop and a VPS, would both trade.
 
-**Install:** Settings › GoldGroupCopier EA › **Add the copier to MT5**, like GoldZoneSignals. Then open an XAUUSD chart,
-drag **GoldGroupCopier** onto it and tick "Allow Algo Trading". **Try it on a demo account first.**
+**Install:** press **Use** on a group's EA on the EA page: it adds the copier to MT5 like GoldZoneSignals (or updates an
+older one in place). Then open an XAUUSD chart, drag **GoldGroupCopier** onto it and tick "Allow Algo Trading". **Try it on a demo account first.**
 
 **In MT5's Strategy Tester:** `.venv\Scripts\python -m goldsignals copier-feed --all` writes every saved signal to
 `Common\Files\Tester_group_signals.csv`. Then close MT5 and run it with `mql5\backtest-copier.ini` (the steps are at

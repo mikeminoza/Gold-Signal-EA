@@ -292,3 +292,8 @@ div.res-row:hover { background: none; }
 .gc-mark { display: inline-block; width: 18px; font-weight: 700; color: var(--dim); }
 .gc-mark.sys { color: var(--gain); }
 .gc-mark.per { color: var(--loss); }
+
+/* the EA page: a row's lines on the left, its buttons on the right */
+.setlist .it.ea-it { align-items: flex-start; }
+.ea-it .btns { flex-shrink: 0; justify-content: flex-end; }
+.ea-it .pill { vertical-align: 1px; }

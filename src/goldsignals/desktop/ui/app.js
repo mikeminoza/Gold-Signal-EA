@@ -14,7 +14,7 @@ let api = null;
 let S = null; // last state from Python
 let selected = null; // selected signal id
 const autoSelected = new Set(); // new signals already auto-opened once (never again)
-let sheet = null; // "messages" | "results" | "ea" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
+let sheet = null; // "messages" | "results" | "ea" | "eas" | "ea-group" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
 let busy = false; // a setup / order call is running
@@ -28,7 +28,6 @@ let exportResult = null;
 let backupResult = "";
 let eaInstalling = ""; // the GoldZoneSignals EA is being added, updated or removed: "Adding…", "Updating…", "Removing…"
 let eaInstallNote = ""; // its progress or result, for Settings and the GoldZoneSignals guide
-let eaRemoveArmed = false; // Remove was clicked once: the next click removes
 const copied = {}; // copy-button key -> time it was clicked
 
 /* ---------- formatting ---------- */
@@ -228,10 +227,12 @@ async function renderDetail(force = false) {
 function openSheet(name) {
   sheet = name;
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea"].includes(name));
+  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea", "eas", "ea-group"].includes(name));
   if (name === "messages") renderMessages();
   if (name === "results") renderResults();
   if (name === "ea") renderEa();
+  if (name === "eas") renderEas(true);
+  if (name === "ea-group") renderEaGroup(true);
   if (name === "settings") renderSettings();
   if (name === "setup") {
     const st = S.setup;
@@ -800,7 +801,8 @@ function eaMt5Line() {
   const z = S.zone_ea;
   if (!z) return "";
   const installed = !eaInMt5() ? "not added yet" : z.install_state === "old" ? "added, but not this app's version" : "added";
-  return `<div class="state-note">In MT5: ${installed} · ${eaStatusText()} · <a data-action="open-settings">Settings ›</a></div>`;
+  return `<div class="state-note">In MT5: ${installed} · ${eaStatusText()}</div>
+    <div class="btns"><a data-action="open-eas">‹ EA</a><button class="btn" data-action="ea-guide">Open the guide</button></div>`;
 }
 
 function renderEa() {
@@ -863,6 +865,241 @@ async function eaClick(t) {
   return false;
 }
 
+/* ---------- The EA page: every EA, which one is in use, adding and removing them ---------- */
+
+const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastKey: "" };
+const EAS_NOTES = "Only the EA in use trades, and only while its Auto trade button in MT5 is ON too. " +
+  "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.";
+const EA_ENTRY_WORDS = { limit: "a limit at their first price for an hour", market: "at the market when posted" };
+const EA_EXIT_WORDS = { half: "half at 1x the risk with the SL moved to entry, the rest at 2x", all1: "all at 1x the risk" };
+const EA_CHECK_WORDS = { system: "a system", person: "a person", mixed: "mixed" };
+const easData = () => (S && S.eas) || { rows: [], in_use: { kind: "none" }, read: null, add: { zone: false, group: null }, work: {}, mode: "live" };
+const easKey = (r) => String(r.key);
+const easRowFor = (key) => easData().rows.find((r) => easKey(r) === String(key));
+
+function openEas() {
+  eas.armed = null;
+  eas.note = "";
+  eas.bad = false;
+  return openSheet("eas");
+}
+
+// The way a group's EA trades today (its setup), with the numbers it got on the group's old signals
+const easWayInUse = (r) => (r.ways || []).find((w) => r.setup && w.entry === r.setup.entry && w.exits === r.setup.exits) || null;
+const easCheckText = (c) => (c && c.verdict ? `check: ${EA_CHECK_WORDS[c.verdict] || esc(c.verdict)} (${c.score} of ${c.checked})` : "");
+
+function easSecondLine(r) {
+  if (r.kind === "zone") return `${eaStatusText()} · Installed in MT5: ${eaInstalledText()}`;
+  const w = easWayInUse(r);
+  if (!w) return "Today's setup, not compared yet: open it and click Update the setup to compare the four ways.";
+  const check = easCheckText(r.check);
+  return `From ${w.signals} old signals: ${signedNum(w.pips)} pips · ${plural(w.traded, "trade")} · ${w.win_rate == null ? "—" : `${w.win_rate}%`} won` +
+    `${check ? ` · ${check}` : ""}`;
+}
+
+function easCopierLines() {
+  return `<span class="sub">Copier: ${copierStatusText()}</span>
+    <span class="sub">Copier installed in MT5: ${copierInstalledText()}</span>
+    <span class="sub">Signals sent to it: ${copierFeedText()}</span>`;
+}
+
+function easRowHtml(r, i) {
+  const key = easKey(r);
+  const data = `data-kind="${r.kind}" ${r.kind === "group" ? `data-group="${esc(r.group)}"` : ""}`;
+  const off = eas.busy ? "disabled" : "";
+  const desc = r.kind === "zone" ? "Zone strategy, not from a group" : `Copies its signals: ${esc(r.label || "its setup isn't worked out yet")}`;
+  const use = r.state === "paused" ? `<button class="btn" data-action="ea-switch-back" ${data} ${off}>Switch back</button>`
+    : r.state === "in_use" ? '<button class="btn" disabled>In use</button>'
+    : `<button class="btn" data-action="ea-use" ${data} ${off}>Use</button>`;
+  const armed = eas.armed === key;
+  const tag = r.state === "in_use" ? ' <span class="pill grey">IN USE</span>' : r.state === "paused" ? ' <span class="pill grey">PAUSED</span>' : "";
+  return `<div class="it ea-it"><span><b>${i + 1}. ${esc(r.name)}</b>${tag}
+      <span class="sub">${desc}</span><span class="sub">${easSecondLine(r)}</span>
+      ${r.kind === "group" && r.state !== "off" ? easCopierLines() : ""}
+      ${r.state === "paused" ? `<span class="sub bad">${esc(r.why)}</span>` : ""}</span>
+    <span class="btns">${use}<button class="btn" data-action="ea-details" ${data}>Details</button>
+      <button class="btn ${armed ? "danger" : ""}" data-action="ea-remove" ${data} ${off}>${armed ? "Yes, remove it" : "Remove"}</button></span></div>`;
+}
+
+function easWorkHtml(d) {
+  const w = d.work || {};
+  if (!w.running && !w.error) return "";
+  const row = easRowFor(w.group);
+  const name = row ? row.name : d.add && d.add.group && String(d.add.group.group) === String(w.group) ? d.add.group.name : "the group";
+  return w.running ? `<div class="state-note">Working out ${esc(name)}'s setup: ${esc(w.progress || "starting…")}</div>`
+    : `<div class="warn">${esc(w.error)}</div>`;
+}
+
+function easControls(d) {
+  const off = eas.busy ? "disabled" : "";
+  const g = d.add && d.add.group;
+  const buttons = [];
+  if (d.in_use && d.in_use.kind !== "none") buttons.push(`<button class="btn" data-action="ea-use" data-kind="none" ${off}>Use none</button>`);
+  if (g) {
+    buttons.push(g.ok
+      ? `<button class="btn" data-action="ea-add" data-kind="group" ${off}>+ Add an EA for ${esc(g.name)}</button>`
+      : `<button class="btn" data-action="ea-add" data-kind="group" disabled>+ Add an EA for ${esc(g.name)}</button>
+         <span class="hint">needs ${g.needed} signals, has ${g.signals}</span>`);
+  }
+  if (d.add && d.add.zone) buttons.push(`<button class="btn" data-action="ea-add" data-kind="zone" ${off}>Add GoldZoneSignals</button>`);
+  return buttons.length ? `<div class="btns">${buttons.join("")}</div>` : "";
+}
+
+function easNoteHtml() {
+  const busy = eas.busy ? '<div class="state-note">Working: if the EA has to be added to MT5 first, this takes a moment.</div>' : "";
+  return `${busy}${eas.note ? `<div class="hint note ${eas.bad ? "bad" : ""}">${esc(eas.note)}</div>` : ""}`;
+}
+
+function renderEas(force = false) {
+  if (sheet !== "eas") return;
+  const d = easData();
+  const key = JSON.stringify([d, S.zone_ea, S.copier, eas.armed, eas.busy, eas.note, eas.bad]);
+  if (!force && key === eas.lastKey) return;
+  eas.lastKey = key;
+  const box = $("sheet").querySelector(".scroll");
+  const scrollTop = box ? box.scrollTop : 0;
+  const list = d.rows.length
+    ? `<div class="setlist">${d.rows.map(easRowHtml).join("")}</div>`
+    : '<div class="empty">No EA yet. Add one below.</div>';
+  $("sheet").innerHTML = `${head("EAs")}
+    <p>Each EA can trade in MT5. Pick the one to use: it's the only one that trades.</p>
+    <div class="scroll res">${list}${easControls(d)}${easWorkHtml(d)}${easNoteHtml()}
+      <p class="hint">${EAS_NOTES}</p></div>`;
+  const again = $("sheet").querySelector(".scroll");
+  if (again) again.scrollTop = scrollTop;
+}
+
+function renderEaGroup(force = false) {
+  if (sheet !== "ea-group") return;
+  const d = easData();
+  const r = easRowFor(eas.group);
+  if (!r) return openEas(); // the row is gone (removed)
+  const key = JSON.stringify([r, d.work, d.read, d.mode, eas.busy, eas.note, eas.bad]);
+  if (!force && key === eas.lastKey) return;
+  eas.lastKey = key;
+  const box = $("sheet").querySelector(".scroll");
+  const scrollTop = box ? box.scrollTop : 0;
+  const inUse = easWayInUse(r);
+  const ways = (r.ways || []).length
+    ? `<table class="res-table num"><thead><tr><th>Entry</th><th>Exits</th><th>Trades</th><th>Won</th><th>Pips</th></tr></thead><tbody>
+      ${r.ways.map((w) => `<tr><td>${EA_ENTRY_WORDS[w.entry] || esc(w.entry)}${w === inUse ? ' <span class="pill grey">IN USE</span>' : ""}</td>
+        <td>${EA_EXIT_WORDS[w.exits] || esc(w.exits)}</td><td>${w.traded}</td><td>${w.win_rate == null ? "—" : `${w.win_rate}%`}</td>
+        <td class="${plTone(w.pips)}">${signedNum(w.pips)}</td></tr>`).join("")}</tbody></table>
+      <p class="hint">These are the best of four ways on the same past signals, so expect less from it.</p>`
+    : `<p class="hint">Today's setup, not compared yet: click Update the setup to compare the four ways.</p>`;
+  const check = r.check && r.check.verdict
+    ? `<p class="hint">The group's strategy, checked: ${EA_CHECK_WORDS[r.check.verdict] || esc(r.check.verdict)} (${r.check.score} of ${r.check.checked} signs of a system).</p>` : "";
+  const w = d.work || {};
+  const mine = String(w.group) === String(r.group);
+  const work = mine && w.running ? `<div class="state-note">Updating: ${esc(w.progress || "starting…")}</div>`
+    : mine && w.error ? `<div class="warn">${esc(w.error)}</div>` : "";
+  const reads = d.mode === "live" && r.is_read;
+  const results = reads ? '<a data-action="open-results">Results ›</a>' : '<span class="hint">Results show the group the app reads.</span>';
+  $("sheet").innerHTML = `${head(esc(r.name))}
+    <p><a data-action="open-eas">‹ EA</a></p>
+    <div class="scroll res">
+      <div class="sect">Its setup</div>
+      <p>Copies its signals: ${esc(r.label || "its setup isn't worked out yet")}</p>
+      ${ways}${check}
+      ${r.warning ? `<div class="warn">${esc(r.warning)}</div>` : ""}
+      <div class="btns"><button class="btn" data-action="ea-update-setup" data-kind="group" data-group="${esc(r.group)}" ${eas.busy || (w.running) ? "disabled" : ""}>Update the setup</button>${results}</div>
+      ${work}${easNoteHtml()}
+    </div>`;
+  const again = $("sheet").querySelector(".scroll");
+  if (again) again.scrollTop = scrollTop;
+}
+
+// One call to the Bridge: the page shows "working" meanwhile, then the state is fresh when the result shows.
+async function easDo(call, fallback) {
+  if (eas.busy) return null;
+  eas.busy = true;
+  eas.note = "";
+  eas.bad = false;
+  eas.armed = null;
+  eas.lastKey = "";
+  if (sheet === "eas") renderEas(true); else if (sheet === "ea-group") renderEaGroup(true);
+  let r;
+  try {
+    r = await call();
+  } catch (err) {
+    r = { ok: false, error: String(err) };
+  } finally {
+    eas.busy = false;
+  }
+  await refresh();
+  if (!r.ok && !r.error) r.error = fallback;
+  return r;
+}
+
+function easShow(text, bad = false) {
+  eas.note = text;
+  eas.bad = bad;
+  eas.lastKey = "";
+  if (sheet === "eas") renderEas(true);
+  if (sheet === "ea-group") renderEaGroup(true);
+}
+
+async function easUse(kind, group) {
+  const r = await easDo(() => api.use_ea(kind, group || null), "That EA couldn't be used.");
+  if (!r) return;
+  const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
+  const added = r.ok && r.added
+    ? `Added ${kind === "zone" ? "GoldZoneSignals" : "GoldGroupCopier"} to MT5: attach it to an XAUUSD chart (Navigator › Expert Advisors), then turn on its Auto trade.` : "";
+  easShow(r.ok ? `${fetched}${added}`.trim() : `${fetched}${r.error}`, !r.ok);
+}
+
+// Remove asks first: the first click explains, the second removes.
+async function easRemove(kind, group) {
+  if (eas.busy) return;
+  const row = easRowFor(kind === "zone" ? "zone" : group);
+  const key = kind === "zone" ? "zone" : String(group);
+  if (eas.armed !== key) {
+    eas.armed = key;
+    const name = row ? row.name : "this EA";
+    const text = kind === "zone"
+      ? `Remove takes GoldZoneSignals off this list and deletes it from MT5's Experts folder on this PC.${eaRunning() ? " It's running on a chart: remove it there too (right-click the chart › Expert Advisors › Remove)." : ""} ` +
+        "Trades it opened keep their SL and TP, but nothing closes half at +$12 or closes them at 17:00 UTC any more. Click \"Yes, remove it\" to go ahead."
+      : `Remove takes ${name}'s EA off this list and forgets its setup. If it's the EA in use, no EA trades afterwards. ` +
+        "When it's the last group's EA, GoldGroupCopier is deleted from MT5 too, and trades it opened keep their SL and TP but nothing manages them any more. Click \"Yes, remove it\" to go ahead.";
+    return easShow(text);
+  }
+  const r = await easDo(() => api.remove_ea(kind, group || null), "That EA couldn't be removed.");
+  if (!r) return;
+  easShow(r.ok
+    ? `Removed.${r.removed_from_mt5 ? ` It's out of MT5's Experts folder.${eaRunning() && kind === "zone" ? " It's still running on a chart: right-click the chart › Expert Advisors › Remove." : ""}` : ""}${r.error ? ` ${r.error}` : ""}`
+    : r.error, !r.ok);
+}
+
+async function easAdd(kind) {
+  const r = await easDo(() => api.add_ea(kind), "That EA couldn't be added.");
+  if (!r) return;
+  easShow(r.ok ? (kind === "group" ? "Working out its setup from the group's old signals: this takes a few minutes. The EA appears in the list when it's done." : "") : r.error, !r.ok);
+}
+
+async function easUpdateSetup(group) {
+  const r = await easDo(() => api.update_ea_setup(group), "The setup couldn't be updated.");
+  if (!r) return;
+  easShow(r.ok ? "Working out the setup again from the group's old signals: this takes a few minutes." : r.error, !r.ok);
+}
+
+async function easClick(t) {
+  const d = t.dataset;
+  switch (d.action) {
+    case "ea-use": case "ea-switch-back": return easUse(d.kind, d.group);
+    case "ea-remove": return easRemove(d.kind, d.group);
+    case "ea-add": return easAdd(d.kind);
+    case "ea-update-setup": return easUpdateSetup(d.group);
+    case "ea-details":
+      if (d.kind === "zone") return openEa();
+      eas.group = d.group;
+      eas.note = "";
+      eas.bad = false;
+      eas.lastKey = "";
+      return openSheet("ea-group");
+  }
+  return false;
+}
+
 function renderSettings(error = "") {
   const st = S.settings;
   const ready = S.setup.ready;
@@ -877,7 +1114,6 @@ function renderSettings(error = "") {
     ? `<div class="hint num">${exportResult.ok ? `Saved ${plural(exportResult.rows, "signal")} to ${esc(exportResult.path)}` : esc(exportResult.error)}</div>`
     : "";
   const bk = S.backup || {};
-  lastSettingsEaKey = settingsEaKey();
   $("sheet").innerHTML = `${head("Settings")}
     <div class="scroll">
       <div class="sect">Lot sizes</div>
@@ -894,34 +1130,7 @@ function renderSettings(error = "") {
           <button class="toggle ${st.open_tp_target ? "on" : ""}" data-action="toggle-open-tp"></button></div>
       </div>
       <p class="hint">Gold Signals never opens MT5 by itself and never trades without your confirmation. Open MT5 and log in to see live prices and place orders.</p>
-      <div class="sect">Which EA trades</div>
-      <div id="ea-choice-seg">${eaChoiceSeg()}</div>
-      <p class="hint">Only the chosen EA places trades, and only while its Auto trade button in MT5 is ON too. Switching an EA
-        off deletes its waiting limits; its open trades are still managed to the end.</p>
-      <div id="ea-choice-note">${eaChoiceNote()}</div>
-      <div class="sect">GoldZoneSignals EA</div>
-      <div class="setlist num">
-        <div class="it"><span>Status</span><span class="v wrap" id="ea-status-line">${eaStatusText()}</span></div>
-        <div class="it"><span>Trades</span><span class="v wrap" id="ea-trades-line">${eaTradesText(S.zone_ea)}</span></div>
-        <div class="it"><span>Installed in MT5</span><span class="v" id="ea-installed">${eaInstalledText()}</span></div>
-      </div>
-      <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only adds, updates or removes it and reads its status; it never opens MT5. Add and Update first get the newest version from GitHub.</p>
-      <div class="btns" id="ea-buttons">${eaSettingsButtons()}</div>
-      ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}
-      <div class="sect">GoldGroupCopier EA (trades the group's signals)</div>
-      <div class="setlist num">
-        <div class="it"><span>Status</span><span class="v wrap" id="copier-status-line">${copierStatusText()}</span></div>
-        <div class="it"><span>Trades</span><span class="v wrap" id="copier-trades-line">${eaTradesText(S.copier)}</span></div>
-        <div class="it"><span>Installed in MT5</span><span class="v" id="copier-installed">${copierInstalledText()}</span></div>
-        <div class="it"><span>Signals sent to it</span><span class="v wrap" id="copier-feed-line">${copierFeedText()}</span></div>
-      </div>
-      <p class="hint">It places each of the group's signals in MT5 the way they did best under Results: a limit at the first price of
-        the range for an hour, their SL, half closed and the SL moved to entry at 1× the risk, the rest at 2× the risk or 24 hours
-        after the post. The group's "close" messages are ignored. Nothing is placed until it's chosen under Which EA trades and you
-        click <b>Auto trade</b> on its chart (a live account asks once). Its limits: 1% risk, 0.10 lot at most, 3 trades open or waiting, 5 a day, a 5% daily stop.
-        It needs Gold Signals running in Live mode on this PC: the app sends it each signal as it reads it.</p>
-      <div class="btns" id="copier-buttons">${copierButtons()}</div>
-      ${copierNote ? `<div class="hint note">${esc(copierNote)}</div>` : ""}
+      <p class="hint">The EAs are on the EA page.</p>
       <div class="sect">Gemini (reads unclear messages)</div>
       <div class="setlist num">
         <div class="it"><span>Status</span><span class="v wrap">${geminiStatusText()}</span></div>
@@ -1113,7 +1322,7 @@ function eaSteps() {
     { id: "ea-auto", done: g.ea_auto, title: "Auto trade",
       body: `The <b>Auto trade</b> button on the EA's chart panel lets the EA trade its own signals on that MT5 account. It's off until you
         turn it on: first MT5's <b>Algo Trading</b> button, then the panel's button. A live (REAL) account asks you to confirm first;
-        a Yes is remembered for that account. It also trades only while GoldZoneSignals is chosen under Settings › Which EA trades.
+        a Yes is remembered for that account. It also trades only while GoldZoneSignals is in use on the EA page.
         <b>In testing this strategy lost money (−1,235 pips over 75 signals). The limits below are its only brake.</b>
         ${autoLimitsList()}
         Turning it off stops new trades; trades it already opened are still managed to the end, ${MANAGED}.`,
@@ -1217,7 +1426,6 @@ async function installZoneEa(show) {
   if (eaInstalling) return;
   const updating = eaInMt5();
   eaInstalling = updating ? "Updating…" : "Adding…";
-  eaRemoveArmed = false;
   show("Getting the newest version from GitHub, then copying the EA into MT5 and compiling it…");
   let r;
   try {
@@ -1239,45 +1447,10 @@ async function installZoneEa(show) {
     : `${fetched}${r.error || "The EA couldn't be installed."}`);
 }
 
-// Remove asks first: the first click explains, the second removes.
-async function removeZoneEa(show) {
-  if (eaInstalling) return;
-  if (!eaRemoveArmed) {
-    eaRemoveArmed = true;
-    return show(`Remove deletes GoldZoneSignals from MT5's Experts folder on this PC.${eaRunning() ? " It's running on a chart: remove it there too (right-click the chart › Expert Advisors › Remove)." : ""} ` +
-      "Trades it opened keep their SL and TP, but nothing closes half at +$12 or closes them at 17:00 UTC any more. Click \"Yes, remove it\" to go ahead.");
-  }
-  eaRemoveArmed = false;
-  eaInstalling = "Removing…";
-  show("Removing the EA from MT5…");
-  let r;
-  try {
-    r = await api.remove_zone_ea();
-  } catch (err) {
-    r = { ok: false, error: String(err), results: [] };
-  } finally {
-    eaInstalling = "";
-  }
-  await refresh();
-  const removed = (r.results || []).filter((x) => x.ok).length;
-  show(r.ok
-    ? `Removed from ${plural(removed, "MT5 folder")}.${eaRunning() ? " It's still running on a chart: right-click the chart › Expert Advisors › Remove." : ""}`
-    : r.error || "The EA couldn't be removed.");
-}
-
 const eaInstallButton = () =>
   `<button class="btn" data-action="ea-install" ${eaInstalling ? "disabled" : ""}>${eaInstalling && eaInstalling !== "Removing…" ? eaInstalling : eaInMt5() ? "Update the EA in MT5" : "Add the EA to MT5"}</button>`;
-const eaRemoveButton = () => !eaInMt5() && eaInstalling !== "Removing…" ? ""
-  : `<button class="btn ${eaRemoveArmed ? "danger" : ""}" data-action="ea-remove" ${eaInstalling ? "disabled" : ""}>${eaInstalling === "Removing…" ? eaInstalling : eaRemoveArmed ? "Yes, remove it" : "Remove from MT5"}</button>`;
-const eaSettingsButtons = () => `<button class="btn" data-action="ea-guide">Open the guide</button>${eaInstallButton()}${eaRemoveButton()}`;
 function showEaInstall(text) {
   eaInstallNote = text;
-  if (sheet === "settings") {
-    const top = $("sheet").querySelector(".scroll")?.scrollTop || 0; // re-drawing keeps the reader at the EA's buttons
-    renderSettings();
-    const scroll = $("sheet").querySelector(".scroll");
-    if (scroll) scroll.scrollTop = top;
-  }
   if (sheet === "ea-guide") renderEaGuide(true);
 }
 
@@ -1294,67 +1467,23 @@ const eaInstalledText = () => {
   return z.install_state === "old" ? "Yes, but not this app's version: click Update" : "Yes, up to date";
 };
 
-// Settings is drawn once (it has inputs being typed in), so the EA's lines and buttons are updated in place as it changes
-let lastSettingsEaKey = "";
-const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons(),
-  copierStatusText(), copierInstalledText(), copierFeedText(), copierButtons(),
-  eaChoiceSeg(), eaChoiceNote(), eaTradesText(S.zone_ea), eaTradesText(S.copier)]);
 function geminiStatusText() {
   const g = S.gemini || {};
   if (!g.configured) return g.waiting ? `Not set up · ${plural(g.waiting, "message")} waiting` : "Not set up";
   return `Set up · ${esc(g.model || "")}${g.waiting ? ` · ${plural(g.waiting, "message")} waiting` : ""}`;
 }
 
-function updateSettingsEa() {
-  const key = settingsEaKey();
-  if (key === lastSettingsEaKey || !$("ea-status-line")) return;
-  lastSettingsEaKey = key;
-  $("ea-status-line").innerHTML = eaStatusText();
-  $("ea-installed").textContent = eaInstalledText();
-  $("ea-buttons").innerHTML = eaSettingsButtons();
-  $("copier-status-line").innerHTML = copierStatusText();
-  $("copier-installed").textContent = copierInstalledText();
-  $("copier-feed-line").innerHTML = copierFeedText();
-  $("copier-buttons").innerHTML = copierButtons();
-  $("ea-choice-seg").innerHTML = eaChoiceSeg();
-  $("ea-choice-note").innerHTML = eaChoiceNote();
-  $("ea-trades-line").innerHTML = eaTradesText(S.zone_ea);
-  $("copier-trades-line").innerHTML = eaTradesText(S.copier);
-}
+/* The EA in use (the EA page's Use writes ea_choice.txt; each EA trades only when it's the one in use and its own Auto
+   trade button is ON). */
 
-/* Which EA trades: Settings' switch. The app writes the choice to ea_choice.txt; each EA trades only when it's the one
-   chosen and its own Auto trade button is ON. */
-
-const EA_CHOICES = [["none", "None"], ["copier", "GoldGroupCopier"], ["zone", "GoldZoneSignals"]];
-const eaChoice = () => (S.ea_choice && S.ea_choice.use) || "none";
-const eaChoiceSeg = () => `<span class="seg">${EA_CHOICES.map(([v, label]) =>
-  `<button class="${eaChoice() === v ? "on" : ""}" data-action="ea-choice" data-use="${v}">${label}</button>`).join("")}</span>`;
-const eaChoiceNote = () => S.ea_choice && S.ea_choice.file_error ? `<div class="hint note">${esc(S.ea_choice.file_error)}</div>` : "";
-// The main screen's chip; it warns when an EA too old to know the switch is trading anyway (its Auto trade is ON)
+// The main screen's chip: the EA in use (and "(paused)"); it warns when an EA too old to know the switch is trading anyway (its Auto trade is ON)
 function eaChoiceChip() {
   const old = [[S.zone_ea, "GoldZoneSignals"], [S.copier, "GoldGroupCopier"]].filter(([e]) => e && e.ignores_switch).map(([, n]) => n);
-  return `Trading: ${eaChoice() === "none" ? "no EA" : esc(S.ea_choice.label)}` +
+  return `Trading: ${esc(S.ea_choice.label)}${S.ea_choice.paused ? " (paused)" : ""}` +
     (old.length ? ` · <span class="bad">old ${old.join(" and ")} ${old.length === 1 ? "trades" : "trade"} anyway</span>` : "");
 }
 
-// One EA's "Trades" row: whether it's the one chosen, and whether the running EA has picked the choice up
-function eaTradesText(e) {
-  if (!e) return "—";
-  const use = eaChoice();
-  const fix = e.install_state === "old" ? "use Update below" : "remove it from the chart and attach it again";
-  if (e.ignores_switch) return `<span class="bad">Yes, whatever is chosen: this version ignores the switch and its Auto trade is ON · ${fix}</span>`;
-  let text = e.chosen ? "Yes: it's chosen above" : use === "none" ? "No: no EA is chosen above" : `No: ${esc(S.ea_choice.label)} is chosen above`;
-  if (e.seen && e.fresh && e.app_choice == null) text += ` · <span class="bad">this version doesn't know the switch: ${fix}</span>`;
-  else if (e.seen && e.fresh && e.app_choice !== use) text += " · hasn't picked up the change yet";
-  return text;
-}
-
 /* the GoldGroupCopier EA: it places the group's own signals the tested way, from the signals the app writes for it */
-
-let copierBusy = ""; // "Adding…", "Updating…" or "Removing…" while a call runs
-let copierRemoveArmed = false;
-let copierNote = "";
-const copierInMt5 = () => !!(S.copier && S.copier.installed);
 
 function copierStatusText() {
   const c = S.copier;
@@ -1380,74 +1509,6 @@ function copierFeedText() {
   if (!f.written_at) return f.mt5_here ? "Starting…" : "MT5's shared folder isn't on this PC";
   const fresh = Date.now() - new Date(f.written_at).getTime() < 60000;
   return `${fresh ? "Up to date" : `Last sent ${fmtTime(f.written_at)}`} · ${plural(f.signals, "signal")} from the last 26 hours`;
-}
-
-const copierInstallButton = () =>
-  `<button class="btn" data-action="copier-install" ${copierBusy || eaInstalling ? "disabled" : ""}>${copierBusy && copierBusy !== "Removing…" ? copierBusy : copierInMt5() ? "Update the copier in MT5" : "Add the copier to MT5"}</button>`;
-const copierRemoveButton = () => !copierInMt5() && copierBusy !== "Removing…" ? ""
-  : `<button class="btn ${copierRemoveArmed ? "danger" : ""}" data-action="copier-remove" ${copierBusy || eaInstalling ? "disabled" : ""}>${copierBusy === "Removing…" ? copierBusy : copierRemoveArmed ? "Yes, remove it" : "Remove from MT5"}</button>`;
-const copierButtons = () => copierInstallButton() + copierRemoveButton();
-
-function showCopierNote(text) {
-  copierNote = text;
-  if (sheet !== "settings") return;
-  const top = $("sheet").querySelector(".scroll")?.scrollTop || 0;
-  renderSettings();
-  const scroll = $("sheet").querySelector(".scroll");
-  if (scroll) scroll.scrollTop = top;
-}
-
-// Add and Update are the same call, as for GoldZoneSignals: the newest version from GitHub, copied into every MT5 on
-// this PC and compiled there.
-async function installCopier() {
-  if (copierBusy || eaInstalling) return;
-  const updating = copierInMt5();
-  copierBusy = updating ? "Updating…" : "Adding…";
-  copierRemoveArmed = false;
-  showCopierNote("Getting the newest version from GitHub, then copying the copier into MT5 and compiling it…");
-  let r;
-  try {
-    r = await api.install_copier_ea();
-  } catch (err) {
-    r = { ok: false, error: String(err), results: [] };
-  } finally {
-    copierBusy = "";
-  }
-  await refresh();
-  const installed = (r.results || []).filter((x) => x.ok).length;
-  const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
-  showCopierNote(r.ok
-    ? `${fetched}${updating ? "Updated" : "Added"} in ${plural(installed, "MT5 folder")}. ` +
-      (updating ? "If it's on a chart, remove it from the chart and attach it again to run the new version."
-        : "In MT5, open an XAUUSD chart, drag GoldGroupCopier from the Navigator's Expert Advisors onto it, tick \"Allow Algo Trading\", " +
-          "then choose it under Which EA trades and click Auto trade on the chart when you want it to trade. Try a demo account first.")
-    : `${fetched}${r.error || "The copier couldn't be installed."}`);
-}
-
-// Remove asks first: the first click explains, the second removes.
-async function removeCopier() {
-  if (copierBusy || eaInstalling) return;
-  if (!copierRemoveArmed) {
-    copierRemoveArmed = true;
-    return showCopierNote("Remove deletes GoldGroupCopier from MT5's Experts folder on this PC, and the app stops sending it signals. " +
-      `${S.copier && S.copier.fresh ? "It's running on a chart: remove it there too (right-click the chart › Expert Advisors › Remove). " : ""}` +
-      "Trades it opened keep their SL and TP, but nothing closes half at 1× the risk or closes them after 24 hours any more. " +
-      "Click \"Yes, remove it\" to go ahead.");
-  }
-  copierRemoveArmed = false;
-  copierBusy = "Removing…";
-  showCopierNote("Removing the copier from MT5…");
-  let r;
-  try {
-    r = await api.remove_copier_ea();
-  } catch (err) {
-    r = { ok: false, error: String(err), results: [] };
-  } finally {
-    copierBusy = "";
-  }
-  await refresh();
-  const removed = (r.results || []).filter((x) => x.ok).length;
-  showCopierNote(r.ok ? `Removed from ${plural(removed, "MT5 folder")}.` : r.error || "The copier couldn't be removed.");
 }
 
 // What the copier did with one signal (its lines in copier_trades.csv), for the signal's page
@@ -1613,8 +1674,8 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
       <li><b>Desktop MT5.</b> Log into the account the EA should trade (a demo account is safest to start). Then Tools › Options ›
         Notifications: tick "Enable Push Notifications", paste the ID, press <b>Test</b>, and check the phone.</li>
       <li><b>Install the EA</b> with the button below. It first gets the newest version from GitHub (when Gold Signals was set up
-        from GitHub), so the same button, which then reads <b>Update the EA in MT5</b>, also updates it later. Settings ›
-        GoldZoneSignals EA says whether MT5 has this version, and has <b>Remove from MT5</b> too. To do it by hand instead: in MT5, File › Open Data Folder, then copy
+        from GitHub), so the same button, which then reads <b>Update the EA in MT5</b>, also updates it later. The EA
+        page says whether MT5 has this version, and has <b>Remove</b> too. To do it by hand instead: in MT5, File › Open Data Folder, then copy
         <code>GoldZoneSignals.mq5</code> and the <code>GoldZoneSignals</code> folder from Gold Signals' <code>mql5</code> folder into
         <code>MQL5\\Experts</code>. Open the .mq5 in MetaEditor and press F7 to compile it.
         <div class="btns">${eaInstallButton()}</div>
@@ -1810,6 +1871,7 @@ document.addEventListener("click", async (e) => {
   if (sheet === "messages" && (await messagesClick(t)) !== false) return;
   if (sheet === "results" && (await resultsClick(t)) !== false) return;
   if (sheet === "ea" && (await eaClick(t)) !== false) return;
+  if ((sheet === "eas" || sheet === "ea-group") && (await easClick(t)) !== false) return;
   if (t.dataset.url) return api.open_url(t.dataset.url);
   if (t.dataset.guide) return guideAction(t.dataset.guide);
   if (t.dataset.setup) return runSetupStep(t.dataset.setup);
@@ -1841,7 +1903,7 @@ document.addEventListener("click", async (e) => {
     case "close": return closeSheet();
     case "open-messages": return openMessages();
     case "open-results": return openResults();
-    case "open-ea": return openEa();
+    case "open-ea": case "open-eas": return openEas();
     case "messages-banner": return openMessages(S.gemini && S.gemini.to_check ? "check" : "waiting");
     case "open-message": msg.from = sheet === "results" || sheet === "ea" ? sheet : null; return openMessages(null, Number(t.dataset.mid));
     case "save-gemini-key": {
@@ -1870,14 +1932,10 @@ document.addEventListener("click", async (e) => {
       return renderSettings();
     }
     case "open-guide": case "open-guide-link": return openSheet("guide");
-    case "open-settings": geminiNote = ""; exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = "";
-      copierRemoveArmed = false; if (!copierBusy) copierNote = ""; return openSheet("settings");
-    case "ea-guide": eaRemoveArmed = false; return openSheet("ea-guide");
+    case "open-settings": geminiNote = ""; exportResult = null; backupResult = ""; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
+    case "ea-guide": return openSheet("ea-guide");
     case "back-to-guide": return openSheet("guide");
     case "ea-install": return installZoneEa(showEaInstall);
-    case "ea-remove": return removeZoneEa(showEaInstall);
-    case "copier-install": return installCopier();
-    case "copier-remove": return removeCopier();
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
     case "confirm-order": {
@@ -1938,11 +1996,6 @@ document.addEventListener("click", async (e) => {
       await api.set_bring_to_front(!S.settings.bring_to_front);
       await refresh();
       return renderSettings();
-    }
-    case "ea-choice": {
-      const r = await api.set_ea_choice(t.dataset.use);
-      await refresh();
-      return renderSettings(r.ok ? "" : r.error);
     }
     case "toggle-open-tp": {
       await api.set_open_tp_target(!S.settings.open_tp_target);
@@ -2065,7 +2118,8 @@ async function refresh() {
   if (S.show_message != null) openMessages(S.show_message ? null : "waiting", S.show_message || null); // a toast was clicked
   if (sheet === "guide") renderGuide();
   if (sheet === "ea-guide") renderEaGuide();
-  if (sheet === "settings") updateSettingsEa();
+  if (sheet === "eas") renderEas();
+  if (sheet === "ea-group") renderEaGroup();
 }
 
 async function start() {
@@ -2076,6 +2130,7 @@ async function start() {
   if (window.__openSheet === "messages") return openMessages(); // dev previews
   if (window.__openSheet === "results") return openResults();
   if (window.__openSheet === "ea") return openEa();
+  if (window.__openSheet === "eas") return openEas();
   if (window.__openSheet) return openSheet(window.__openSheet);
   const g = S.guide;
   if (g && !g.dismissed && (!g.balance_set || !g.telegram_ready)) openSheet("guide"); // first steps not done yet

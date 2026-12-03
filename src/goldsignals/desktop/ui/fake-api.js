@@ -73,9 +73,39 @@
     feed_at: at(0.05), waiting: 0, open: 0, installed: !copierOff, install_state: copierOff ? "none" : "current", live: true,
     feed: { path: "", mt5_here: true, written_at: copierOff ? null : at(0.03), signals: 3, error: null },
     chosen: true, app_choice: "copier", ignores_switch: false };
-  // Which EA trades (Settings' switch): the copier
-  const EA_LABELS = { none: "No EA", copier: "GoldGroupCopier", zone: "GoldZoneSignals" };
-  const ea_choice = { use: "copier", label: EA_LABELS.copier, file_error: null };
+  // The EA page (#eas; #eas-paused: the app reads another group; #eas-new: the read group has no EA yet). The EA in
+  // use is a group's, so the copier is chosen.
+  const readGroup = view === "eas-paused" ? { group: "-1002", name: "XAUUSD Free Group" } : { group: "-1001", name: "Gold VIP Signals" };
+  const WAYS = [["limit", "half", "at their price, half at 1x, rest at 2x", 351, 190, 1457], ["limit", "all1", "at their price, all at 1x", 351, 201, 1190],
+    ["market", "half", "at the market, half at 1x, rest at 2x", 398, 205, 980], ["market", "all1", "at the market, all at 1x", 398, 214, 730]]
+    .map(([entry, exits, label, traded, won, pipsTotal]) => ({ entry, exits, label, signals: 427, traded, won, win_rate: Math.round(100 * won / traded), pips: pipsTotal }));
+  const groupRow = (group, name, ways) => ({ kind: "group", group, name, setup: { entry: "limit", exits: "half" },
+    label: WAYS[0].label, ways, signals: ways ? 427 : null, check: ways ? { verdict: "person", score: 2, checked: 8 } : null,
+    worked_at: ways ? at(60 * 3) : null, warning: null });
+  const easRows = view === "eas-new" ? [{ kind: "zone", name: "GoldZoneSignals" }]
+    : [{ kind: "zone", name: "GoldZoneSignals" }, groupRow("-1001", "Gold VIP Signals", WAYS), groupRow("-1002", "XAUUSD Free Group", null)];
+  const easInUse = view === "eas-new" ? { kind: "none", group: null } : { kind: "group", group: "-1001" };
+  let easWork = { group: null, running: false, progress: null, error: null };
+  const easList = () => {
+    const rows = easRows.map((r) => {
+      let state = "off", why = null;
+      if (r.kind === "zone") state = easInUse.kind === "zone" ? "in_use" : "off";
+      else if (easInUse.kind === "group" && easInUse.group === r.group) {
+        state = r.group === readGroup.group ? "in_use" : "paused";
+        why = state === "paused" ? `Paused: the app is reading ${readGroup.name}` : null;
+      }
+      return { ...r, key: r.kind === "zone" ? "zone" : r.group, state, why, is_read: r.group === readGroup.group };
+    });
+    const read = easRows.some((r) => r.group === readGroup.group);
+    const used = easRows.find((r) => easInUse.kind === "group" && r.group === easInUse.group);
+    return { rows, in_use: { ...easInUse, name: easInUse.kind === "zone" ? "GoldZoneSignals" : used ? used.name : "No EA" },
+      read: { ...readGroup }, add: { zone: !easRows.some((r) => r.kind === "zone"),
+        group: read ? null : { ...readGroup, signals: 427, needed: 50, ok: true } }, work: { ...easWork }, mode: "live" };
+  };
+  const easChoice = () => {
+    const l = easList(), r = l.rows.find((x) => x.state !== "off");
+    return { use: easInUse.kind === "zone" ? "zone" : easInUse.kind === "group" ? "copier" : "none", label: l.in_use.name, file_error: null, paused: !!r && r.state === "paused" };
+  };
   const copierRecords = {
     1: [["placed", 60 * 20 - 1, 888001, 0.05, 4155, "BUY limit until " + new Date(now.getTime() - (60 * 19) * 60000).toISOString().slice(11, 16) + " UTC"],
       ["filled", 60 * 20 - 12, 888001, 0.05, 4155, ""], ["half", 60 * 19 - 20, 888001, 0.02, 4165, "closed half: +100 pips"],
@@ -244,7 +274,7 @@
         signals, gemini, settings, mt5, select: view === "copier" ? 1 : null, show_message: null, start_with_windows: true,
         guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
-        zone_ea, copier, ea_choice,
+        zone_ea, copier, ea_choice: easChoice(), eas: easList(),
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
@@ -289,14 +319,6 @@
       },
       practice_post: () => ok({ kind: "signal" }), set_mode: () => ok(),
       set_open_tp_target: (on) => { settings.open_tp_target = on; return ok(); },
-      set_ea_choice: (use) => {
-        if (!(use in EA_LABELS)) return Promise.resolve({ ok: false, error: `Unknown EA choice: ${use}` });
-        Object.assign(ea_choice, { use, label: EA_LABELS[use] });
-        zone_ea.chosen = use === "zone";
-        copier.chosen = use === "copier";
-        copier.app_choice = use; // the copier picks it up; the old zone EA never reports it
-        return ok({ error: null });
-      },
       prepare_order: () => ok({
         order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: settings.open_tp_target ? 4194.3 : null, price: 4188.4 },
         tp_from_risk: settings.open_tp_target,
@@ -312,14 +334,38 @@
       install_zone_ea: () => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
         results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
         .then((r) => { Object.assign(zone_ea, { installed: true, install_state: "current" }); return r; }),
-      remove_zone_ea: () => later({ ok: true, error: null, results: [{ folder: eaFolder, ok: true, error: "" }] }, 600)
-        .then((r) => { Object.assign(zone_ea, { installed: false, install_state: "none" }); return r; }),
       set_ea_push_arrived: () => ok(),
-      install_copier_ea: () => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
-        results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
-        .then((r) => { Object.assign(copier, { installed: true, install_state: "current" }); return r; }),
-      remove_copier_ea: () => later({ ok: true, error: null, results: [{ folder: eaFolder, ok: true, error: "" }] }, 600)
-        .then((r) => { Object.assign(copier, { installed: false, install_state: "none" }); return r; }),
+      // The EA page: Use, Remove, Add and Update the setup, like the Bridge's (the delays show the page "working")
+      use_ea: (kind, group) => later(null, 700).then(() => {
+        const fetch = { pulled: true, note: "Got the newest version from GitHub.", app_changed: false };
+        let added = false;
+        if (kind === "zone") { added = !zone_ea.installed; Object.assign(zone_ea, { installed: true, install_state: "current", chosen: true }); copier.chosen = false; }
+        else if (kind === "group") { added = !copier.installed; Object.assign(copier, { installed: true, install_state: "current", chosen: true }); zone_ea.chosen = false; }
+        else { zone_ea.chosen = false; copier.chosen = false; }
+        Object.assign(easInUse, kind === "group" ? { kind, group: String(group) } : { kind, group: null });
+        return { ok: true, error: null, added, fetch: kind === "none" ? null : fetch };
+      }),
+      remove_ea: (kind, group) => later(null, 600).then(() => {
+        const i = easRows.findIndex((r) => (kind === "zone" ? r.kind === "zone" : r.group === String(group)));
+        if (i >= 0) easRows.splice(i, 1);
+        if (easInUse.kind === kind && (kind === "zone" || easInUse.group === String(group))) Object.assign(easInUse, { kind: "none", group: null });
+        if (kind === "zone") Object.assign(zone_ea, { installed: false, install_state: "none", chosen: false });
+        const last = kind === "group" && !easRows.some((r) => r.kind === "group");
+        if (last) Object.assign(copier, { installed: false, install_state: "none", chosen: false });
+        return { ok: true, error: null, removed_from_mt5: kind === "zone" || last };
+      }),
+      add_ea: (kind) => {
+        if (kind === "zone") { easRows.push({ kind: "zone", name: "GoldZoneSignals" }); return ok({ error: null }); }
+        const group = readGroup.group;
+        easWork = { group, running: true, progress: "Downloading gold prices: day 40 of 120", error: null };
+        setTimeout(() => { easRows.push(groupRow(group, readGroup.name, WAYS)); easWork = { group: null, running: false, progress: null, error: null }; }, 3000);
+        return ok({ error: null });
+      },
+      update_ea_setup: (group) => {
+        easWork = { group, running: true, progress: "Grading the four ways on the group's old signals", error: null };
+        setTimeout(() => { const r = easRows.find((x) => x.group === group); if (r) Object.assign(r, groupRow(group, r.name, WAYS)); easWork = { group: null, running: false, progress: null, error: null }; }, 2500);
+        return ok({ error: null });
+      },
       backup_now: () => ok({ path: "...\GoldSignals-backup.zip" }), set_backup_dir: () => ok(), open_backups: () => ok(),
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),
       setup_groups: () => ok({ groups: [{ id: -1001, name: "Gold VIP Signals" }, { id: -1002, name: "XAUUSD Free Group" }] }),
@@ -330,4 +376,5 @@
   if (view === "results-none") window.__openSheet = "results";
   if (view === "copier-off") window.__openSheet = "settings";
   if (view === "ea" || view === "ea-nogroup") window.__openSheet = "ea";
+  if (["eas", "eas-paused", "eas-new"].includes(view)) window.__openSheet = "eas";
 })();

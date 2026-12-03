@@ -874,17 +874,6 @@ class Bridge:
             set_setting(self._settings_conn, "guide_dismissed", "1" if on else "0")
         return {"ok": True}
 
-    def set_ea_choice(self, use):
-        """Settings' "Which EA trades": "none", "copier" or "zone". Saved, then written for the EAs right away (the
-        background loop retries if the file can't be written now)."""
-        use = str(use or "")
-        if use not in CHOICES:
-            return {"ok": False, "error": f"Unknown EA choice: {use}"}
-        with self._lock:
-            set_setting(self._settings_conn, "ea_choice", use)
-        self._choice_once()
-        return {"ok": True, "error": None}
-
     def set_ea_push_arrived(self):
         """The guide's "It arrived": the EA's start-up push reached the phone."""
         with self._lock:
@@ -894,18 +883,6 @@ class Bridge:
     def install_zone_ea(self):
         """The setup guide's "Install the EA": add or update GoldZoneSignals in MT5 (GitHub first; see `_install`)."""
         return self._alone(lambda: self._install(ZONE_NAME), {"ok": False, "results": [], "error": EA_BUSY})
-
-    def remove_zone_ea(self):
-        """Settings' old Remove (until the EA page replaces it): GoldZoneSignals' files out of MT5."""
-        return self._alone(lambda: self._remove_files(ZONE_NAME), {"ok": False, "results": [], "error": EA_BUSY})
-
-    def install_copier_ea(self):
-        """Settings' old Add / Update (until the EA page replaces it): GoldGroupCopier into MT5, GitHub first."""
-        return self._alone(lambda: self._install(COPIER_NAME), {"ok": False, "results": [], "error": EA_BUSY})
-
-    def remove_copier_ea(self):
-        """Settings' old Remove (until the EA page replaces it): GoldGroupCopier's files out of MT5."""
-        return self._alone(lambda: self._remove_files(COPIER_NAME), {"ok": False, "results": [], "error": EA_BUSY})
 
     def use_ea(self, kind, group=None):
         """The EA page's Use: make one EA the only one that trades ("none": no EA trades). A group's EA needs Telegram

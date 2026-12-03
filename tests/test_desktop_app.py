@@ -480,12 +480,12 @@ def test_install_zone_ea_through_the_bridge(tmp_path):
     b._mt5_installs(fresh=True)
     assert b.state()["zone_ea"]["install_state"] == "old"
 
-    r = b.remove_zone_ea()
+    r = b._remove_files("GoldZoneSignals")
     assert r["ok"] is True and r["results"] == [{"folder": str(data), "ok": True, "error": ""}]
     assert not (experts / "GoldZoneSignals.ex5").exists() and not (experts / "GoldZoneSignals").exists()
     s = b.state()
     assert s["zone_ea"]["installed"] is False and s["zone_ea"]["install_state"] == "none"
-    assert b.remove_zone_ea()["error"] == "The EA isn't in MT5 on this PC."
+    assert b._remove_files("GoldZoneSignals")["error"] == "The EA isn't in MT5 on this PC."
 
 
 def test_install_zone_ea_survives_github_failing(tmp_path):
@@ -579,12 +579,12 @@ def test_the_copier_is_installed_and_removed_like_the_zone_ea(tmp_path):
     b, _ = bridge(tmp_path, compile_ea=fake_compile)
     c = b.state()["copier"]
     assert c["installed"] is False and c["problem"] == "The copier hasn't run yet: attach GoldGroupCopier to an XAUUSD chart."
-    r = b.install_copier_ea()
+    r = b._install("GoldGroupCopier")
     assert r["ok"] is True and (experts / "GoldGroupCopier.ex5").is_file()
     assert (experts / "GoldGroupCopier" / "Feed.mqh").is_file() and not (experts / "GoldZoneSignals.ex5").exists()
     s = b.state()
     assert s["copier"]["install_state"] == "current" and s["zone_ea"]["installed"] is False
-    assert b.remove_copier_ea()["ok"] is True and not (experts / "GoldGroupCopier").exists()
+    assert b._remove_files("GoldGroupCopier")["ok"] is True and not (experts / "GoldGroupCopier").exists()
     assert b.state()["copier"]["installed"] is False
 
 
@@ -606,7 +606,7 @@ def test_the_copier_gets_the_live_signals_only(tmp_path):
     make_ready(tmp_path)
     assert b.set_mode("live")["ok"] is True
     assert b._feed_once() is False and not feed.exists()  # the copier isn't in MT5: nothing written
-    b.install_copier_ea()
+    b._install("GoldGroupCopier")
     with b._lock:
         save_message(b._conn, RawMessage(77, datetime.now(UTC), "Gold buy now @ 2645-2650"))
         save_parse(b._conn, 77, 0, Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True))
@@ -698,28 +698,29 @@ def test_ea_choice_defaults_to_none_and_is_written(tmp_path):
 def test_ea_choice_is_saved_and_survives_a_restart(tmp_path):
     from goldsignals.eachoice import read_choice_file
 
-    (tmp_path / "MetaQuotes" / "Terminal" / "Common").mkdir(parents=True)
-    b, _ = bridge(tmp_path)
-    assert b.set_ea_choice("copier") == {"ok": True, "error": None}
-    assert read_choice_file(tmp_path) == "copier"
-    again, _ = bridge(tmp_path)
-    assert again.state()["ea_choice"]["use"] == "copier"
-    assert again.state()["ea_choice"]["label"] == "GoldGroupCopier"
+    fake_mt5(tmp_path)
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    assert b.use_ea("zone")["ok"] is True
+    assert read_choice_file(tmp_path) == "zone"
+    again, _ = bridge(tmp_path, compile_ea=fake_compile)
+    assert again.state()["ea_choice"]["use"] == "zone"
+    assert again.state()["ea_choice"]["label"] == "GoldZoneSignals"
 
 
 def test_unknown_ea_choice_is_refused(tmp_path):
     b, _ = bridge(tmp_path)
-    r = b.set_ea_choice("both")
+    r = b.use_ea("both")
     assert r["ok"] is False and "both" in r["error"]
     assert b.state()["ea_choice"]["use"] == "none"
 
 
 def test_each_ea_says_whether_it_is_chosen(tmp_path):
-    b, _ = bridge(tmp_path)
-    b.set_ea_choice("zone")
+    fake_mt5(tmp_path)
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    b.use_ea("zone")
     s = b.state()
     assert s["zone_ea"]["chosen"] is True and s["copier"]["chosen"] is False
-    b.set_ea_choice("none")
+    b.use_ea("none")
     s = b.state()
     assert s["zone_ea"]["chosen"] is False and s["copier"]["chosen"] is False
 
