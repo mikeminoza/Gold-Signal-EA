@@ -890,11 +890,13 @@ const easCheckText = (c) => (c && c.verdict ? `check: ${EA_CHECK_WORDS[c.verdict
 
 function easSecondLine(r) {
   if (r.kind === "zone") return `${eaStatusText()} · Installed in MT5: ${eaInstalledText()}`;
+  // The setup run's warning (how many days of gold prices it couldn't download), as the details page says it
+  const warn = r.warning ? ` · <span class="bad">⚠ ${esc(r.warning)}</span>` : "";
   const w = easWayInUse(r);
-  if (!w) return "Today's setup, not compared yet: open it and click Update the setup to compare the four ways.";
+  if (!w) return `Today's setup, not compared yet: open it and click Update the setup to compare the four ways.${warn}`;
   const check = easCheckText(r.check);
   return `From ${w.signals} old signals: ${signedNum(w.pips)} pips · ${plural(w.traded, "trade")} · ${w.win_rate == null ? "—" : `${w.win_rate}%`} won` +
-    `${check ? ` · ${check}` : ""}`;
+    `${check ? ` · ${check}` : ""}${warn}`;
 }
 
 function easCopierLines() {

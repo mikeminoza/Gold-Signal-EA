@@ -108,6 +108,13 @@ def test_an_ea_in_mt5_thats_not_this_apps_version_has_update_in_mt5_on_its_row()
         assert "EAS_COPIER_RELOADED" in js[start:js.index("\n}\n", start)], name
 
 
+def test_a_groups_row_says_how_many_price_days_are_missing():  # final review M7
+    js = read("app.js")
+    start = js.index("function easSecondLine(")
+    line = js[start:js.index("\n}\n", start)]
+    assert "esc(r.warning)" in line  # the setup run's warning, escaped, on the row's second line too
+
+
 def test_push_examples_use_the_eas_own_words():
     js = read("app.js")
     root = Path(__file__).resolve().parents[1] / "mql5"
