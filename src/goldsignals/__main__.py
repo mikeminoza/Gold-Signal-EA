@@ -11,6 +11,7 @@ from pathlib import Path
 
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.db import connect
+from goldsignals.easetup import ENTRIES, EXITS, TODAY
 from goldsignals.gemini import GeminiReader
 from goldsignals.report import coverage_report, export_labels
 from goldsignals.service import connected_user, live_db_path, photos_dir, read_group, user_client
@@ -211,14 +212,17 @@ def _grade_group(settings: Settings) -> None:
     print(report(signals, follow, m1))
 
 
-def _copier_feed(settings: Settings) -> None:
-    """Every saved group signal, for a Strategy Tester run of the GoldGroupCopier EA."""
+def _copier_feed(settings: Settings, args: argparse.Namespace) -> None:
+    """Every saved group signal, for a Strategy Tester run of the GoldGroupCopier EA, trading with `--entry` and
+    `--exits` (today's way by default)."""
     import os
 
     from goldsignals.copier import write_tester_feed
+    from goldsignals.easetup import Setup
 
     appdata = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-    path, count = write_tester_feed(connect(live_db_path(settings)), appdata)
+    path, count = write_tester_feed(connect(live_db_path(settings)), appdata, str(settings.group),
+                                    Setup(args.entry, args.exits))
     if not count:
         raise SystemExit("No group signals saved yet.")
     print(f"Wrote {count} signals to {path}.")
@@ -252,6 +256,10 @@ def main(argv: list[str] | None = None) -> None:
     feed = sub.add_parser("copier-feed", help="write the group's signals for the GoldGroupCopier EA in MT5's Strategy Tester")
     feed.add_argument("--all", action="store_true", required=True,
                       help="every saved signal, to Tester_group_signals.csv in MT5's Common/Files folder")
+    feed.add_argument("--entry", choices=ENTRIES, default=TODAY.entry,
+                      help="how the copier enters: a limit at the first price for an hour, or at the market")
+    feed.add_argument("--exits", choices=EXITS, default=TODAY.exits,
+                      help="how it exits: half at 1x the risk and the rest at 2x, or all at 1x")
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
@@ -290,7 +298,7 @@ def main(argv: list[str] | None = None) -> None:
         _grade_group(settings)
         return
     if args.command == "copier-feed":
-        _copier_feed(settings)
+        _copier_feed(settings, args)
         return
 
     _setup_logging(settings)

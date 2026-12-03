@@ -1,13 +1,16 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from goldsignals.copier import (NOT_SEEN, CopierTrades, FeedRow, FeedWriter, copier_summary, feed_rows, parse_trades,
-                                render_feed, replace_file, signal_copier, write_tester_feed)
+from goldsignals.copier import (NOT_SEEN, CopierTrades, FeedHead, FeedRow, FeedWriter, copier_summary, feed_rows,
+                                group_key, parse_trades, render_feed, replace_file, signal_copier, write_tester_feed)
 from goldsignals.db import connect, mark_deleted, record_order, save_message, save_parse, set_not_taken
+from goldsignals.easetup import TODAY, Setup
 from goldsignals.models import Direction, Ignored, RawMessage, Signal
 from goldsignals.zoneea import read_status
 
 NOW = datetime(2026, 12, 3, 9, 45, tzinfo=UTC)
+G = "-1002681139854"
+HEAD = FeedHead(G, G, TODAY)
 BUY = Signal(Direction.BUY, 4180.0, 4185.0, 4175.0, (), True, True)
 SELL = Signal(Direction.SELL, 4210.0, 4205.0, 4220.0, (4190.0,), True, True)
 
@@ -56,9 +59,10 @@ def test_the_testers_file_is_the_group_history_as_the_grader_reads_it(conn, tmp_
     post(conn, 3, 20, BUY)
     mark_deleted(conn, [2], NOW)
     set_not_taken(conn, 3, True, NOW)  # your own choices don't change the test
-    path, count = write_tester_feed(conn, tmp_path, NOW)
+    path, count = write_tester_feed(conn, tmp_path, G, TODAY, NOW)
     assert path == common(tmp_path) / "Tester_group_signals.csv" and count == 2
     lines = path.read_bytes().decode("ascii").split("\r\n")
+    assert lines[0] == "feed,2,2026-12-03 09:45:00,-1002681139854,-1002681139854,limit,half"
     assert [line.split(",")[0] for line in lines[2:4]] == ["1", "3"] and lines[3].endswith(",ok")
 
 
@@ -70,13 +74,20 @@ def test_the_rev_changes_only_when_what_is_traded_changes():
     assert FeedRow(812, NOW, "sell", 4180.0, 4185.0, 4175.0, "ok").rev != row.rev
 
 
+def test_group_keys_are_fnv1a_like_the_copiers():
+    assert group_key(G) == "772C642C" and group_key("@goldvip") == "DB8ADFC8" and group_key("") == ""
+    assert (group_key("-1001"), group_key("-1002")) == ("23DBAFD6", "22DBAE43")
+
+
 def test_the_file_format_is_what_the_ea_reads():
-    text = render_feed([FeedRow(812, NOW - timedelta(seconds=5), "buy", 4180.0, 4185.0, 4175.0, "ok")], NOW)
     rev = FeedRow(812, NOW, "buy", 4180.0, 4185.0, 4175.0, "ok").rev
-    assert text == ("feed,1,2026-12-03 09:45:00\r\n"
+    text = render_feed([FeedRow(812, NOW - timedelta(seconds=5), "buy", 4180.0, 4185.0, 4175.0, "ok")], NOW,
+                       FeedHead(G, G, TODAY))
+    assert text == ("feed,2,2026-12-03 09:45:00,-1002681139854,-1002681139854,limit,half\r\n"
                     "id,rev,posted_utc,direction,entry_low,entry_high,sl,state\r\n"
                     f"812,{rev},2026-12-03 09:44:55,buy,4180.00,4185.00,4175.00,ok\r\n"
                     "end\r\n")
+    assert FeedHead(G, "", None).line(NOW) == "feed,2,2026-12-03 09:45:00,-1002681139854,,,"
 
 
 class Clock:
@@ -90,18 +101,18 @@ class Clock:
 def test_the_writer_writes_on_change_and_every_30_seconds(conn, tmp_path):
     clock = Clock()
     w = FeedWriter(tmp_path, now=clock, sleep=lambda s: None)
-    assert w.tick(conn) is False and not w.path.exists()  # no MT5 on this PC: nothing written
+    assert w.tick(conn, HEAD) is False and not w.path.exists()  # no MT5 on this PC: nothing written
     common(tmp_path)
-    assert w.tick(conn) is True and w.path.read_bytes().endswith(b"end\r\n") and w.signals == 0
+    assert w.tick(conn, HEAD) is True and w.path.read_bytes().endswith(b"end\r\n") and w.signals == 0
     clock.t += timedelta(seconds=10)
-    assert w.tick(conn) is False  # nothing new
+    assert w.tick(conn, HEAD) is False  # nothing new
     post(conn, 1, 0, BUY)
-    assert w.tick(conn) is True and w.signals == 1 and b",buy,4180.00,4185.00,4175.00,ok" in w.path.read_bytes()
+    assert w.tick(conn, HEAD) is True and w.signals == 1 and b",buy,4180.00,4185.00,4175.00,ok" in w.path.read_bytes()
     clock.t += timedelta(seconds=29)
-    assert w.tick(conn) is False
+    assert w.tick(conn, HEAD) is False
     clock.t += timedelta(seconds=1)
-    assert w.tick(conn) is True  # the heartbeat: the EA can tell the app is running
-    assert w.path.read_bytes().startswith(b"feed,1,2026-12-03 09:45:40")
+    assert w.tick(conn, HEAD) is True  # the heartbeat: the EA can tell the app is running
+    assert w.path.read_bytes().startswith(b"feed,2,2026-12-03 09:45:40")
     assert not (w.path.parent / "group_signals.tmp").exists()
     s = w.summary()
     assert s["mt5_here"] and s["signals"] == 1 and s["error"] is None and s["written_at"].startswith("2026-12-03T09:45:40")
@@ -135,9 +146,31 @@ def test_a_failed_write_is_told_and_tried_again_next_tick(conn, tmp_path, monkey
         raise PermissionError(13, "in use")
 
     monkeypatch.setattr(copier.os, "replace", busy)
-    assert w.tick(conn) is False and "Couldn't write" in w.error and w.written_at is None
+    assert w.tick(conn, HEAD) is False and "Couldn't write" in w.error and w.written_at is None
     monkeypatch.undo()
-    assert w.tick(conn) is True and w.error is None
+    assert w.tick(conn, HEAD) is True and w.error is None
+
+
+def test_a_new_setup_or_group_is_written_at_once(tmp_path):
+    common(tmp_path)
+    w = FeedWriter(tmp_path, now=Clock())
+    assert w.offer([], FeedHead(G, G, TODAY)) is True
+    assert w.offer([], FeedHead(G, G, TODAY)) is False
+    assert w.offer([], FeedHead(G, G, Setup("market", "all1"))) is True
+    assert w.offer([], FeedHead("-1001", G, Setup("market", "all1"))) is True
+
+
+def test_each_groups_copier_lines_stay_apart(tmp_path):
+    path = common(tmp_path) / "GoldSignals" / "copier_trades.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("time_utc,id,account,state,ticket,lots,price,detail\n"
+                    "2026-12-03 09:41:03,812,87654321,placed,1,0.05,2650.00,BUY limit until 10:41 UTC\n"
+                    "2026-12-03 09:42:03,812,87654321,placed,2,0.05,2650.00,BUY limit until 10:42 UTC,772C642C\n"
+                    "2026-12-03 09:43:03,812,87654321,placed,3,0.05,2650.00,BUY limit until 10:43 UTC,23DBAFD6\n")
+    trades = CopierTrades(tmp_path)
+    assert [r.ticket for r in trades.for_signal(812, "772C642C")] == [1, 2]  # its own, and copier 1.00's
+    assert [r.ticket for r in trades.for_signal(812)] == [1, 2, 3]
+    assert trades.for_signal(812, "772C642C")[1].detail == "BUY limit until 10:42 UTC"
 
 
 TRADES = """time_utc,id,account,state,ticket,lots,price,detail
@@ -181,12 +214,13 @@ def test_the_trades_file_is_read_again_only_when_it_changed(tmp_path):
 
 STATUS = ("version=1\r\ntime_utc={now}\r\naccount=87654321\r\nserver=MetaQuotes-Demo\r\ndemo=1\r\nsymbol=XAUUSD\r\n"
           "push=0\r\nmqid=1\r\nalgo=1\r\nauto=1\r\nlast_signal_utc=\r\nfeed_utc={feed}\r\nwaiting=1\r\nopen=2\r\n")
+GROUPS = "feed_group=772C642C\r\nsetup_group=772C642C\r\nsetup=limit half\r\n"
 
 
-def write_status(tmp_path, now, feed):
+def write_status(tmp_path, now, feed, extra=""):
     path = common(tmp_path) / "GoldSignals" / "copier.txt"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(STATUS.format(now=now.strftime("%Y-%m-%d %H:%M:%S"), feed=feed))
+    path.write_text(STATUS.format(now=now.strftime("%Y-%m-%d %H:%M:%S"), feed=feed) + extra)
     return read_status(tmp_path, file="copier.txt")
 
 
@@ -197,6 +231,10 @@ def test_the_copiers_status_says_what_to_fix_first(tmp_path):
     ok = copier_summary(st, NOW, live)
     assert ok["problem"] is None and ok["auto"] and (ok["waiting"], ok["open"]) == (1, 2)  # pushes off isn't a problem here
     assert ok["feed_at"].startswith("2026-12-03T09:44:58")
+    assert (ok["feed_group"], ok["setup_group"], ok["setup"]) == (None, None, None)  # a status without them
+    named = copier_summary(write_status(tmp_path, NOW, "2026-12-03 09:44:58", GROUPS), NOW, live)
+    assert (named["feed_group"], named["setup_group"], named["setup"]) == ("772C642C", "772C642C", "limit half")
+    write_status(tmp_path, NOW, "2026-12-03 09:44:58")
     assert "switch to Live" in copier_summary(st, NOW, {"written_at": None, "mt5_here": True})["problem"]
     stale = write_status(tmp_path, NOW, "2026-12-03 09:40:00")
     assert "isn't reading" in copier_summary(stale, NOW, live)["problem"]

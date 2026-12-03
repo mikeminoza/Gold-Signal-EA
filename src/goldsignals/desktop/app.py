@@ -22,7 +22,8 @@ from goldsignals.backup import backup_data, default_backup_dir, due
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.copier import EA_NAME as COPIER_NAME
 from goldsignals.copier import FEED_EVERY, STATUS_FILE as COPIER_STATUS_FILE
-from goldsignals.copier import CopierTrades, FeedWriter, copier_summary, feed_rows, signal_copier
+from goldsignals.copier import CopierTrades, FeedHead, FeedWriter, copier_summary, feed_rows, group_key, signal_copier
+from goldsignals import ealist
 from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
@@ -36,6 +37,7 @@ from goldsignals.eachoice import LABELS as CHOICE_LABELS
 from goldsignals.desktop import single
 from goldsignals.desktop.setup import SetupFlow, update_env_file
 from goldsignals.desktop.startup import Startup
+from goldsignals.easetup import Setup
 from goldsignals.eadata import record_snapshot, update_outcomes
 from goldsignals.gemini import AiUnavailable, GeminiReader
 from goldsignals.models import Signal
@@ -104,6 +106,8 @@ class Bridge:
         self._settings_db = data_dir / 'app.db'  # risk, balance, preferences: the same in every mode and group
         self._settings_conn = connect(self._settings_db, shared=True)
         self._carry_over_settings(data_dir)
+        read_group = self._settings().group
+        ealist.ensure(self._settings_conn, str(read_group) if read_group else None, datetime.now(UTC))
         self._db_path: Path | None = None
         self._mt5 = mt5 or Mt5Link()
         self._price: dict | None = None  # latest gold price from MT5 (the poller refreshes it)
@@ -405,7 +409,22 @@ class Bridge:
             if self._conn is None or self._mode != "live":
                 return False
             rows = feed_rows(self._conn, self._feed.since())
-        return self._feed.offer(rows)
+            head = self._feed_head()
+        return head is not None and self._feed.offer(rows, head)
+
+    def _feed_head(self) -> FeedHead | None:
+        """The signals file's first line: the group the app reads, and the group whose EA is in use with its setup.
+        None when no group is set."""
+        group = self._settings().group
+        if not group:
+            return None
+        with self._lock:
+            use = ealist.in_use(self._settings_conn)
+            row = ealist.find(self._settings_conn, use.group) if use.kind == "group" and use.group else None
+        setup = Setup.from_dict(row.get("setup")) if row else None
+        if row is None or setup is None:
+            return FeedHead(str(group), "", None)
+        return FeedHead(str(group), use.group, setup)
 
     def _feed_forever(self) -> None:
         while not self._closing:
@@ -436,7 +455,8 @@ class Bridge:
         """What the copier did with one signal, on the account MT5 is logged into (any account when unknown)."""
         try:
             account = (self._mt5_status.get("account") or {}).get("login")
-            return signal_copier(self._copier_trades.for_signal(int(message_id)), account)
+            key = group_key(str(self._settings().group)) if self._mode == "live" else None
+            return signal_copier(self._copier_trades.for_signal(int(message_id), key), account)
         except Exception:
             log.exception("couldn't read the copier's trades")
             return None

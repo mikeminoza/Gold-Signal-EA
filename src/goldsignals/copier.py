@@ -10,12 +10,15 @@ seconds anyway, so the EA can tell the app is running. Each write goes to a temp
 old one, so the EA never reads half a file (it also waits for the "end" line). The format, which
 mql5/GoldGroupCopier/Feed.mqh reads:
 
-    feed,1,2026-12-03 09:41:07                                 format 1, written at this time (UTC)
+    feed,2,2026-12-03 09:41:07,-100123,-100123,limit,half      format 2, written at this time (UTC), the group read,
+                                                               the group in use, its entry and exits
+    feed,2,2026-12-03 09:41:07,-100123,,,                      no group's EA in use
     id,rev,posted_utc,direction,entry_low,entry_high,sl,state  the header
     812,1a2b3c4d,2026-12-03 09:41:02,buy,4180.00,4185.00,4175.00,ok
     end
 
-`rev` changes when the signal's direction, range or SL change (the group edited it, or its reading was fixed). `state`:
+The copier checks that both groups match before it trades. Its lines in copier_trades.csv end with the group key
+(`group_key`: FNV-1a of the group); lines from copier 1.00 have no key. `rev` changes when the signal's direction, range or SL change (the group edited it, or its reading was fixed). `state`:
 ok; deleted (the group deleted it, or it's no longer read as a signal); skip (you clicked "I didn't take it"); app (you
 placed it from the app, so the copier must not place it too).
 
@@ -39,6 +42,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from goldsignals.db import to_iso
+from goldsignals.easetup import Setup
 from goldsignals.zoneea import EaStatus, common_files, status_summary
 
 EA_NAME = "GoldGroupCopier"
@@ -116,8 +120,32 @@ def feed_rows(conn: sqlite3.Connection, since: datetime | None, current_only: bo
     return out
 
 
-def render_feed(rows: list[FeedRow], written: datetime) -> str:
-    return _NL.join([f"feed,1,{stamp(written)}", _HEADER, *(r.line() for r in rows), "end"]) + _NL
+def group_key(group: str) -> str:
+    """The copier's GroupKey: FNV-1a (32 bits) over the group's UTF-8 bytes, as 8 hex digits. "" for no group."""
+    if not group:
+        return ""
+    h = 2166136261
+    for b in group.encode("utf-8"):
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return f"{h:08X}"
+
+
+@dataclass(frozen=True)
+class FeedHead:
+    """The file's first line: the group the app reads, the group whose EA is in use (its setup follows), or "" and
+    None when no group's EA is in use."""
+
+    group: str
+    setup_group: str
+    setup: Setup | None
+
+    def line(self, written: datetime) -> str:
+        entry, exits = (self.setup.entry, self.setup.exits) if self.setup else ("", "")
+        return f"feed,2,{stamp(written)},{self.group},{self.setup_group},{entry},{exits}"
+
+
+def render_feed(rows: list[FeedRow], written: datetime, head: FeedHead) -> str:
+    return _NL.join([head.line(written), _HEADER, *(r.line() for r in rows), "end"]) + _NL
 
 
 def replace_file(target: Path, text: str, tmp_name: str, attempts: int = 5, pause: float = 0.05,
@@ -146,7 +174,7 @@ class FeedWriter:
         self._appdata = Path(appdata)
         self._now = now
         self._sleep = sleep
-        self._body: str | None = None  # the rows last written
+        self._body: tuple[FeedHead, str] | None = None  # the head and rows last written
         self.written_at: datetime | None = None  # when the file was last written, UTC
         self.signals = 0  # rows in it
         self.error: str | None = None  # why the last write failed
@@ -162,21 +190,21 @@ class FeedWriter:
     def since(self) -> datetime:
         return self._now() - timedelta(hours=FEED_HOURS)
 
-    def tick(self, conn: sqlite3.Connection) -> bool:
+    def tick(self, conn: sqlite3.Connection, head: FeedHead) -> bool:
         """True when it wrote the file."""
-        return self.offer(feed_rows(conn, self.since()))
+        return self.offer(feed_rows(conn, self.since()), head)
 
-    def offer(self, rows: list[FeedRow]) -> bool:
-        """The signals now (feed_rows since `since()`): written when they changed, or HEARTBEAT after the last write.
-        True when it wrote the file."""
+    def offer(self, rows: list[FeedRow], head: FeedHead) -> bool:
+        """The signals now (feed_rows since `since()`) under `head`: written when either changed, or HEARTBEAT after
+        the last write. True when it wrote the file."""
         if not self.mt5_here():
             return False
         now = self._now()
-        body = _NL.join(r.line() for r in rows)
+        body = (head, _NL.join(r.line() for r in rows))
         if body == self._body and self.written_at is not None and now - self.written_at < HEARTBEAT:
             return False
         try:
-            replace_file(self.path, render_feed(rows, now), FEED_TMP, sleep=self._sleep)
+            replace_file(self.path, render_feed(rows, now, head), FEED_TMP, sleep=self._sleep)
         except OSError as e:
             self.error = f"Couldn't write {self.path}: {e}"
             return False
@@ -189,12 +217,15 @@ class FeedWriter:
                 "signals": self.signals, "error": self.error}
 
 
-def write_tester_feed(conn: sqlite3.Connection, appdata: Path, now: datetime | None = None) -> tuple[Path, int]:
+def write_tester_feed(conn: sqlite3.Connection, appdata: Path, group: str, setup: Setup,
+                      now: datetime | None = None) -> tuple[Path, int]:
     """Every saved signal, for the Strategy Tester (`python -m goldsignals copier-feed --all`): Common\\Files\\
-    Tester_group_signals.csv. Returns the path and how many signals it holds."""
+    Tester_group_signals.csv, with `group` as both the group read and the group in use. Returns the path and how
+    many signals it holds."""
     rows = feed_rows(conn, None, current_only=True)
     path = common_files(appdata) / TESTER_FEED_FILE
-    replace_file(path, render_feed(rows, now or datetime.now(UTC)), TESTER_FEED_FILE + ".tmp")
+    replace_file(path, render_feed(rows, now or datetime.now(UTC), FeedHead(group, group, setup)),
+                 TESTER_FEED_FILE + ".tmp")
     return path, len(rows)
 
 
@@ -222,6 +253,8 @@ def copier_summary(st: EaStatus | None, now: datetime, feed: dict) -> dict:
     out = status_summary(st, now)
     out["feed_at"] = None
     out["waiting"] = out["open"] = 0
+    for key in ("feed_group", "setup_group", "setup"):  # which group's signals it read, and whose setup it trades
+        out[key] = st.values.get(key) if st else None
     if st is None:
         out["problem"] = NOT_SEEN
         return out
@@ -249,6 +282,7 @@ class Record:
     lots: float | None
     price: float | None
     detail: str
+    group: str = ""  # the group key; "" on copier 1.00's lines
 
     def as_dict(self) -> dict:
         return {"at": to_iso(self.at), "account": self.account, "state": self.state, "ticket": self.ticket,
@@ -273,7 +307,9 @@ def parse_trades(text: str) -> dict[int, list[Record]]:
             sid = int(row[1])
         except ValueError:
             continue
-        rec = Record(at, sid, row[2], row[3], _num(row[4], int), _num(row[5]), _num(row[6]), ",".join(row[7:]))
+        group = row[-1].strip() if len(row) >= 9 else ""  # 8 fields: copier 1.00, no group
+        detail = ",".join(row[7:-1] if len(row) >= 9 else row[7:])
+        rec = Record(at, sid, row[2], row[3], _num(row[4], int), _num(row[5]), _num(row[6]), detail, group)
         out.setdefault(sid, []).append(rec)
     return out
 
@@ -299,8 +335,10 @@ class CopierTrades:
             pass
         return self._by_signal
 
-    def for_signal(self, signal_id: int) -> list[Record]:
-        return self.by_signal().get(int(signal_id), [])
+    def for_signal(self, signal_id: int, group: str | None = None) -> list[Record]:
+        """A signal's lines: those with the group key `group` plus copier 1.00's (no key); every line when None."""
+        records = self.by_signal().get(int(signal_id), [])
+        return records if group is None else [r for r in records if r.group in (group, "")]
 
 
 def signal_copier(records: list[Record], account: str | None = None) -> dict | None:

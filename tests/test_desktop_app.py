@@ -585,6 +585,11 @@ def test_the_copier_is_installed_and_removed_like_the_zone_ea(tmp_path):
     assert b.state()["copier"]["installed"] is False
 
 
+def head(tmp_path):
+    feed = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "group_signals.csv"
+    return feed.read_bytes().decode("ascii").split("\r\n")[0]
+
+
 def test_the_copier_gets_the_live_signals_only(tmp_path):
     from goldsignals.db import save_message, save_parse
     from goldsignals.models import Direction, RawMessage, Signal
@@ -605,10 +610,45 @@ def test_the_copier_gets_the_live_signals_only(tmp_path):
     assert b._feed_once() is True
     text = feed.read_bytes().decode("ascii")
     assert ",buy,2645.00,2650.00,2640.00,ok\r\n" in text and text.endswith("end\r\n")
+    assert head(tmp_path).endswith(",-1001,,,")  # no group's EA in use: the copier trades nothing
     assert b._feed_once() is False  # nothing changed: written again only for the 30-second heartbeat
     f = b.state()["copier"]["feed"]
     assert f["signals"] == 1 and f["written_at"] and f["error"] is None
     assert b.state()["copier"]["live"] is True
+
+
+def test_upgrading_with_the_copier_chosen_keeps_the_group_trading_todays_way(tmp_path):
+    from goldsignals.db import connect, set_setting
+
+    make_ready(tmp_path, "-1001")
+    experts = fake_mt5(tmp_path)
+    experts.mkdir(parents=True, exist_ok=True)
+    (experts / "GoldGroupCopier.ex5").write_bytes(b"ex5")  # the copier is in MT5
+    conn = connect(tmp_path / "data" / "app.db")
+    set_setting(conn, "ea_choice", "copier")
+    conn.close()
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    assert b._feed_once() is True and head(tmp_path).endswith(",-1001,-1001,limit,half")
+    assert b.state()["ea_choice"]["use"] == "copier"
+
+
+def test_a_signal_shows_only_its_own_groups_copier_lines(tmp_path):
+    from datetime import UTC, datetime
+    from goldsignals.db import save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+
+    make_ready(tmp_path, "-1001")
+    b, _ = bridge(tmp_path)
+    with b._lock:
+        save_message(b._conn, RawMessage(77, datetime.now(UTC), "Gold buy now @ 2645-2650"))
+        save_parse(b._conn, 77, 0, Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True))
+    trades = status_dir(tmp_path) / "copier_trades.csv"
+    trades.write_text("time_utc,id,account,state,ticket,lots,price,detail,group\n"
+                      "2026-12-03 09:41:30,77,87654321,placed,123456,0.05,2650.00,BUY limit until 10:41 UTC,22DBAE43\n")
+    assert b.signal_detail(77)["copier"] is None  # group -1002's signal 77
+    with trades.open("a") as f:
+        f.write("2026-12-03 09:42:30,77,87654321,placed,123457,0.05,2650.00,BUY limit until 10:42 UTC,23DBAFD6\n")
+    assert b.signal_detail(77)["copier"]["ticket"] == 123457
 
 
 def test_place_in_mt5_waits_while_the_copier_has_the_trade(tmp_path):
