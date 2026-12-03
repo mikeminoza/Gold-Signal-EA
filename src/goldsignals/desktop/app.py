@@ -30,8 +30,8 @@ from goldsignals.eadata import record_snapshot, update_outcomes
 from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
 from goldsignals.service import live_db_path
-from goldsignals.zoneea import (compile_with_metaeditor, ea_installed, find_installs, install_ea, read_status,
-                                status_summary)
+from goldsignals.zoneea import (compile_with_metaeditor, ea_state, find_installs, install_ea, read_status, remove_ea,
+                                status_summary, update_source)
 
 log = logging.getLogger(__name__)
 UI = Path(__file__).with_name("ui") / "index.html"
@@ -53,17 +53,20 @@ class Bridge:
         start_poller: bool = True,
         ea_appdata: Path | None = None,
         compile_ea=None,
+        fetch_ea=None,
     ):
         self._config_path = Path(config_path)
         # The GoldZoneSignals EA: MT5's folders live under %APPDATA% (its status file, its installs). Tests pass
-        # their own folder and compiler, so they never read this PC's MT5 or run MetaEditor.
+        # their own folder, compiler and GitHub fetch, so they never read this PC's MT5, run MetaEditor or git pull.
         self._ea_appdata = Path(ea_appdata) if ea_appdata is not None else Path(
             os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
         self._compile_ea = compile_ea or compile_with_metaeditor
+        self._fetch_ea = fetch_ea or update_source
         self._ea_installs: list = []
         self._ea_installs_at: float | None = None  # time.monotonic() of the last look
+        self._ea_state = "none"  # ea_state() as of that look: "none", "old" or "current"
         self._ea_status = None  # the last good read of the EA's status file (kept while MT5 has it busy)
-        self._ea_installing = threading.Lock()  # one install at a time (double clicks)
+        self._ea_installing = threading.Lock()  # one add, update or remove at a time (double clicks)
         self._ensure_config()
         self._toaster = toaster
         self._engine_factory = engine_factory
@@ -288,23 +291,29 @@ class Bridge:
             self._stop_engine()
 
     def _mt5_installs(self, fresh: bool = False) -> list:
-        """This PC's MT5 data folders, looked up at most every 30 s (or now, when `fresh`)."""
+        """This PC's MT5 data folders, and whether the EA in them is this app's version, looked up at most every
+        30 s (or now, when `fresh`)."""
         now = time.monotonic()
         if fresh or self._ea_installs_at is None or now - self._ea_installs_at >= EA_INSTALLS_TTL:
             self._ea_installs = find_installs(self._ea_appdata)
+            self._ea_state = ea_state(self._ea_installs)
             self._ea_installs_at = now
         return self._ea_installs
 
     def _zone_ea(self) -> dict:
-        """The GoldZoneSignals EA as the page shows it: its status file's summary, and whether it's installed."""
+        """The GoldZoneSignals EA as the page shows it: its status file's summary, whether it's installed, and
+        `install_state`: "none", "old" (MT5's copy isn't this app's version) or "current"."""
         try:
             self._ea_status = read_status(self._ea_appdata, previous=self._ea_status)
             summary = status_summary(self._ea_status, datetime.now(UTC))
-            summary["installed"] = ea_installed(self._mt5_installs())
+            self._mt5_installs()
+            summary["install_state"] = self._ea_state
+            summary["installed"] = self._ea_state != "none"
             return summary
         except Exception:  # the EA's part must never break the window's state
             log.exception("couldn't read the EA's status")
             summary = status_summary(None, datetime.now(UTC))
+            summary["install_state"] = "none"
             summary["installed"] = False
             return summary
 
@@ -399,16 +408,39 @@ class Bridge:
         return {"ok": True}
 
     def install_zone_ea(self):
-        """Copy the GoldZoneSignals EA into every MT5 data folder on this PC and compile it there (MetaEditor only,
-        hidden: MT5 itself is never opened)."""
+        """Add or update: get the newest Gold Signals from GitHub (when this copy is a git clone), then copy the
+        GoldZoneSignals EA into every MT5 data folder on this PC and compile it there (MetaEditor only, hidden: MT5
+        itself is never opened). `fetch` says what GitHub gave."""
         if not self._ea_installing.acquire(blocking=False):
-            return {"ok": False, "results": [], "error": "The EA is already being installed: wait for it to finish."}
+            return {"ok": False, "results": [], "error": "The EA is busy being added, updated or removed: wait for it to finish."}
         try:
-            return install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea)
+            try:
+                fetch = self._fetch_ea()
+            except Exception as e:  # GitHub is a bonus: the EA this copy has is installed anyway
+                log.exception("getting the newest EA from GitHub failed")
+                fetch = {"pulled": False, "note": f"Couldn't check GitHub for a newer EA ({e}).", "app_changed": False}
+            result = install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea)
+            result["fetch"] = fetch
+            return result
         except Exception as e:
             log.exception("installing the EA failed")
             return {"ok": False, "results": [], "error": f"Couldn't install the EA: {e}"}
         finally:
+            self._mt5_installs(fresh=True)  # "Installed in MT5" is current when the page asks next
+            self._ea_installing.release()
+
+    def remove_zone_ea(self):
+        """Delete the GoldZoneSignals EA's files from every MT5 data folder on this PC. A chart it's running on, its
+        log and MT5's global variables stay as they are."""
+        if not self._ea_installing.acquire(blocking=False):
+            return {"ok": False, "results": [], "error": "The EA is busy being added, updated or removed: wait for it to finish."}
+        try:
+            return remove_ea(self._mt5_installs(fresh=True))
+        except Exception as e:
+            log.exception("removing the EA failed")
+            return {"ok": False, "results": [], "error": f"Couldn't remove the EA: {e}"}
+        finally:
+            self._mt5_installs(fresh=True)
             self._ea_installing.release()
 
     def _guide(self, s: dict) -> dict:

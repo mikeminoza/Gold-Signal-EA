@@ -27,11 +27,13 @@
   const account = { login: "•••567", server: "Broker-Demo", currency: "USD", balance: 1000, demo: true, hedging: true };
   const mt5 = mt5Ready ? { state: "ready", detail: "", account, symbol: "XAUUSD" }
     : { state: "not_running", detail: "MT5 isn't open. Open MetaTrader 5 and log in; Gold Signals connects by itself.", account: null, symbol: null };
-  // The GoldZoneSignals EA: running on a demo account; in #guide it was last seen 12 minutes ago (shows a problem)
+  // The GoldZoneSignals EA: running on a demo account; in #guide it was last seen 12 minutes ago (shows a problem).
+  // MT5 has an older copy than the app's, so Settings offers Update; Add, Update and Remove change it like the real ones.
   const eaStale = view === "guide";
   const zone_ea = { seen: true, fresh: !eaStale, age_minutes: eaStale ? 12 : 0, push_ready: true, algo: true, auto: false,
-    demo: true, account: "87654321", symbol: "XAUUSD", installed: true,
+    demo: true, account: "87654321", symbol: "XAUUSD", installed: true, install_state: "old",
     problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null };
+  const eaFolder = String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`;
   const ok = (x = {}) => Promise.resolve({ ok: true, ...x });
   const later = (x, ms) => new Promise((resolve) => setTimeout(() => resolve(x), ms));
   window.pywebview = {
@@ -65,8 +67,11 @@
       set_max_lot: (v) => ok({ max_lot: v }), export_ea: () => ok({ path: "C:\\...\\data\\exports\\gold-signals-ea.csv", rows: 3 }),
       open_exports: () => ok(), set_start_with_windows: () => ok(),
       set_guide_dismissed: () => ok(),
-      install_zone_ea: () => later({ ok: true, error: null,
-        results: [{ folder: String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`, ok: true, error: "", skipped: false }] }, 1200),
+      install_zone_ea: () => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
+        results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
+        .then((r) => { Object.assign(zone_ea, { installed: true, install_state: "current" }); return r; }),
+      remove_zone_ea: () => later({ ok: true, error: null, results: [{ folder: eaFolder, ok: true, error: "" }] }, 600)
+        .then((r) => { Object.assign(zone_ea, { installed: false, install_state: "none" }); return r; }),
       set_ea_push_arrived: () => ok(),
       backup_now: () => ok({ path: "...\GoldSignals-backup.zip" }), set_backup_dir: () => ok(), open_backups: () => ok(),
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),

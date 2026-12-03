@@ -52,9 +52,13 @@ def bridge(tmp_path, copied=None, **kw):
         mt5=NullLink(),
         start_poller=False,
         ea_appdata=tmp_path,  # never this PC's real %APPDATA% (MT5's folders)
-        **kw,
+        **{"fetch_ea": no_github, **kw},  # never a real git pull
     )
     return b, toaster
+
+
+def no_github():
+    return {"pulled": False, "note": "It's the newest version on GitHub.", "app_changed": False}
 
 
 def test_opens_in_practice_mode_before_setup(tmp_path):
@@ -447,12 +451,42 @@ def test_install_zone_ea_through_the_bridge(tmp_path):
         mq5.with_suffix(".ex5").write_bytes(b"ex5")
         return True, ""
 
-    b, _ = bridge(tmp_path, compile_ea=fake_compile)
-    assert b.state()["guide"]["ea_installed"] is False
+    fetched = []
+
+    def fake_fetch():  # GitHub first, then the copy
+        fetched.append(len(compiled))
+        return {"pulled": True, "note": "Got the newest version from GitHub.", "app_changed": False}
+
+    b, _ = bridge(tmp_path, compile_ea=fake_compile, fetch_ea=fake_fetch)
+    s = b.state()
+    assert s["guide"]["ea_installed"] is False and s["zone_ea"]["install_state"] == "none"
     r = b.install_zone_ea()
     experts = data / "MQL5" / "Experts"
     assert r["ok"] is True and r["error"] is None and r["results"][0]["folder"] == str(data)
+    assert r["fetch"]["note"] == "Got the newest version from GitHub." and fetched == [0]
     assert compiled == [(program / "MetaEditor64.exe", experts / "GoldZoneSignals.mq5")]
     assert (experts / "GoldZoneSignals" / "Trade.mqh").is_file()
     s = b.state()
     assert s["zone_ea"]["installed"] is True and s["guide"]["ea_installed"] is True
+    assert s["zone_ea"]["install_state"] == "current"  # told at once, not after the 30-second look
+
+    (experts / "GoldZoneSignals.mq5").write_text("// an older version")
+    b._mt5_installs(fresh=True)
+    assert b.state()["zone_ea"]["install_state"] == "old"
+
+    r = b.remove_zone_ea()
+    assert r["ok"] is True and r["results"] == [{"folder": str(data), "ok": True, "error": ""}]
+    assert not (experts / "GoldZoneSignals.ex5").exists() and not (experts / "GoldZoneSignals").exists()
+    s = b.state()
+    assert s["zone_ea"]["installed"] is False and s["zone_ea"]["install_state"] == "none"
+    assert b.remove_zone_ea()["error"] == "The EA isn't in MT5 on this PC."
+
+
+def test_install_zone_ea_survives_github_failing(tmp_path):
+    def broken_fetch():
+        raise RuntimeError("no network")
+
+    b, _ = bridge(tmp_path, fetch_ea=broken_fetch)
+    r = b.install_zone_ea()  # no MT5 under tmp_path: the install's own error, plus what happened with GitHub
+    assert r["ok"] is False and "MetaTrader 5 isn't installed" in r["error"]
+    assert "no network" in r["fetch"]["note"]

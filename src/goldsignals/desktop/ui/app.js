@@ -24,8 +24,9 @@ let lastReviewKey = "";
 let fillResult = "";
 let exportResult = null;
 let backupResult = "";
-let eaInstalling = false; // the GoldZoneSignals EA is being copied into MT5 and compiled
+let eaInstalling = ""; // the GoldZoneSignals EA is being added, updated or removed: "Adding…", "Updating…", "Removing…"
 let eaInstallNote = ""; // its progress or result, for Settings and the GoldZoneSignals guide
+let eaRemoveArmed = false; // Remove was clicked once: the next click removes
 const copied = {}; // copy-button key -> time it was clicked
 
 /* ---------- formatting ---------- */
@@ -267,7 +268,7 @@ function renderSettings(error = "") {
     ? `<div class="hint num">${exportResult.ok ? `Saved ${plural(exportResult.rows, "signal")} to ${esc(exportResult.path)}` : esc(exportResult.error)}</div>`
     : "";
   const bk = S.backup || {};
-  lastSettingsEaKey = JSON.stringify([eaStatusText(), eaInstalledText()]);
+  lastSettingsEaKey = settingsEaKey();
   $("sheet").innerHTML = `${head("Settings")}
     <div class="scroll">
       <div class="sect">Lot sizes</div>
@@ -287,8 +288,8 @@ function renderSettings(error = "") {
         <div class="it"><span>Status</span><span class="v wrap" id="ea-status-line">${eaStatusText()}</span></div>
         <div class="it"><span>Installed in MT5</span><span class="v" id="ea-installed">${eaInstalledText()}</span></div>
       </div>
-      <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only installs it and reads its status; it never opens MT5.</p>
-      <div class="btns"><button class="btn" data-action="ea-guide">Open the guide</button>${eaInstallButton()}</div>
+      <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only adds, updates or removes it and reads its status; it never opens MT5. Add and Update first get the newest version from GitHub.</p>
+      <div class="btns" id="ea-buttons">${eaSettingsButtons()}</div>
       ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}
       <div class="sect">New signals</div>
       <div class="setlist">
@@ -455,7 +456,7 @@ function eaSteps() {
     { id: "ea-install", done: g.ea_installed, title: "Install the EA",
       body: `Copies GoldZoneSignals into MT5's <b>Experts</b> folder and compiles it there. It doesn't open MT5 or change anything else.
         If this PC has more than one MT5, it goes into each.`,
-      actions: [["ea-install", eaInstalling ? "Installing…" : "Install the EA in MT5"], full] },
+      actions: [["ea-install", eaInstalling || "Install the EA in MT5"], full] },
     { id: "ea-attach", done: g.ea_attached, title: "Attach it",
       body: `In MT5, open an <b>XAUUSD M15</b> chart (some brokers name it XAUUSD.m or GOLD). Drag <b>GoldZoneSignals</b> onto it from
         <b>Navigator › Expert Advisors</b> (Ctrl+N). Tick <b>Allow Algo Trading</b> if you'll use Auto trade, then OK.
@@ -564,33 +565,78 @@ async function guideAction(action) {
   if (sheet === "guide") renderGuide(true); // not if the guide was closed while an install ran
 }
 
-/* installing the EA (from the guide, Settings or the GoldZoneSignals guide) */
+/* adding, updating and removing the EA (from the guide, Settings or the GoldZoneSignals guide) */
 
+const eaInMt5 = () => !!(S.zone_ea && S.zone_ea.installed);
+const eaRunning = () => !!(S.zone_ea && S.zone_ea.fresh);
+
+// Add and Update are the same call: the newest version from GitHub (when this copy is a git clone), copied into
+// every MT5 on this PC and compiled there.
 async function installZoneEa(show) {
   if (eaInstalling) return;
-  eaInstalling = true;
-  show("Copying the EA into MT5 and compiling it…");
+  const updating = eaInMt5();
+  eaInstalling = updating ? "Updating…" : "Adding…";
+  eaRemoveArmed = false;
+  show("Getting the newest version from GitHub, then copying the EA into MT5 and compiling it…");
   let r;
   try {
     r = await api.install_zone_ea();
   } catch (err) {
     r = { ok: false, error: String(err), results: [] };
   } finally {
-    eaInstalling = false;
+    eaInstalling = "";
   }
   await refresh(); // "Installed in MT5" and the guide's tick are current when the result shows
   const results = r.results || [];
   const installed = results.filter((x) => x.ok).length;
   const skipped = results.filter((x) => x.skipped).length;
+  const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
   show(r.ok
-    ? `Installed in ${plural(installed, "MT5 folder")}.${skipped ? ` Skipped ${plural(skipped, "folder")} without MetaEditor64.exe.` : ""}`
-    : r.error || "The EA couldn't be installed.");
+    ? `${fetched}${updating ? "Updated" : "Added"} in ${plural(installed, "MT5 folder")}.` +
+      `${skipped ? ` Skipped ${plural(skipped, "folder")} without MetaEditor64.exe.` : ""}` +
+      `${updating && eaRunning() ? ' If it\'s on a chart, check that MT5\'s Experts tab says "Gold Zone Signals ready" again; if not, remove it from the chart and attach it again.' : ""}`
+    : `${fetched}${r.error || "The EA couldn't be installed."}`);
 }
+
+// Remove asks first: the first click explains, the second removes.
+async function removeZoneEa(show) {
+  if (eaInstalling) return;
+  if (!eaRemoveArmed) {
+    eaRemoveArmed = true;
+    return show(`Remove deletes GoldZoneSignals from MT5's Experts folder on this PC.${eaRunning() ? " It's running on a chart: remove it there too (right-click the chart › Expert Advisors › Remove)." : ""} ` +
+      "Trades it opened keep their SL and TP, but nothing closes half at +$12 or closes them at 17:00 UTC any more. Click \"Yes, remove it\" to go ahead.");
+  }
+  eaRemoveArmed = false;
+  eaInstalling = "Removing…";
+  show("Removing the EA from MT5…");
+  let r;
+  try {
+    r = await api.remove_zone_ea();
+  } catch (err) {
+    r = { ok: false, error: String(err), results: [] };
+  } finally {
+    eaInstalling = "";
+  }
+  await refresh();
+  const removed = (r.results || []).filter((x) => x.ok).length;
+  show(r.ok
+    ? `Removed from ${plural(removed, "MT5 folder")}.${eaRunning() ? " It's still running on a chart: right-click the chart › Expert Advisors › Remove." : ""}`
+    : r.error || "The EA couldn't be removed.");
+}
+
 const eaInstallButton = () =>
-  `<button class="btn" data-action="ea-install" ${eaInstalling ? "disabled" : ""}>${eaInstalling ? "Installing…" : "Install the EA in MT5"}</button>`;
+  `<button class="btn" data-action="ea-install" ${eaInstalling ? "disabled" : ""}>${eaInstalling && eaInstalling !== "Removing…" ? eaInstalling : eaInMt5() ? "Update the EA in MT5" : "Add the EA to MT5"}</button>`;
+const eaRemoveButton = () => !eaInMt5() && eaInstalling !== "Removing…" ? ""
+  : `<button class="btn ${eaRemoveArmed ? "danger" : ""}" data-action="ea-remove" ${eaInstalling ? "disabled" : ""}>${eaInstalling === "Removing…" ? eaInstalling : eaRemoveArmed ? "Yes, remove it" : "Remove from MT5"}</button>`;
+const eaSettingsButtons = () => `<button class="btn" data-action="ea-guide">Open the guide</button>${eaInstallButton()}${eaRemoveButton()}`;
 function showEaInstall(text) {
   eaInstallNote = text;
-  if (sheet === "settings") renderSettings();
+  if (sheet === "settings") {
+    const top = $("sheet").querySelector(".scroll")?.scrollTop || 0; // re-drawing keeps the reader at the EA's buttons
+    renderSettings();
+    const scroll = $("sheet").querySelector(".scroll");
+    if (scroll) scroll.scrollTop = top;
+  }
   if (sheet === "ea-guide") renderEaGuide(true);
 }
 
@@ -601,16 +647,22 @@ function eaStatusText() {
   const running = `Running on ${esc(z.account)} (${z.demo ? "DEMO" : "REAL"}) · Auto trade ${z.auto ? "ON" : "OFF"}`;
   return eaAlgoOff() ? `${running}<br><span class="bad">⚠ ${esc(ALGO_OFF)}</span>` : running;
 }
-const eaInstalledText = () => (S.zone_ea && S.zone_ea.installed ? "Yes" : "Not yet");
+const eaInstalledText = () => {
+  const z = S.zone_ea;
+  if (!z || !z.installed) return "Not yet";
+  return z.install_state === "old" ? "Yes, but not this app's version: click Update" : "Yes, up to date";
+};
 
-// Settings is drawn once (it has inputs being typed in), so the EA's two lines are updated in place as it changes
+// Settings is drawn once (it has inputs being typed in), so the EA's lines and buttons are updated in place as it changes
 let lastSettingsEaKey = "";
+const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons()]);
 function updateSettingsEa() {
-  const key = JSON.stringify([eaStatusText(), eaInstalledText()]);
+  const key = settingsEaKey();
   if (key === lastSettingsEaKey || !$("ea-status-line")) return;
   lastSettingsEaKey = key;
   $("ea-status-line").innerHTML = eaStatusText();
   $("ea-installed").textContent = eaInstalledText();
+  $("ea-buttons").innerHTML = eaSettingsButtons();
 }
 
 /* the GoldZoneSignals guide */
@@ -758,7 +810,9 @@ Why: H1 Rally-Base-Rally demand 4165.20-4172.80 retested, bullish engulfing on M
         <b>MetaQuotes ID</b>: Settings › Messages, or "Chat and Messages", depending on the app's version.</li>
       <li><b>Desktop MT5.</b> Log into the account the EA should trade (a demo account is safest to start). Then Tools › Options ›
         Notifications: tick "Enable Push Notifications", paste the ID, press <b>Test</b>, and check the phone.</li>
-      <li><b>Install the EA</b> with the button below. To do it by hand instead: in MT5, File › Open Data Folder, then copy
+      <li><b>Install the EA</b> with the button below. It first gets the newest version from GitHub (when Gold Signals was set up
+        from GitHub), so the same button, which then reads <b>Update the EA in MT5</b>, also updates it later. Settings ›
+        GoldZoneSignals EA says whether MT5 has this version, and has <b>Remove from MT5</b> too. To do it by hand instead: in MT5, File › Open Data Folder, then copy
         <code>GoldZoneSignals.mq5</code> and the <code>GoldZoneSignals</code> folder from Gold Signals' <code>mql5</code> folder into
         <code>MQL5\\Experts</code>. Open the .mq5 in MetaEditor and press F7 to compile it.
         <div class="btns">${eaInstallButton()}</div>
@@ -985,10 +1039,11 @@ document.addEventListener("click", async (e) => {
     case "close": return closeSheet();
     case "open-review": case "review-banner": return openSheet("review");
     case "open-guide": case "open-guide-link": return openSheet("guide");
-    case "open-settings": exportResult = null; backupResult = ""; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
-    case "ea-guide": return openSheet("ea-guide");
+    case "open-settings": exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
+    case "ea-guide": eaRemoveArmed = false; return openSheet("ea-guide");
     case "back-to-guide": return openSheet("guide");
     case "ea-install": return installZoneEa(showEaInstall);
+    case "ea-remove": return removeZoneEa(showEaInstall);
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
     case "confirm-order": {

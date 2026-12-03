@@ -6,12 +6,15 @@ trade on. Nothing goes from the app to the EA. The file is read with suspicion: 
 garbled file just reads as "not seen".
 
 Installing copies the EA's source (the repo's mql5 folder) into each MT5 data folder and compiles it there with that
-install's MetaEditor, hidden. It never opens MT5 itself: terminal64.exe is never started.
+install's MetaEditor, hidden. It never opens MT5 itself: terminal64.exe is never started. Before that, when this copy
+of Gold Signals is a git clone, it gets the newest version from GitHub (`git pull --ff-only`). Removing deletes the
+EA's files from each data folder again. Whether MT5's copy is this app's version is told by comparing their sources.
 """
 
 from __future__ import annotations
 
 import codecs
+import hashlib
 import os
 import re
 import shutil
@@ -21,10 +24,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-EA_SOURCE = Path(__file__).resolve().parents[2] / "mql5"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+EA_SOURCE = REPO_ROOT / "mql5"
 EA_NAME = "GoldZoneSignals"
 FRESH_SECONDS = 60  # the EA writes every 10 s, so a file older than this means it isn't running on a chart
 COMPILE_TIMEOUT = 120  # seconds
+GIT_TIMEOUT = 90  # seconds, for git pull
 
 NOT_SEEN = "The EA hasn't run yet: attach GoldZoneSignals to an XAUUSD chart."
 STALE = "The EA isn't on a chart (last seen {ago} ago)."
@@ -302,3 +307,117 @@ def install_ea(installs: list[Mt5Install], source: Path = EA_SOURCE, compile=com
 def ea_installed(installs: list[Mt5Install]) -> bool:
     """Is a compiled GoldZoneSignals.ex5 in any install's MQL5\\Experts?"""
     return any((i.data_dir / "MQL5" / "Experts" / f"{EA_NAME}.ex5").is_file() for i in installs)
+
+
+def source_digest(folder: Path) -> str | None:
+    """A fingerprint of the EA's source in `folder`: GoldZoneSignals.mq5 and the .mqh files in its GoldZoneSignals
+    folder. Line ends don't count (git can check the files out with LF or CRLF). None when there's no .mq5 or it
+    can't be read."""
+    mq5 = folder / f"{EA_NAME}.mq5"
+    try:
+        files = [mq5] + sorted((folder / EA_NAME).glob("*.mqh"), key=lambda p: p.name.lower())
+        h = hashlib.sha256()
+        for f in files:
+            h.update(f.name.lower().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def ea_state(installs: list[Mt5Install], source: Path = EA_SOURCE) -> str:
+    """"none": the EA isn't in any MT5 on this PC. "old": it is, but some copy isn't compiled or its source differs
+    from this app's (an older version, or a newer one put there by hand). "current": every copy is this app's."""
+    found = [i.data_dir / "MQL5" / "Experts" for i in installs]
+    found = [e for e in found if (e / f"{EA_NAME}.ex5").is_file() or (e / f"{EA_NAME}.mq5").is_file()]
+    if not found:
+        return "none"
+    mine = source_digest(source)
+    for experts in found:
+        if not (experts / f"{EA_NAME}.ex5").is_file() or source_digest(experts) != mine:
+            return "old"
+    return "current"
+
+
+def remove_ea(installs: list[Mt5Install]) -> dict:
+    """Delete the EA from every install's MQL5\\Experts: GoldZoneSignals.mq5, GoldZoneSignals.ex5 and the
+    GoldZoneSignals include folder. Nothing else: its log and status file in Common\\Files, MT5's global variables
+    (the Auto trade switch, the zones that already gave a signal) and a chart it's running on stay as they are. One
+    result per data folder it was in; `ok` when it's gone from all of them."""
+    if not installs:
+        return {"ok": False, "results": [], "error": NO_MT5}
+    results = []
+    for inst in installs:
+        experts = inst.data_dir / "MQL5" / "Experts"
+        targets = [experts / f"{EA_NAME}.mq5", experts / f"{EA_NAME}.ex5", experts / EA_NAME]
+        if not any(t.exists() for t in targets):
+            continue
+        try:
+            for t in targets:
+                if t.is_dir():
+                    shutil.rmtree(t)
+                elif t.exists():
+                    t.unlink()
+            results.append({"folder": str(inst.data_dir), "ok": True, "error": ""})
+        except OSError as e:
+            results.append({"folder": str(inst.data_dir), "ok": False, "error": f"Couldn't delete it from {experts}: {e}"})
+    if not results:
+        return {"ok": False, "results": [], "error": "The EA isn't in MT5 on this PC."}
+    failed = [r for r in results if not r["ok"]]
+    if not failed:
+        return {"ok": True, "results": results, "error": None}
+    error = failed[0]["error"] if len(results) == 1 else (
+        f"The EA wasn't removed from {len(failed)} of {len(results)} MT5 data folders ({failed[0]['error']}).")
+    return {"ok": False, "results": results, "error": error}
+
+
+# --- the newest version from GitHub -----------------------------------------------------------
+
+
+def _git(git: str, root: Path, *args: str, run=subprocess.run) -> tuple[bool, str]:
+    """Runs git in `root`, hidden and never asking in a console (a credential window can still open). Ok and its
+    output, or not ok and its last line of errors."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        p = run([git, "-C", str(root), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return False, f"git took more than {GIT_TIMEOUT} seconds"
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    if p.returncode != 0:
+        lines = [line.strip() for line in (p.stderr or p.stdout or "").splitlines() if line.strip()]
+        return False, lines[-1] if lines else f"git exited with {p.returncode}"
+    return True, p.stdout or ""
+
+
+def update_source(root: Path = REPO_ROOT, run=subprocess.run, which=shutil.which) -> dict:
+    """Gets the newest Gold Signals from GitHub when this copy is a git clone (`git pull --ff-only`), so the EA that's
+    installed next is the newest. Never fails the install: when it can't (no git, not a clone, offline, local changes),
+    `note` says why and the EA this copy has is installed. `app_changed`: the app's own code changed too, so it needs a
+    restart to use it."""
+    result = {"pulled": False, "note": "", "app_changed": False}
+    if not (root / ".git").exists():
+        result["note"] = "This copy of Gold Signals isn't from GitHub (no git clone), so it installed the EA it has."
+        return result
+    git = which("git")
+    if not git:
+        result["note"] = "Git isn't installed, so it couldn't check GitHub for a newer EA and installed the one it has."
+        return result
+    ok, before = _git(git, root, "rev-parse", "HEAD", run=run)
+    if ok:
+        ok, why = _git(git, root, "pull", "--ff-only", run=run)
+    else:
+        why = before
+    if not ok:
+        result["note"] = f"Couldn't get the newest version from GitHub ({why}), so it installed the EA it has."
+        return result
+    _, after = _git(git, root, "rev-parse", "HEAD", run=run)
+    if after.strip() == before.strip():
+        result["note"] = "It's the newest version on GitHub."
+        return result
+    result["pulled"] = True
+    _, changed = _git(git, root, "diff", "--name-only", before.strip(), after.strip(), run=run)
+    result["app_changed"] = any(line.strip().startswith("src/") for line in changed.splitlines())
+    result["note"] = "Got the newest version from GitHub." + (
+        " Restart Gold Signals to use its own updates too." if result["app_changed"] else "")
+    return result

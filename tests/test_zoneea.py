@@ -15,10 +15,14 @@ from goldsignals.zoneea import (
     common_files,
     compile_with_metaeditor,
     ea_installed,
+    ea_state,
     find_installs,
     install_ea,
     read_status,
+    remove_ea,
+    source_digest,
     status_summary,
+    update_source,
 )
 
 # Exactly what the EA writes (mql5/GoldZoneSignals/Status.mqh), with its \r\n line ends
@@ -390,3 +394,126 @@ def test_compile_never_runs_the_terminal(tmp_path, monkeypatch):
     monkeypatch.setattr(zoneea.subprocess, "run", fake)
     ok, text = compile_with_metaeditor(tmp_path / "terminal64.exe", tmp_path / "GoldZoneSignals.mq5")
     assert ok is False and text and fake.calls == []
+
+
+# --- add, update and remove ------------------------------------------------------------------
+
+
+def test_state_tells_none_old_and_current(tmp_path):
+    inst = an_install(tmp_path)
+    source = fake_source(tmp_path)
+    assert ea_state([inst], source) == "none"
+    install_ea([inst], source=source, compile=compiles)
+    assert ea_state([inst], source) == "current"
+
+    experts = inst.data_dir / "MQL5" / "Experts"
+    (experts / "GoldZoneSignals.mq5").write_bytes(b"// the EA\r\n")  # CRLF vs LF is still the same version
+    (source / "GoldZoneSignals.mq5").write_bytes(b"// the EA\n")
+    assert ea_state([inst], source) == "current"
+
+    (source / "GoldZoneSignals" / "Trade.mqh").write_text("// new in this version")  # the app has a newer EA
+    assert ea_state([inst], source) == "old"
+    install_ea([inst], source=source, compile=compiles)
+    assert ea_state([inst], source) == "current"
+
+    (experts / "GoldZoneSignals.ex5").unlink()  # the source is there but it was never compiled
+    assert ea_state([inst], source) == "old"
+    assert ea_state([], source) == "none"
+
+
+def test_digest_of_a_folder_without_the_ea_is_none(tmp_path):
+    assert source_digest(tmp_path) is None
+    assert source_digest(EA_SOURCE)  # the repo's own EA
+
+
+def test_remove_deletes_only_the_eas_files(tmp_path):
+    inst, bare = an_install(tmp_path, "A"), an_install(tmp_path, "B")  # the EA is only in A
+    install_ea([inst], source=fake_source(tmp_path), compile=compiles)
+    experts = inst.data_dir / "MQL5" / "Experts"
+    (experts / "OtherEA.ex5").write_bytes(b"someone else's")
+    result = remove_ea([inst, bare])
+    assert result == {"ok": True, "results": [{"folder": str(inst.data_dir), "ok": True, "error": ""}], "error": None}
+    assert not (experts / "GoldZoneSignals.mq5").exists() and not (experts / "GoldZoneSignals.ex5").exists()
+    assert not (experts / "GoldZoneSignals").exists()
+    assert (experts / "OtherEA.ex5").read_bytes() == b"someone else's"
+    assert ea_state([inst, bare]) == "none"
+
+    again = remove_ea([inst, bare])
+    assert again["ok"] is False and again["error"] == "The EA isn't in MT5 on this PC."
+    assert remove_ea([]) == {"ok": False, "results": [], "error": NO_MT5}
+
+
+def test_remove_reports_a_file_it_cant_delete(tmp_path, monkeypatch):
+    inst = an_install(tmp_path)
+    install_ea([inst], source=fake_source(tmp_path), compile=compiles)
+    real_unlink = Path.unlink
+
+    def locked(self, *a, **kw):
+        if self.suffix == ".ex5":
+            raise PermissionError(13, "Access is denied")
+        return real_unlink(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    result = remove_ea([inst])
+    assert result["ok"] is False and "Access is denied" in result["error"]
+    assert result["results"][0]["ok"] is False
+
+
+class FakeGit:
+    """Stands in for subprocess.run with git: HEAD moves from `before` to `after` on pull, unless `pull_error`."""
+
+    def __init__(self, before="aaa", after="aaa", pull_error="", changed=""):
+        self.head, self.after, self.pull_error, self.changed = before, after, pull_error, changed
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        assert args[0] == "git" and args[1] == "-C" and kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        cmd = args[3:]
+        self.calls.append(cmd)
+        if cmd == ["rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(args, 0, self.head + "\n", "")
+        if cmd == ["pull", "--ff-only"]:
+            if self.pull_error:
+                return subprocess.CompletedProcess(args, 1, "", "hint: something\n" + self.pull_error + "\n")
+            self.head = self.after
+            return subprocess.CompletedProcess(args, 0, "Fast-forward\n", "")
+        if cmd[0] == "diff":
+            return subprocess.CompletedProcess(args, 0, self.changed, "")
+        raise AssertionError(cmd)
+
+
+def a_clone(tmp_path: Path) -> Path:
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    return tmp_path / "repo"
+
+
+def test_update_pulls_the_newest_from_github(tmp_path):
+    git = FakeGit(before="aaa", after="bbb", changed="mql5/GoldZoneSignals.mq5\n")
+    r = update_source(a_clone(tmp_path), run=git, which=lambda name: "git")
+    assert r == {"pulled": True, "note": "Got the newest version from GitHub.", "app_changed": False}
+    assert ["pull", "--ff-only"] in git.calls and ["diff", "--name-only", "aaa", "bbb"] in git.calls
+
+    app = FakeGit(before="aaa", after="ccc", changed="mql5/GoldZoneSignals.mq5\nsrc/goldsignals/zoneea.py\n")
+    r = update_source(a_clone(tmp_path / "x"), run=app, which=lambda name: "git")
+    assert r["app_changed"] is True and "Restart Gold Signals" in r["note"]
+
+
+def test_update_says_when_it_is_already_the_newest(tmp_path):
+    r = update_source(a_clone(tmp_path), run=FakeGit(), which=lambda name: "git")
+    assert r == {"pulled": False, "note": "It's the newest version on GitHub.", "app_changed": False}
+
+
+def test_update_never_fails_the_install(tmp_path):
+    not_clone = update_source(tmp_path, run=FakeGit(), which=lambda name: "git")
+    assert not_clone["pulled"] is False and "isn't from GitHub" in not_clone["note"]
+    no_git = update_source(a_clone(tmp_path), run=FakeGit(), which=lambda name: None)
+    assert no_git["pulled"] is False and "Git isn't installed" in no_git["note"]
+    offline = update_source(a_clone(tmp_path / "y"), run=FakeGit(pull_error="fatal: unable to access 'https://github.com/'"),
+                            which=lambda name: "git")
+    assert offline["pulled"] is False and "fatal: unable to access" in offline["note"]
+
+    def missing(args, **kwargs):
+        raise FileNotFoundError("git")
+
+    gone = update_source(a_clone(tmp_path / "z"), run=missing, which=lambda name: "git")
+    assert gone["pulled"] is False and "Couldn't get the newest version" in gone["note"]

@@ -62,11 +62,11 @@ def test_ea_guide_lists_the_real_ea_inputs():
 def test_page_calls_only_what_the_bridge_and_the_preview_offer():
     js, fake = read("app.js"), read("fake-api.js")
     called = set(re.findall(r"\bapi\.(\w+)\(", js))
-    assert {"install_zone_ea", "set_ea_push_arrived"} <= called
+    assert {"install_zone_ea", "remove_zone_ea", "set_ea_push_arrived"} <= called
     bridge = {name for name in vars(Bridge) if not name.startswith("_") and callable(getattr(Bridge, name))}
     assert called - bridge == set()  # each one is a Bridge method
     assert [name for name in sorted(called) if f"{name}:" not in fake] == []  # and the dev preview has it
-    for action in ("ea-guide", "ea-install", "ea-arrived"):
+    for action in ("ea-guide", "ea-install", "ea-remove", "ea-arrived"):
         assert f'"{action}"' in js
     assert '"ea-guide"' in fake and "ea_attached:" in fake and "zone_ea," in fake
 

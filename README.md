@@ -196,8 +196,13 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
   one account, say desktop plus a VPS, would both trade.
 
 **Install and set up:**
-- **In the app:** Settings › GoldZoneSignals EA › **Install the EA in MT5**. It copies the EA into every MT5 on this PC
-  and compiles it, without opening MT5.
+- **In the app:** Settings › GoldZoneSignals EA › **Add the EA to MT5**. When this copy of Gold Signals is a git clone,
+  it first gets the newest version from GitHub (`git pull --ff-only`), then copies the EA into every MT5 on this PC and
+  compiles it, without opening MT5. Once it's there, the same button reads **Update the EA in MT5**, and "Installed in
+  MT5" says whether MT5's copy is this version. **Remove from MT5** (click it twice) deletes the EA's files from MT5's
+  Experts folder; a chart it's running on, its log and MT5's global variables are left alone. Updates to the app's own
+  code take effect when Gold Signals restarts.
+- **On another PC:** set Gold Signals up there from GitHub, then use the same buttons.
 - **The guide:** Getting started has a "Phone alerts from the EA" section that ticks itself off from the status file
   the EA writes (`Common\Files\GoldSignals\ea.txt`). The **GoldZoneSignals guide**, opened from Settings or the
   guide, explains the strategy, setup on the phone and the PC, every setting, every push, and troubleshooting.
