@@ -894,6 +894,7 @@ def test_a_row_is_never_named_with_the_title_of_the_reader_being_switched_away_f
     b._status = b_title_then_switched
     b._group_read()
     assert ealist.find(b._settings_conn, "-1001")["name"] is None
+    b._open("live")  # the switch to A is done (again, if the title's read above already finished it)
     b._status = lambda: {"state": "reading", "detail": "", "group": "A's title"}  # A's reader knows its title
     assert b._group_read()["name"] == "A's title" and ealist.find(b._settings_conn, "-1001")["name"] == "A's title"
 
