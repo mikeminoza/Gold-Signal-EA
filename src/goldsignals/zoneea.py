@@ -20,7 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -63,6 +63,7 @@ class EaStatus:
     algo: bool  # Algo Trading is allowed (MT5's button and the EA's own tick)
     auto: bool  # the chart's Auto trade switch
     last_signal: datetime | None  # UTC; None when there hasn't been a signal since the EA started
+    values: dict = field(default_factory=dict, compare=False, hash=False)  # every key=value, for keys only some EAs write
 
 
 def _utc(text: str) -> datetime:
@@ -80,11 +81,12 @@ def _flag(text: str) -> bool:
     return text == "1"
 
 
-def read_status(appdata: Path, previous: EaStatus | None = None) -> EaStatus | None:
+def read_status(appdata: Path, previous: EaStatus | None = None, file: str = "ea.txt") -> EaStatus | None:
     """The EA's last status, or None when there's no usable file (missing, another version, cut short, or a key
     missing or garbled). When the file is there but can't be opened right now (MT5 swapping in the new one: a sharing
-    violation), it's `previous`, the last good status, so the EA doesn't flicker to "not seen". Never raises."""
-    path = common_files(appdata) / "GoldSignals" / "ea.txt"
+    violation), it's `previous`, the last good status, so the EA doesn't flicker to "not seen". Never raises.
+    `file`: ea.txt, or the copier's copier.txt (the same format with more keys, kept in `values`)."""
+    path = common_files(appdata) / "GoldSignals" / file
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -111,6 +113,7 @@ def read_status(appdata: Path, previous: EaStatus | None = None) -> EaStatus | N
             algo=_flag(values["algo"]),
             auto=_flag(values["auto"]),
             last_signal=_utc(values["last_signal_utc"]) if values["last_signal_utc"] else None,
+            values=values,
         )
     except ValueError:  # bad UTF-8, times and flags
         return None
@@ -253,41 +256,42 @@ def compile_with_metaeditor(metaeditor: Path, mq5: Path) -> tuple[bool, str]:
     return False, result
 
 
-def _install_one(inst: Mt5Install, source: Path, compile) -> tuple[bool, str]:
+def _install_one(inst: Mt5Install, source: Path, compile, name: str = EA_NAME) -> tuple[bool, str]:
     if inst.metaeditor is None:
         return False, NO_METAEDITOR  # nothing is copied into a folder the EA can't be compiled for
     experts = inst.data_dir / "MQL5" / "Experts"
-    includes = experts / EA_NAME
+    includes = experts / name
     try:
         experts.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / f"{EA_NAME}.mq5", experts / f"{EA_NAME}.mq5")
+        shutil.copyfile(source / f"{name}.mq5", experts / f"{name}.mq5")
         if includes.exists():
             shutil.rmtree(includes)  # replaced, not merged: no stale include files from an older version
-        if (source / EA_NAME).is_dir():
-            shutil.copytree(source / EA_NAME, includes)
+        if (source / name).is_dir():
+            shutil.copytree(source / name, includes)
     except OSError as e:
         return False, f"Couldn't copy the EA into {experts}: {e}"
     try:
-        ok, error = compile(inst.metaeditor, experts / f"{EA_NAME}.mq5")
+        ok, error = compile(inst.metaeditor, experts / f"{name}.mq5")
     except OSError as e:
         return False, f"MetaEditor couldn't compile the EA: {e}"
     return ok, "" if ok else (error or "MetaEditor couldn't compile the EA.")
 
 
-def install_ea(installs: list[Mt5Install], source: Path = EA_SOURCE, compile=compile_with_metaeditor) -> dict:
-    """Copy the EA into every install's MQL5\\Experts and compile it there. One result per data folder. An install
+def install_ea(installs: list[Mt5Install], source: Path = EA_SOURCE, compile=compile_with_metaeditor,
+               name: str = EA_NAME) -> dict:
+    """Copy the EA `name` (GoldZoneSignals by default, or GoldGroupCopier) into every install's MQL5\\Experts and compile it there. One result per data folder. An install
     without MetaEditor64.exe can't compile it, so it's `skipped` (nothing copied), not a failure. `ok` when at least
     one folder was installed and none of the others failed; else `error` says what went wrong."""
     if not installs:
         return {"ok": False, "results": [], "error": NO_MT5}
-    if not (source / f"{EA_NAME}.mq5").is_file():
-        return {"ok": False, "results": [], "error": f"The EA's source is missing: {source / f'{EA_NAME}.mq5'}"}
+    if not (source / f"{name}.mq5").is_file():
+        return {"ok": False, "results": [], "error": f"The EA's source is missing: {source / f'{name}.mq5'}"}
     results = []
     for inst in installs:
         if inst.metaeditor is None:
             results.append({"folder": str(inst.data_dir), "ok": False, "error": NO_METAEDITOR, "skipped": True})
             continue
-        ok, error = _install_one(inst, source, compile)
+        ok, error = _install_one(inst, source, compile, name)
         results.append({"folder": str(inst.data_dir), "ok": ok, "error": error, "skipped": False})
     tried = [r for r in results if not r["skipped"]]
     failed = [r for r in tried if not r["ok"]]
@@ -304,18 +308,18 @@ def install_ea(installs: list[Mt5Install], source: Path = EA_SOURCE, compile=com
     return {"ok": False, "results": results, "error": error}
 
 
-def ea_installed(installs: list[Mt5Install]) -> bool:
+def ea_installed(installs: list[Mt5Install], name: str = EA_NAME) -> bool:
     """Is a compiled GoldZoneSignals.ex5 in any install's MQL5\\Experts?"""
-    return any((i.data_dir / "MQL5" / "Experts" / f"{EA_NAME}.ex5").is_file() for i in installs)
+    return any((i.data_dir / "MQL5" / "Experts" / f"{name}.ex5").is_file() for i in installs)
 
 
-def source_digest(folder: Path) -> str | None:
+def source_digest(folder: Path, name: str = EA_NAME) -> str | None:
     """A fingerprint of the EA's source in `folder`: GoldZoneSignals.mq5 and the .mqh files in its GoldZoneSignals
     folder. Line ends don't count (git can check the files out with LF or CRLF). None when there's no .mq5 or it
     can't be read."""
-    mq5 = folder / f"{EA_NAME}.mq5"
+    mq5 = folder / f"{name}.mq5"
     try:
-        files = [mq5] + sorted((folder / EA_NAME).glob("*.mqh"), key=lambda p: p.name.lower())
+        files = [mq5] + sorted((folder / name).glob("*.mqh"), key=lambda p: p.name.lower())
         h = hashlib.sha256()
         for f in files:
             h.update(f.name.lower().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
@@ -324,21 +328,21 @@ def source_digest(folder: Path) -> str | None:
         return None
 
 
-def ea_state(installs: list[Mt5Install], source: Path = EA_SOURCE) -> str:
+def ea_state(installs: list[Mt5Install], source: Path = EA_SOURCE, name: str = EA_NAME) -> str:
     """"none": the EA isn't in any MT5 on this PC. "old": it is, but some copy isn't compiled or its source differs
     from this app's (an older version, or a newer one put there by hand). "current": every copy is this app's."""
     found = [i.data_dir / "MQL5" / "Experts" for i in installs]
-    found = [e for e in found if (e / f"{EA_NAME}.ex5").is_file() or (e / f"{EA_NAME}.mq5").is_file()]
+    found = [e for e in found if (e / f"{name}.ex5").is_file() or (e / f"{name}.mq5").is_file()]
     if not found:
         return "none"
-    mine = source_digest(source)
+    mine = source_digest(source, name)
     for experts in found:
-        if not (experts / f"{EA_NAME}.ex5").is_file() or source_digest(experts) != mine:
+        if not (experts / f"{name}.ex5").is_file() or source_digest(experts, name) != mine:
             return "old"
     return "current"
 
 
-def remove_ea(installs: list[Mt5Install]) -> dict:
+def remove_ea(installs: list[Mt5Install], name: str = EA_NAME) -> dict:
     """Delete the EA from every install's MQL5\\Experts: GoldZoneSignals.mq5, GoldZoneSignals.ex5 and the
     GoldZoneSignals include folder. Nothing else: its log and status file in Common\\Files, MT5's global variables
     (the Auto trade switch, the zones that already gave a signal) and a chart it's running on stay as they are. One
@@ -348,7 +352,7 @@ def remove_ea(installs: list[Mt5Install]) -> dict:
     results = []
     for inst in installs:
         experts = inst.data_dir / "MQL5" / "Experts"
-        targets = [experts / f"{EA_NAME}.mq5", experts / f"{EA_NAME}.ex5", experts / EA_NAME]
+        targets = [experts / f"{name}.mq5", experts / f"{name}.ex5", experts / name]
         if not any(t.exists() for t in targets):
             continue
         try:

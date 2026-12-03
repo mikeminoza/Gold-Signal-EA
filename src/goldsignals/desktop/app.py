@@ -20,6 +20,9 @@ from pathlib import Path
 
 from goldsignals.backup import backup_data, default_backup_dir, due
 from goldsignals.config import ConfigError, Settings, load_settings
+from goldsignals.copier import EA_NAME as COPIER_NAME
+from goldsignals.copier import FEED_EVERY, STATUS_FILE as COPIER_STATUS_FILE
+from goldsignals.copier import CopierTrades, FeedWriter, copier_summary, feed_rows, signal_copier
 from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
@@ -76,6 +79,11 @@ class Bridge:
         self._ea_installs_at: float | None = None  # time.monotonic() of the last look
         self._ea_state = "none"  # ea_state() as of that look: "none", "old" or "current"
         self._ea_status = None  # the last good read of the EA's status file (kept while MT5 has it busy)
+        # The GoldGroupCopier EA: it places the group's signals, which the app writes for it (Live mode only)
+        self._copier_state = "none"  # ea_state() for the copier, as of the last look at the installs
+        self._copier_status = None  # the last good read of copier.txt
+        self._feed = FeedWriter(self._ea_appdata)
+        self._copier_trades = CopierTrades(self._ea_appdata)
         self._ea_installing = threading.Lock()  # one add, update or remove at a time (double clicks)
         self._ensure_config()
         self._toaster = toaster
@@ -120,6 +128,7 @@ class Bridge:
         if start_poller:
             threading.Thread(target=self._poll_forever, daemon=True, name='gold-signals-mt5').start()
             threading.Thread(target=self._backup_forever, daemon=True, name='gold-signals-backup').start()
+            threading.Thread(target=self._feed_forever, daemon=True, name='gold-signals-copier-feed').start()
 
     # --- plumbing ----------------------------------------------------------------------------
 
@@ -332,6 +341,7 @@ class Bridge:
         if fresh or self._ea_installs_at is None or now - self._ea_installs_at >= EA_INSTALLS_TTL:
             self._ea_installs = find_installs(self._ea_appdata)
             self._ea_state = ea_state(self._ea_installs)
+            self._copier_state = ea_state(self._ea_installs, name=COPIER_NAME)
             self._ea_installs_at = now
         return self._ea_installs
 
@@ -352,6 +362,59 @@ class Bridge:
             summary["installed"] = False
             return summary
 
+    def _feed_once(self) -> bool:
+        """Write the group's signals for the copier when they changed (or every 30 s): only in Live mode, and only once
+        the copier is in MT5. The database is read under the lock; the file is written outside it."""
+        self._mt5_installs()
+        if self._mode != "live" or self._copier_state == "none":
+            return False
+        with self._lock:
+            if self._conn is None or self._mode != "live":
+                return False
+            rows = feed_rows(self._conn, self._feed.since())
+        return self._feed.offer(rows)
+
+    def _feed_forever(self) -> None:
+        while not self._closing:
+            try:
+                self._feed_once()
+            except Exception:
+                log.exception("writing the copier's signals failed")
+            time.sleep(FEED_EVERY)
+
+    def _copier(self) -> dict:
+        """The GoldGroupCopier EA as Settings shows it: copier_summary(), whether it's installed and this app's
+        version, and the signals file the app writes for it."""
+        feed = self._feed.summary()
+        try:
+            self._copier_status = read_status(self._ea_appdata, previous=self._copier_status, file=COPIER_STATUS_FILE)
+            summary = copier_summary(self._copier_status, datetime.now(UTC), feed)
+        except Exception:  # the copier's part must never break the window's state
+            log.exception("couldn't read the copier's status")
+            summary = copier_summary(None, datetime.now(UTC), feed)
+        self._mt5_installs()
+        summary.update({"install_state": self._copier_state, "installed": self._copier_state != "none",
+                        "live": self._mode == "live", "feed": feed})
+        return summary
+
+    def _copier_for(self, message_id) -> dict | None:
+        """What the copier did with one signal, on the account MT5 is logged into (any account when unknown)."""
+        try:
+            account = (self._mt5_status.get("account") or {}).get("login")
+            return signal_copier(self._copier_trades.for_signal(int(message_id)), account)
+        except Exception:
+            log.exception("couldn't read the copier's trades")
+            return None
+
+    def _copier_has(self, message_id) -> str | None:
+        """Why Place in MT5 must not place this signal: the copier has its trade waiting or open. None otherwise."""
+        c = self._copier_for(message_id)
+        if not c or not c["active"]:
+            return None
+        ticket = f" (#{c['ticket']})" if c.get("ticket") else ""
+        return (f"The copier EA has already placed this signal in MT5{ticket}. Placing it here too would trade it twice; "
+                "manage or close that trade in MT5.")
+
     # --- called by the page ------------------------------------------------------------------
 
     def state(self) -> dict:
@@ -364,13 +427,17 @@ class Bridge:
                   "start_with_windows": self._startup.is_enabled(),
                   "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
         s["zone_ea"] = self._zone_ea()
+        s["copier"] = self._copier()
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None
         return s
 
     def signal_detail(self, message_id):
-        return self._api.signal_detail(message_id)
+        d = self._api.signal_detail(message_id)
+        if d is not None:
+            d["copier"] = self._copier_for(message_id)
+        return d
 
     def messages(self, query="", kind="all", before_id=None):
         return self._api.messages(str(query or ""), str(kind or "all"), before_id)
@@ -482,9 +549,15 @@ class Bridge:
         return {"ok": True}
 
     def prepare_order(self, message_id):
+        why = self._copier_has(message_id)
+        if why:
+            return {"ok": False, "error": why}
         return self._api.prepare_order(message_id)
 
     def place_order(self, message_id, lots, confirm=None):
+        why = self._copier_has(message_id)
+        if why:
+            return {"ok": False, "error": why}
         result = self._api.place_order(message_id, lots, confirm)
         account = (self._mt5_status.get("account") or {})
         if result.get("ok") and account.get("demo"):
@@ -535,6 +608,41 @@ class Bridge:
         except Exception as e:
             log.exception("removing the EA failed")
             return {"ok": False, "results": [], "error": f"Couldn't remove the EA: {e}"}
+        finally:
+            self._mt5_installs(fresh=True)
+            self._ea_installing.release()
+
+    def install_copier_ea(self):
+        """Add or update the GoldGroupCopier EA: like install_zone_ea (the newest version from GitHub first, then
+        copied into every MT5 data folder on this PC and compiled there; MT5 itself is never opened)."""
+        if not self._ea_installing.acquire(blocking=False):
+            return {"ok": False, "results": [], "error": "An EA is busy being added, updated or removed: wait for it to finish."}
+        try:
+            try:
+                fetch = self._fetch_ea()
+            except Exception as e:  # GitHub is a bonus: the copier this copy has is installed anyway
+                log.exception("getting the newest copier from GitHub failed")
+                fetch = {"pulled": False, "note": f"Couldn't check GitHub for a newer copier ({e}).", "app_changed": False}
+            result = install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea, name=COPIER_NAME)
+            result["fetch"] = fetch
+            return result
+        except Exception as e:
+            log.exception("installing the copier failed")
+            return {"ok": False, "results": [], "error": f"Couldn't install the copier: {e}"}
+        finally:
+            self._mt5_installs(fresh=True)
+            self._ea_installing.release()
+
+    def remove_copier_ea(self):
+        """Delete the GoldGroupCopier EA's files from every MT5 data folder on this PC. A chart it's running on, its
+        files in Common\\Files and MT5's global variables stay as they are; the app stops writing its signals."""
+        if not self._ea_installing.acquire(blocking=False):
+            return {"ok": False, "results": [], "error": "An EA is busy being added, updated or removed: wait for it to finish."}
+        try:
+            return remove_ea(self._mt5_installs(fresh=True), name=COPIER_NAME)
+        except Exception as e:
+            log.exception("removing the copier failed")
+            return {"ok": False, "results": [], "error": f"Couldn't remove the copier: {e}"}
         finally:
             self._mt5_installs(fresh=True)
             self._ea_installing.release()

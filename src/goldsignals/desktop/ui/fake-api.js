@@ -66,6 +66,25 @@
   const zone_ea = { seen: true, fresh: !eaStale, age_minutes: eaStale ? 12 : 0, push_ready: true, algo: true, auto: false,
     demo: true, account: "87654321", symbol: "XAUUSD", installed: true, install_state: "old",
     problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null };
+  // The GoldGroupCopier EA (#copier-off: not in MT5 yet, practice mode's "not sent")
+  const copierOff = view === "copier-off";
+  const copier = { seen: !copierOff, fresh: !copierOff, age_minutes: 0, push_ready: true, algo: true, auto: true, demo: true,
+    account: "87654321", symbol: "XAUUSD", problem: copierOff ? "The copier hasn't run yet: attach GoldGroupCopier to an XAUUSD chart." : null,
+    feed_at: at(0.05), waiting: 0, open: 0, installed: !copierOff, install_state: copierOff ? "none" : "current", live: true,
+    feed: { path: "", mt5_here: true, written_at: copierOff ? null : at(0.03), signals: 3, error: null } };
+  const copierRecords = {
+    1: [["placed", 60 * 20 - 1, 888001, 0.05, 4155, "BUY limit until " + new Date(now.getTime() - (60 * 19) * 60000).toISOString().slice(11, 16) + " UTC"],
+      ["filled", 60 * 20 - 12, 888001, 0.05, 4155, ""], ["half", 60 * 19 - 20, 888001, 0.02, 4165, "closed half: +100 pips"],
+      ["closed", 60 * 17 + 30, 888001, 0.03, 4175, "TP hit: +200 pips"]],
+    3: [["not_placed", 8.9, null, null, null, "Auto trade is off"]],
+  };
+  const copierFor = (id) => {
+    const rows = (copierRecords[id] || []).map(([state, ago, ticket, lots, price, detail]) =>
+      ({ at: at(ago), account: "87654321", state, ticket, lots, price, detail }));
+    return copierOff || !rows.length ? null
+      : { records: rows, last: rows[rows.length - 1], active: ["placed", "filled", "half"].includes(rows[rows.length - 1].state),
+        ticket: rows.map((r) => r.ticket).filter(Boolean).pop() || null };
+  };
   const eaFolder = String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`;
   // Results (#results; #results-none: the group isn't connected): 60 made-up signals over five months, graded four ways.
   let seed = 7;
@@ -199,13 +218,13 @@
           : { state: "reading", detail: "", group: "Gold VIP Signals" },
         setup: { has_keys: view !== "setup", logged_in: view !== "setup", group: view === "setup" ? null : -1001, ready: view !== "setup" && view !== "practice" },
         today: { signals: 2, updates: 1, last_message_at: at(3) },
-        signals, gemini, settings, mt5, select: null, show_message: null, start_with_windows: true,
-        guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: false,
+        signals, gemini, settings, mt5, select: view === "copier" ? 1 : null, show_message: null, start_with_windows: true,
+        guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
-        zone_ea,
+        zone_ea, copier,
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
-      signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id])),
+      signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
       messages: (query, kind, before) => {
         const all = messages.filter((m) => messageMatches(m, query, kind) && (before == null || m.id < before));
         return Promise.resolve({ items: all.slice(0, 40), more: all.length > 40 });
@@ -263,6 +282,11 @@
       remove_zone_ea: () => later({ ok: true, error: null, results: [{ folder: eaFolder, ok: true, error: "" }] }, 600)
         .then((r) => { Object.assign(zone_ea, { installed: false, install_state: "none" }); return r; }),
       set_ea_push_arrived: () => ok(),
+      install_copier_ea: () => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
+        results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
+        .then((r) => { Object.assign(copier, { installed: true, install_state: "current" }); return r; }),
+      remove_copier_ea: () => later({ ok: true, error: null, results: [{ folder: eaFolder, ok: true, error: "" }] }, 600)
+        .then((r) => { Object.assign(copier, { installed: false, install_state: "none" }); return r; }),
       backup_now: () => ok({ path: "...\GoldSignals-backup.zip" }), set_backup_dir: () => ok(), open_backups: () => ok(),
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),
       setup_groups: () => ok({ groups: [{ id: -1001, name: "Gold VIP Signals" }, { id: -1002, name: "XAUUSD Free Group" }] }),
@@ -271,5 +295,6 @@
   };
   if (["messages", "settings", "setup", "order", "guide", "ea-guide", "results"].includes(view)) window.__openSheet = view;
   if (view === "results-none") window.__openSheet = "results";
+  if (view === "copier-off") window.__openSheet = "settings";
   if (view === "ea" || view === "ea-nogroup") window.__openSheet = "ea";
 })();

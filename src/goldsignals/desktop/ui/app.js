@@ -151,7 +151,9 @@ function actions(d) {
   }
   const m = S.mt5 || {};
   const label = `Place ${d.direction.toUpperCase()} in MT5`;
-  const why = d.status !== "open" ? "This signal has ended." : m.state !== "ready" ? (m.detail || "MT5 isn't ready.") : !d.lot ? "Set your balance in Settings first." : "";
+  const why = d.status !== "open" ? "This signal has ended."
+    : d.copier && d.copier.active ? "The copier EA has placed it in MT5: manage that trade there."
+    : m.state !== "ready" ? (m.detail || "MT5 isn't ready.") : !d.lot ? "Set your balance in Settings first." : "";
   const placed = (d.orders || []).map((o) => `<span class="placed num">✓ Placed #${o.ticket} · ${o.lots.toFixed(2)} lots at ${price(o.price)}</span>`).join("");
   // Only for a signal not placed from here: one placed from Gold Signals was taken.
   const skip = (d.orders || []).length ? "" : `<button class="btn" data-action="not-taken" title="Mutes this signal's updates and marks it &quot;not taken&quot; in the EA data export">I didn't take it</button>`;
@@ -192,6 +194,7 @@ function detailHtml(d) {
     </div>
     ${lot && !lot.fits ? `<div class="warn">⚠ Even ${lot.lots.toFixed(2)} lots risks ${money(lot.risk_amount)} (${pct(lot.risk_pct)}), over your ${pct(S.settings.risk_pct)} limit.</div>` : ""}
     ${actions(d)}
+    ${copierBlock(d)}
     ${d.not_taken ? "" : `<div class="fillcalc num">Filled at a different price?<input id="fill-price" placeholder="e.g. ${price(d.entry_high)}"><button class="chip" data-action="fill">Check risk</button><span id="fill-result">${esc(fillResult)}</span></div>`}
     <div class="twocol">
       <div><div class="sect" style="margin-bottom:8px">Updates from the group</div>
@@ -849,6 +852,19 @@ function renderSettings(error = "") {
       <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only adds, updates or removes it and reads its status; it never opens MT5. Add and Update first get the newest version from GitHub.</p>
       <div class="btns" id="ea-buttons">${eaSettingsButtons()}</div>
       ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}
+      <div class="sect">GoldGroupCopier EA (trades the group's signals)</div>
+      <div class="setlist num">
+        <div class="it"><span>Status</span><span class="v wrap" id="copier-status-line">${copierStatusText()}</span></div>
+        <div class="it"><span>Installed in MT5</span><span class="v" id="copier-installed">${copierInstalledText()}</span></div>
+        <div class="it"><span>Signals sent to it</span><span class="v wrap" id="copier-feed-line">${copierFeedText()}</span></div>
+      </div>
+      <p class="hint">It places each of the group's signals in MT5 the way they did best under Results: a limit at the first price of
+        the range for an hour, their SL, half closed and the SL moved to entry at 1× the risk, the rest at 2× the risk or 24 hours
+        after the post. The group's "close" messages are ignored. Nothing is placed until you click <b>Auto trade</b> on its chart
+        (a live account asks once). Its limits: 1% risk, 0.10 lot at most, 3 trades open or waiting, 5 a day, a 5% daily stop.
+        It needs Gold Signals running in Live mode on this PC: the app sends it each signal as it reads it.</p>
+      <div class="btns" id="copier-buttons">${copierButtons()}</div>
+      ${copierNote ? `<div class="hint note">${esc(copierNote)}</div>` : ""}
       <div class="sect">Gemini (reads unclear messages)</div>
       <div class="setlist num">
         <div class="it"><span>Status</span><span class="v wrap">${geminiStatusText()}</span></div>
@@ -1223,7 +1239,8 @@ const eaInstalledText = () => {
 
 // Settings is drawn once (it has inputs being typed in), so the EA's lines and buttons are updated in place as it changes
 let lastSettingsEaKey = "";
-const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons()]);
+const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons(),
+  copierStatusText(), copierInstalledText(), copierFeedText(), copierButtons()]);
 function geminiStatusText() {
   const g = S.gemini || {};
   if (!g.configured) return g.waiting ? `Not set up · ${plural(g.waiting, "message")} waiting` : "Not set up";
@@ -1237,6 +1254,128 @@ function updateSettingsEa() {
   $("ea-status-line").innerHTML = eaStatusText();
   $("ea-installed").textContent = eaInstalledText();
   $("ea-buttons").innerHTML = eaSettingsButtons();
+  $("copier-status-line").innerHTML = copierStatusText();
+  $("copier-installed").textContent = copierInstalledText();
+  $("copier-feed-line").innerHTML = copierFeedText();
+  $("copier-buttons").innerHTML = copierButtons();
+}
+
+/* the GoldGroupCopier EA: it places the group's own signals the tested way, from the signals the app writes for it */
+
+let copierBusy = ""; // "Adding…", "Updating…" or "Removing…" while a call runs
+let copierRemoveArmed = false;
+let copierNote = "";
+const copierInMt5 = () => !!(S.copier && S.copier.installed);
+
+function copierStatusText() {
+  const c = S.copier;
+  if (!c) return "—";
+  if (!c.installed && !c.seen) return "Not added to MT5 yet";
+  if (c.problem) return esc(c.problem);
+  const running = `Running on ${esc(c.account)} (${c.demo ? "DEMO" : "REAL"}) · Auto trade ${c.auto ? "ON" : "OFF"}` +
+    ` · ${c.waiting} waiting, ${c.open} open`;
+  return c.auto && !c.algo ? `${running}<br><span class="bad">⚠ ${esc(ALGO_OFF)}</span>` : running;
+}
+const copierInstalledText = () => {
+  const c = S.copier;
+  if (!c || !c.installed) return "Not yet";
+  return c.install_state === "old" ? "Yes, but not this app's version: click Update" : "Yes, up to date";
+};
+function copierFeedText() {
+  const c = S.copier;
+  if (!c) return "—";
+  const f = c.feed || {};
+  if (!c.live) return "Not sent: switch to Live (practice signals are never traded)";
+  if (!c.installed) return "Sent once the copier is in MT5";
+  if (f.error) return esc(f.error);
+  if (!f.written_at) return f.mt5_here ? "Starting…" : "MT5's shared folder isn't on this PC";
+  const fresh = Date.now() - new Date(f.written_at).getTime() < 60000;
+  return `${fresh ? "Up to date" : `Last sent ${fmtTime(f.written_at)}`} · ${plural(f.signals, "signal")} from the last 26 hours`;
+}
+
+const copierInstallButton = () =>
+  `<button class="btn" data-action="copier-install" ${copierBusy || eaInstalling ? "disabled" : ""}>${copierBusy && copierBusy !== "Removing…" ? copierBusy : copierInMt5() ? "Update the copier in MT5" : "Add the copier to MT5"}</button>`;
+const copierRemoveButton = () => !copierInMt5() && copierBusy !== "Removing…" ? ""
+  : `<button class="btn ${copierRemoveArmed ? "danger" : ""}" data-action="copier-remove" ${copierBusy || eaInstalling ? "disabled" : ""}>${copierBusy === "Removing…" ? copierBusy : copierRemoveArmed ? "Yes, remove it" : "Remove from MT5"}</button>`;
+const copierButtons = () => copierInstallButton() + copierRemoveButton();
+
+function showCopierNote(text) {
+  copierNote = text;
+  if (sheet !== "settings") return;
+  const top = $("sheet").querySelector(".scroll")?.scrollTop || 0;
+  renderSettings();
+  const scroll = $("sheet").querySelector(".scroll");
+  if (scroll) scroll.scrollTop = top;
+}
+
+// Add and Update are the same call, as for GoldZoneSignals: the newest version from GitHub, copied into every MT5 on
+// this PC and compiled there.
+async function installCopier() {
+  if (copierBusy || eaInstalling) return;
+  const updating = copierInMt5();
+  copierBusy = updating ? "Updating…" : "Adding…";
+  copierRemoveArmed = false;
+  showCopierNote("Getting the newest version from GitHub, then copying the copier into MT5 and compiling it…");
+  let r;
+  try {
+    r = await api.install_copier_ea();
+  } catch (err) {
+    r = { ok: false, error: String(err), results: [] };
+  } finally {
+    copierBusy = "";
+  }
+  await refresh();
+  const installed = (r.results || []).filter((x) => x.ok).length;
+  const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
+  showCopierNote(r.ok
+    ? `${fetched}${updating ? "Updated" : "Added"} in ${plural(installed, "MT5 folder")}. ` +
+      (updating ? "If it's on a chart, remove it from the chart and attach it again to run the new version."
+        : "In MT5, open an XAUUSD chart, drag GoldGroupCopier from the Navigator's Expert Advisors onto it, tick \"Allow Algo Trading\", " +
+          "then click Auto trade on the chart when you want it to trade. Try a demo account first.")
+    : `${fetched}${r.error || "The copier couldn't be installed."}`);
+}
+
+// Remove asks first: the first click explains, the second removes.
+async function removeCopier() {
+  if (copierBusy || eaInstalling) return;
+  if (!copierRemoveArmed) {
+    copierRemoveArmed = true;
+    return showCopierNote("Remove deletes GoldGroupCopier from MT5's Experts folder on this PC, and the app stops sending it signals. " +
+      `${S.copier && S.copier.fresh ? "It's running on a chart: remove it there too (right-click the chart › Expert Advisors › Remove). " : ""}` +
+      "Trades it opened keep their SL and TP, but nothing closes half at 1× the risk or closes them after 24 hours any more. " +
+      "Click \"Yes, remove it\" to go ahead.");
+  }
+  copierRemoveArmed = false;
+  copierBusy = "Removing…";
+  showCopierNote("Removing the copier from MT5…");
+  let r;
+  try {
+    r = await api.remove_copier_ea();
+  } catch (err) {
+    r = { ok: false, error: String(err), results: [] };
+  } finally {
+    copierBusy = "";
+  }
+  await refresh();
+  const removed = (r.results || []).filter((x) => x.ok).length;
+  showCopierNote(r.ok ? `Removed from ${plural(removed, "MT5 folder")}.` : r.error || "The copier couldn't be removed.");
+}
+
+// What the copier did with one signal (its lines in copier_trades.csv), for the signal's page
+const COPIER_STATE = { not_placed: "Not placed yet", skipped: "Not traded", placed: "Placed", filled: "Filled",
+  half: "Half step", closed: "Closed", expired: "Limit expired", cancelled: "Limit deleted" };
+function copierLine(r) {
+  const what = COPIER_STATE[r.state] || r.state;
+  const order = r.ticket ? ` #${r.ticket}` : "";
+  const size = r.lots ? ` · ${r.lots.toFixed(2)} lots` : "";
+  const at = r.price ? ` at ${price(r.price)}` : "";
+  return `${what}${order}${size}${at}${r.detail ? `: ${r.detail}` : ""}`;
+}
+function copierBlock(d) {
+  const c = d.copier;
+  if (!c) return "";
+  return `<div class="sect" style="margin:12px 0 8px">Copier EA</div>
+    <div class="tl num">${c.records.map((r) => `<div><span>${esc(copierLine(r))}</span><span>${fmtTime(r.at)}</span></div>`).join("")}</div>`;
 }
 
 /* the GoldZoneSignals guide */
@@ -1642,11 +1781,14 @@ document.addEventListener("click", async (e) => {
       return renderSettings();
     }
     case "open-guide": case "open-guide-link": return openSheet("guide");
-    case "open-settings": geminiNote = ""; exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
+    case "open-settings": geminiNote = ""; exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = "";
+      copierRemoveArmed = false; if (!copierBusy) copierNote = ""; return openSheet("settings");
     case "ea-guide": eaRemoveArmed = false; return openSheet("ea-guide");
     case "back-to-guide": return openSheet("guide");
     case "ea-install": return installZoneEa(showEaInstall);
     case "ea-remove": return removeZoneEa(showEaInstall);
+    case "copier-install": return installCopier();
+    case "copier-remove": return removeCopier();
     case "practice-setup": case "setup": return openSheet("setup");
     case "order": return openSheet("order");
     case "confirm-order": {

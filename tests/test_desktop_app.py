@@ -510,3 +510,80 @@ def test_the_ea_page_replays_without_the_group(tmp_path):
     assert b.refresh_ea_results() == {"ok": True}
     out = b.ea_results("90")
     assert out["state"] == "empty" and out["period"] == "90" and out["group"] is None  # no prices, so no signals
+
+
+def fake_mt5(tmp_path):
+    """An MT5 install under tmp_path (with a MetaEditor that's never run) and its data folder's Experts."""
+    program = tmp_path / "MT5"
+    program.mkdir(exist_ok=True)
+    (program / "MetaEditor64.exe").write_bytes(b"")
+    data = tmp_path / "MetaQuotes" / "Terminal" / "ABC123"
+    (data / "MQL5").mkdir(parents=True, exist_ok=True)
+    (data / "origin.txt").write_text(str(program), encoding="utf-16")
+    (tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files").mkdir(parents=True, exist_ok=True)
+    return data / "MQL5" / "Experts"
+
+
+def fake_compile(metaeditor, mq5):  # never the real MetaEditor
+    mq5.with_suffix(".ex5").write_bytes(b"ex5")
+    return True, ""
+
+
+def test_the_copier_is_installed_and_removed_like_the_zone_ea(tmp_path):
+    experts = fake_mt5(tmp_path)
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    c = b.state()["copier"]
+    assert c["installed"] is False and c["problem"] == "The copier hasn't run yet: attach GoldGroupCopier to an XAUUSD chart."
+    r = b.install_copier_ea()
+    assert r["ok"] is True and (experts / "GoldGroupCopier.ex5").is_file()
+    assert (experts / "GoldGroupCopier" / "Feed.mqh").is_file() and not (experts / "GoldZoneSignals.ex5").exists()
+    s = b.state()
+    assert s["copier"]["install_state"] == "current" and s["zone_ea"]["installed"] is False
+    assert b.remove_copier_ea()["ok"] is True and not (experts / "GoldGroupCopier").exists()
+    assert b.state()["copier"]["installed"] is False
+
+
+def test_the_copier_gets_the_live_signals_only(tmp_path):
+    from goldsignals.db import save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+    from datetime import UTC, datetime
+
+    fake_mt5(tmp_path)
+    feed = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "group_signals.csv"
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    b.practice_post(GOLD)
+    assert b._feed_once() is False and not feed.exists()  # practice signals are never traded
+    make_ready(tmp_path)
+    assert b.set_mode("live")["ok"] is True
+    assert b._feed_once() is False and not feed.exists()  # the copier isn't in MT5: nothing written
+    b.install_copier_ea()
+    with b._lock:
+        save_message(b._conn, RawMessage(77, datetime.now(UTC), "Gold buy now @ 2645-2650"))
+        save_parse(b._conn, 77, 0, Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True))
+    assert b._feed_once() is True
+    text = feed.read_bytes().decode("ascii")
+    assert ",buy,2645.00,2650.00,2640.00,ok\r\n" in text and text.endswith("end\r\n")
+    assert b._feed_once() is False  # nothing changed: written again only for the 30-second heartbeat
+    f = b.state()["copier"]["feed"]
+    assert f["signals"] == 1 and f["written_at"] and f["error"] is None
+    assert b.state()["copier"]["live"] is True
+
+
+def test_place_in_mt5_waits_while_the_copier_has_the_trade(tmp_path):
+    b, _ = trading_bridge(tmp_path)
+    b.practice_post(GOLD)
+    trades = tmp_path / "MetaQuotes" / "Terminal" / "Common" / "Files" / "GoldSignals" / "copier_trades.csv"
+    trades.parent.mkdir(parents=True)
+    trades.write_text("time_utc,id,account,state,ticket,lots,price,detail\n"
+                      "2026-12-03 09:41:03,1,87654321,not_placed,,,,Auto trade is off\n")
+    assert b.prepare_order(1)["ok"] is True
+    assert b.signal_detail(1)["copier"]["active"] is False
+    with trades.open("a") as f:
+        f.write("2026-12-03 09:41:30,1,87654321,placed,123456,0.05,2650.00,BUY limit until 10:41 UTC\n")
+    d = b.signal_detail(1)["copier"]
+    assert d["active"] is True and d["ticket"] == 123456 and d["last"]["state"] == "placed"
+    for r in (b.prepare_order(1), b.place_order(1, 0.01)):
+        assert r["ok"] is False and "#123456" in r["error"] and "twice" in r["error"]
+    with trades.open("a") as f:
+        f.write("2026-12-03 10:41:00,1,87654321,expired,123456,0.05,2650.00,not filled within 60 min of the signal\n")
+    assert b.prepare_order(1)["ok"] is True

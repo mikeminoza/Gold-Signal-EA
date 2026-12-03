@@ -149,7 +149,8 @@ signal arrives; clicking it opens that signal.
 
 ### With MetaTrader 5 open
 
-Gold Signals **never opens MT5 by itself**, and **never trades without your confirmation**. When you've opened MT5 and
+Gold Signals **never opens MT5 by itself**, and **never trades without your confirmation**. The GoldGroupCopier EA
+(below) trades the group's signals only once you switch on its Auto trade button in MT5. When you've opened MT5 and
 logged in, it connects by itself:
 
 - **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
@@ -280,6 +281,61 @@ file), then `.venv\Scripts\python -m goldsignals ea-compare` gives the same repo
 the broker's time zone, so the `InpTesterGMT` input (2 by default, plus 1 hour in US summer time) must match your
 broker, or the 12:00–15:30 UTC window is shifted.
 
+## Trading the group's own signals: the GoldGroupCopier EA
+
+`mql5/GoldGroupCopier.mq5` places the **group's signals themselves** in MT5, as Gold Signals reads them. It decides
+nothing on its own. An EA built from prices can't copy the group: the GoldZoneSignals EA above tried and matched its
+calls only by chance. So the copier takes the signals straight from the app.
+
+It trades them **the way that did best under Results**, not with the group's own exits:
+- **Entry:** a limit at the first price of the range (the top of a buy range, the bottom of a sell range). If the
+  price is already there or better, it fills at the market. If the price is already past the SL, the signal is
+  skipped.
+- **SL:** the group's.
+- **At 1× the risk** (the distance from that first price to the SL): it closes half and moves the SL to entry. A lot
+  too small to split (0.01) just moves its SL to entry.
+- **TP:** 2× the risk.
+- **Time limits:** a limit not filled within **an hour of the post** is deleted, and what's left of a trade is closed
+  **24 hours after the post**.
+- **The group's messages are ignored:** "TP hit", "close half", "close all" and "move SL".
+
+On the group's May–Nov 2026 signals, months these exits weren't picked from, this won 55% for +2,365 pips. The
+group's own exits lost 648 pips on the same signals. Past results don't promise future ones.
+
+**How it gets the signals:** while Gold Signals runs in **Live** mode, it writes the group's signals from the last 26
+hours to `Common\Files\GoldSignals\group_signals.csv`. It updates the file within 2 seconds of a change and rewrites
+it every 30 seconds anyway, and the EA reads it every second. Practice signals are never written.
+- **An edit before the fill:** if the group changes a signal's entry or SL, or you fix its reading, the copier
+  deletes the waiting limit and places the new one. Once filled, a trade keeps its own levels.
+- **Cancelled:** a signal the group deletes, or one you mark **I didn't take it**, has its waiting limit deleted.
+- **Placed from the app:** the copier never places a signal you placed with **Place in MT5**. Place in MT5 refuses a
+  signal the copier has waiting or open, so nothing is traded twice.
+
+**What it did:** each step goes to `Common\Files\GoldSignals\copier_trades.csv`, with pushes to your phone. The
+signal's page in the app shows the steps under **Copier EA**: placed, filled, half step, closed, or why it wasn't
+placed. Settings › **GoldGroupCopier EA** shows whether it's running, Auto trade, its waiting and open trades, and
+whether it's getting the signals.
+
+**Auto trade** works like GoldZoneSignals': a button on the chart, OFF by default, and a live account asks once. When
+it's off, nothing is placed and waiting limits are deleted; open trades are still managed to the end.
+- **It needs** MT5's Algo Trading button on, "Allow Algo Trading" ticked, and Gold Signals running in Live mode on the
+  same PC.
+- **Limits** (EA inputs): risk 1% per trade, max lot 0.10, the minimum lot only if it risks at most 2%, spread at most
+  $0.60 for a market fill, 3 trades open or waiting (1 on a netting account), 5 a day (UTC), and a stop for the day
+  after a 5% closed loss. The group's history never needed more than 5 a day or 2 at once. A signal held back by a
+  limit is tried again until its hour is over.
+- **Its magic number** is 26120201, so it never touches GoldZoneSignals' trades or your own.
+- **Use one MT5 for it.** Two copies on one terminal place each signal once, but two terminals on one account, say a
+  desktop and a VPS, would both trade.
+
+**Install:** Settings › GoldGroupCopier EA › **Add the copier to MT5**, like GoldZoneSignals. Then open an XAUUSD chart,
+drag **GoldGroupCopier** onto it and tick "Allow Algo Trading". **Try it on a demo account first.**
+
+**In MT5's Strategy Tester:** `.venv\Scripts\python -m goldsignals copier-feed --all` writes every saved signal to
+`Common\Files\Tester_group_signals.csv`. Then close MT5 and run it with `mql5\backtest-copier.ini` (the steps are at
+the top of that file), with `InpTesterGMT` set to your broker's time zone. Each step goes to
+`Common\Files\Tester_copier_trades.csv`, so the trades can be compared with Results.
+
 ## Try it first: practice mode (Telegram bot)
 
 You can try the bot on your phone before logging in as yourself or connecting the group. Practice mode needs only
@@ -364,6 +420,8 @@ The bot ignores everyone except you.
 - `python -m goldsignals coverage`: how many messages the reader understands, and the ones it doesn't.
 - `python -m goldsignals export-labels`: saves the readings you checked (fixed by hand or used as examples) into
   `tests/fixtures/labelled_messages.jsonl`, so the tests check the reader against them.
+- `python -m goldsignals copier-feed --all`: writes every saved signal to `Tester_group_signals.csv` in MT5's
+  `Common\Files` folder, for a Strategy Tester run of the GoldGroupCopier EA.
 - `python -m goldsignals grade-group`: how the group's signals did against real gold prices, following the group's
   own instructions (its SL, TP1/TP2, and its "close half" / "close all" messages). It scores two ways of getting in:
   at the market when posted, and at their price. It also checks their "+X pips running" claims against the price.

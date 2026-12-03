@@ -211,6 +211,20 @@ def _grade_group(settings: Settings) -> None:
     print(report(signals, follow, m1))
 
 
+def _copier_feed(settings: Settings) -> None:
+    """Every saved group signal, for a Strategy Tester run of the GoldGroupCopier EA."""
+    import os
+
+    from goldsignals.copier import write_tester_feed
+
+    appdata = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    path, count = write_tester_feed(connect(live_db_path(settings)), appdata)
+    if not count:
+        raise SystemExit("No group signals saved yet.")
+    print(f"Wrote {count} signals to {path}.")
+    print("Now run GoldGroupCopier in MT5's Strategy Tester (XAUUSD, every tick) over the same months.")
+
+
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # emoji-safe on Windows consoles
@@ -234,6 +248,9 @@ def main(argv: list[str] | None = None) -> None:
     replay.add_argument("--to", dest="end", help="last day, YYYY-MM-DD (default: yesterday)")
     replay.add_argument("--window", type=int, default=60, help="minutes apart that still count as a match (default 60)")
     sub.add_parser("grade-group", help="how the group's signals did against real prices, following its own instructions")
+    feed = sub.add_parser("copier-feed", help="write the group's signals for the GoldGroupCopier EA in MT5's Strategy Tester")
+    feed.add_argument("--all", action="store_true", required=True,
+                      help="every saved signal, to Tester_group_signals.csv in MT5's Common/Files folder")
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
@@ -270,6 +287,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "grade-group":
         _grade_group(settings)
+        return
+    if args.command == "copier-feed":
+        _copier_feed(settings)
         return
 
     _setup_logging(settings)

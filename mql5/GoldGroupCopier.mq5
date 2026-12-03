@@ -1,0 +1,182 @@
+//+------------------------------------------------------------------+
+//|                                              GoldGroupCopier.mq5 |
+//|  Trades the Telegram group's own gold signals, as the Gold       |
+//|  Signals app reads them, the way they were tested: a limit at    |
+//|  the first price of the range for an hour, their SL, half closed |
+//|  and the SL moved to entry at 1x the risk, the rest at 2x or 24  |
+//|  hours after the post. Only while the chart's Auto trade is ON.  |
+//+------------------------------------------------------------------+
+#property copyright "mike"
+#property version   "1.00"
+#property description "Trades the Telegram group's XAUUSD signals as the Gold Signals app reads them, the tested way:"
+#property description "a limit at the first price of their range for an hour, their SL, half closed and the SL moved to"
+#property description "entry at 1x the risk, the rest at 2x the risk or 24 hours after the post. Needs the app running on"
+#property description "this PC. Trades only when the chart's Auto trade button is ON (OFF by default)."
+
+// Why these exits: on the group's signals from May to Nov 2026, months the rules weren't fitted on, they won 55% for
+// +2,365 pips; the group's own exits ("TP: open", then "close half" and "close all" messages) lost 648 pips on the
+// same signals. The group's follow-up messages are ignored. The app writes the signals to
+// Common\Files\GoldSignals\group_signals.csv (Feed.mqh); nothing here decides when to buy or sell.
+
+input group "The group's signals (from the Gold Signals app)"
+input int    InpFillMinutes   = 60;       // Delete a limit not filled this many minutes after the post
+input double InpHalfAtR       = 1.0;      // Close half and move the SL to entry at this many times the risk (0 = off)
+input double InpTargetR       = 2.0;      // TP at this many times the risk
+input int    InpCloseHours    = 24;       // Close what's left this many hours after the post (0 = never)
+
+input group "Limits"
+input long   InpMagic         = 26120201; // Magic number of the EA's trades
+input double InpRiskPct       = 1.0;      // Risk per trade, % of the balance lost at the SL
+input double InpMaxLot        = 0.10;     // Largest lot
+input double InpMinLotCeilPct = 2.0;      // Minimum lot only if it risks at most this % of the balance
+input double InpMaxSpread     = 0.60;     // Largest spread to fill at the market, $
+input int    InpMaxTrades     = 3;        // Most trades open or waiting at once (1 on a netting account)
+input int    InpMaxTradesDay  = 5;        // Most trades a day (UTC), filled or waiting
+input double InpDailyStopPct  = 5.0;      // Daily stop: no new trades once today's closed loss is this % of the balance
+input int    InpSlippage      = 30;       // Most slippage, points
+
+input group "Alerts and the Strategy Tester"
+input bool   InpPush          = true;     // Push to the MT5 phone app (needs your MetaQuotes ID in Options)
+input int    InpTesterGMT     = 2;        // Strategy Tester only: broker's GMT offset in winter
+input bool   InpTesterUSDST   = true;     // Strategy Tester only: broker adds an hour in US summer time
+
+bool g_tester = false;
+
+#include <Trade\Trade.mqh>
+#include "GoldGroupCopier\\Push.mqh"
+#include "GoldGroupCopier\\Feed.mqh"
+#include "GoldGroupCopier\\Trade.mqh"
+#include "GoldGroupCopier\\Panel.mqh"
+#include "GoldGroupCopier\\Status.mqh"
+
+bool g_startupDue = false;   // the start-up push waits until MT5 is logged in and connected
+long g_startupLogin = 0;     // the account the start-up push was last sent for
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   g_tester = (bool)MQLInfoInteger(MQL_TESTER);
+   string why;
+   if(!AutoInputsOk(why))
+   {
+      Print("Invalid inputs: ", why, ". The magic number can't be 0: trades placed by hand have magic 0, so the EA would "
+            "manage and close them as its own.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   if(StringFind(_Symbol, "XAU") < 0 && StringFind(_Symbol, "GOLD") < 0)
+      PrintFormat("Warning: made for XAUUSD but attached to %s", _Symbol);
+
+   if(g_tester)
+   {
+      if(!MQLInfoInteger(MQL_OPTIMIZATION))
+         FileDelete(RECORDS_TESTER_FILE, FILE_COMMON);   // each test run starts a fresh record
+      if(!FeedRead())   // the test's signals never change: read once
+      {
+         PrintFormat("No usable Common\\Files\\%s: write it with \"python -m goldsignals copier-feed --all\"", FEED_TESTER_FILE);
+         return INIT_FAILED;
+      }
+      PrintFormat("Gold Group Copier test: %d signals from %s", ArraySize(g_feed), FEED_TESTER_FILE);
+   }
+   else
+      FeedRead();
+   PrintFormat("Gold Group Copier ready on %s: limits for %d min, half at %sx the risk, TP at %sx, close after %d h",
+               _Symbol, InpFillMinutes, AutoNum(InpHalfAtR), AutoNum(InpTargetR), InpCloseHours);
+
+   if(!EventSetTimer(1))   // reads the app's file, places and manages trades, sends queued pushes
+      PrintFormat("Couldn't start the 1-second timer (error %d): signals won't be placed", GetLastError());
+   if(!g_tester)
+      StartupPush();
+   PanelCreate();
+   PanelUpdate();
+   StatusWrite();   // the status file for the Gold Signals app (not in the tester)
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+   PanelDelete();
+   ObjectsDeleteAll(0, "GGC_");
+   Comment("");
+}
+
+void OnTimer()
+{
+   if(g_startupDue) StartupPush();
+   if(!g_tester) FeedRead();
+   AutoCopy();
+   AutoManagePending();
+   AutoManage();
+   PushPump();
+   PanelUpdate();
+   StatusTimer();   // rewrites the app's status file every 10 seconds
+}
+
+void OnTick()
+{
+   AutoManage();
+}
+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+{
+   AutoOnTransaction(trans);
+}
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   PanelOnChartEvent(id, sparam);   // the Auto trade button
+}
+
+//+------------------------------------------------------------------+
+//| Time and text                                                    |
+//+------------------------------------------------------------------+
+bool UsSummerTime(datetime t)
+{
+   MqlDateTime d;
+   TimeToStruct(t, d);
+   if(d.mon < 3 || d.mon > 11) return false;
+   if(d.mon > 3 && d.mon < 11) return true;
+   MqlDateTime f = d;
+   f.day = 1; f.hour = 0; f.min = 0; f.sec = 0;
+   MqlDateTime fd;
+   TimeToStruct(StructToTime(f), fd);
+   int firstSunday = 1 + (7 - fd.day_of_week) % 7;
+   if(d.mon == 3) return d.day >= firstSunday + 7;   // from the second Sunday of March
+   return d.day < firstSunday;                       // until the first Sunday of November
+}
+
+// Server time minus UTC, in seconds. TimeGMT() is wrong in the Strategy Tester, so it uses the inputs there.
+int GmtOffset()
+{
+   if(g_tester)
+      return (InpTesterGMT + (InpTesterUSDST && UsSummerTime(TimeCurrent()) ? 1 : 0)) * 3600;
+   int off = (int)(TimeTradeServer() - TimeGMT());
+   return (int)MathRound(off / 1800.0) * 1800;
+}
+
+datetime UtcNow() { return g_tester ? TimeCurrent() - GmtOffset() : TimeGMT(); }
+
+// "2026-12-01 13:30"
+string Stamp(datetime t)
+{
+   string s = TimeToString(t, TIME_DATE | TIME_MINUTES);
+   StringReplace(s, ".", "-");
+   return s;
+}
+
+string Px(double v) { return DoubleToString(v, 2); }
+
+// $ as the group's pips: 1 pip = $0.10
+string Pips(double usd) { return StringFormat("%+.0f", usd * 10); }
+
+// "GoldGroupCopier is running on 87654321 MetaQuotes-Demo (DEMO), Auto trade OFF". Waits (OnTimer retries) until MT5
+// is logged in and connected, so the server and DEMO/REAL are known. Sent once per account.
+void StartupPush()
+{
+   long login = AccountInfoInteger(ACCOUNT_LOGIN);
+   g_startupDue = login == 0 || !TerminalInfoInteger(TERMINAL_CONNECTED);
+   if(g_startupDue || login == g_startupLogin) return;
+   g_startupLogin = login;
+   PushQueue("GoldGroupCopier is running on " + AccountLabel() + ", Auto trade " + (AutoIsOn() ? "ON" : "OFF"));
+}
+//+------------------------------------------------------------------+
