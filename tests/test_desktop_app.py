@@ -875,6 +875,29 @@ def test_a_switch_that_fails_inside_use_puts_the_group_back_and_says_so(tmp_path
     assert s["mode"] == "live" and s["eas"]["in_use"]["kind"] == "none" and b._engine is not None  # reading -1001 again
 
 
+def test_a_row_is_never_named_with_the_title_of_the_reader_being_switched_away_from(tmp_path):  # final review M2
+    """A switch from group B to group A writes config first, then stops B's reader (up to 15 s): B's title read then,
+    with A's database open a moment later, must never name A's row."""
+    from goldsignals.desktop.setup import update_config_value
+
+    b, _ = live_bridge(tmp_path, "-1002")
+    listed(b, "-1001", None)  # A's EA, not named yet: named by its reader's title once the reader knows it
+    update_config_value(tmp_path / "config.toml", "group", '"-1001"')  # the switch to A has begun
+    calls = []
+
+    def b_title_then_switched():  # B's reader still says its title; A's database is open right after
+        calls.append(1)
+        if len(calls) == 1:
+            b._open("live")
+        return {"state": "reading", "detail": "", "group": "B's title"}
+
+    b._status = b_title_then_switched
+    b._group_read()
+    assert ealist.find(b._settings_conn, "-1001")["name"] is None
+    b._status = lambda: {"state": "reading", "detail": "", "group": "A's title"}  # A's reader knows its title
+    assert b._group_read()["name"] == "A's title" and ealist.find(b._settings_conn, "-1001")["name"] == "A's title"
+
+
 def test_practice_mode_pauses_the_copier_with_a_file_that_places_nothing(tmp_path):  # final review I2
     """In Practice the EA in use says "Paused": the copier must be told, or it keeps the last Live file (its limits
     wait their hour, and a signal still in that file can be placed). Practice signals are never written."""

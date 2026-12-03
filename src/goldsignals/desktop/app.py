@@ -558,9 +558,11 @@ class Bridge:
         if settings.group is None:
             return {"group": None, "name": None, "live": False, "db_path": None}
         group, db_path = str(settings.group), db_path_for(settings.data_dir, settings.group)
-        title = self._status().get("group")  # before the check: a new reader only starts after the database changed
         with self._lock:
             live = self._mode == "live" and self._db_path == db_path
+            # The title once `live` is sure: `_open` stops the old reader before it opens this database, and starts this
+            # group's reader after, so the reader seen now is this group's (or none yet), never the one switched from
+            title = self._status().get("group") if live else None
             if live and title:
                 ealist.name_group(self._settings_conn, group, title)
         return {"group": group, "name": (title if live else None) or f"Group {group}", "live": live, "db_path": db_path}
