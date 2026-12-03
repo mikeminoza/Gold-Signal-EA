@@ -335,7 +335,9 @@ before, the group the app reads gets its EA in use, with **today's setup** (the 
 below), until you press Update the setup. After updating the app, click **Update in MT5** on that EA's row: **until
 then the copier places nothing new**, because the copier in MT5 is too old to read what the app now sends (its row
 says so). Then check that the copier's panel on the chart shows "Copies: …"; if it doesn't, remove it from the chart
-and attach it again. An EA whose copy in MT5 isn't this app's version always shows **Update in MT5** on its row.
+and attach it again. When an EA's copy in MT5 isn't this app's version, **Update in MT5** shows on GoldZoneSignals'
+row, or on the row of the group whose EA is in use or paused; when no group's EA is in use, **Use** on a group's row
+updates the copier too.
 
 ## Trading the group's own signals: the GoldGroupCopier EA
 
