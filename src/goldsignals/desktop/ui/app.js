@@ -14,7 +14,7 @@ let api = null;
 let S = null; // last state from Python
 let selected = null; // selected signal id
 const autoSelected = new Set(); // new signals already auto-opened once (never again)
-let sheet = null; // "messages" | "results" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
+let sheet = null; // "messages" | "results" | "ea" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
 let busy = false; // a setup / order call is running
@@ -224,9 +224,10 @@ async function renderDetail(force = false) {
 function openSheet(name) {
   sheet = name;
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", name === "ea-guide" || name === "messages" || name === "results");
+  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea"].includes(name));
   if (name === "messages") renderMessages();
   if (name === "results") renderResults();
+  if (name === "ea") renderEa();
   if (name === "settings") renderSettings();
   if (name === "setup") {
     const st = S.setup;
@@ -244,6 +245,7 @@ function closeSheet() {
   sheet = null;
   msg.from = null;
   clearTimeout(res.timer);
+  clearTimeout(ea.timer);
   $("overlay").classList.add("hidden");
   $("sheet").classList.remove("wide");
   $("sheet").innerHTML = "";
@@ -257,7 +259,7 @@ const MSG_FILTERS = [["all", "All"], ["signal", "Signals"], ["followup", "Update
 const SOURCE_NAME = { rules: "the rules", ai: "Gemini", manual: "you" };
 const UPDATE_KINDS = [["tp_hit", "TP hit"], ["sl_hit", "SL hit"], ["close", "Close"], ["partial_close", "Close part"],
   ["move_sl", "Move SL"], ["cancel", "Cancel"]];
-const msg = { query: "", kind: "all", items: [], more: false, open: null, draft: null, note: "", busy: "", from: null }; // from: "results"
+const msg = { query: "", kind: "all", items: [], more: false, open: null, draft: null, note: "", busy: "", from: null }; // from: "results" | "ea"
 let msgSearchTimer = null;
 
 function msgPill(m) {
@@ -371,6 +373,7 @@ function renderMessage() {
     : m.kind === "unreadable" ? `${m.source === "ai" ? "Gemini's reading doesn't add up" : "The rules couldn't read it"}: ${esc(m.reason)}.`
     : `Read by ${SOURCE_NAME[m.source]} as <b>${esc(m.summary)}</b>${m.in_list ? " (it's in the signal list)" : ""}.`;
   const back = msg.from === "results" ? '<button class="chip" data-action="msg-back-results">‹ Results</button>'
+    : msg.from === "ea" ? '<button class="chip" data-action="msg-back-ea">‹ EA</button>'
     : '<button class="chip" data-action="msg-back">‹ All messages</button>';
   $("sheet").innerHTML = `<div class="row">${back}<button class="close" data-action="close">✕</button></div>
     <div class="scroll">
@@ -407,6 +410,7 @@ async function messagesClick(t) {
   switch (t.dataset.action) {
     case "msg-back": msg.open = null; msg.note = ""; await loadMessages(); return renderMessages();
     case "msg-back-results": msg.open = null; msg.note = ""; msg.from = null; return openResults();
+    case "msg-back-ea": msg.open = null; msg.note = ""; msg.from = null; return openEa();
     case "msg-more": await loadMessages(true); return renderMessages();
     case "rd-tp-open": readDraft(); d.tp_open = !d.tp_open; return renderMessage();
     case "msg-save": case "msg-ask": {
@@ -494,13 +498,13 @@ function resControls() {
   </div>`;
 }
 
-function resTiles(d) {
+function resTiles(d, wonNote = "") {
   const t = d.totals;
   const risk = S.settings.risk_pct;
   const skipped = t.signals - t.traded;
   return `<div class="tiles">
     <div class="tile"><div class="label">Won</div><div class="big num">${t.win_rate == null ? "—" : `${t.win_rate}%`}</div>
-      <div class="sub num">${t.won} of ${plural(t.traded, "trade")}${skipped ? ` · ${skipped} not traded or not finished` : ""}</div></div>
+      <div class="sub num">${t.won} of ${plural(t.traded, "trade")}${wonNote}${skipped ? ` · ${skipped} not traded or not finished` : ""}</div></div>
     <div class="tile"><div class="label">Result</div><div class="big num">${signedNum(t.pips)} <small>pips</small></div>
       <div class="sub num">${signedNum(t.avg_pips, 1)} a trade on average</div></div>
     <div class="tile"><div class="label">At your ${pct(risk)} risk</div><div class="big num">${signedNum(t.r * risk, 1)}%</div>
@@ -641,13 +645,14 @@ async function resultsClick(t) {
 // The month chart's hover: the bar under the pointer stays bright, with its numbers above it.
 document.addEventListener("mouseover", (e) => {
   const chart = e.target.closest && e.target.closest(".chart[data-chart=months]");
-  if (!chart || !res.data || !res.data.months) return;
+  const shown = sheet === "ea" ? ea.data : res.data;
+  if (!chart || !shown || !shown.months) return;
   const hit = e.target.closest(".hit");
   const tip = chart.querySelector(".tip");
   chart.querySelectorAll(".bar.hot").forEach((b) => b.classList.remove("hot"));
   if (!hit) { chart.classList.remove("hovering"); tip.classList.add("hidden"); return; }
   const i = Number(hit.dataset.mi);
-  const m = res.data.months[i];
+  const m = shown.months[i];
   chart.classList.add("hovering");
   const bar = chart.querySelector(`.bar[data-mi="${i}"]`);
   if (bar) bar.classList.add("hot");
@@ -665,6 +670,145 @@ document.addEventListener("mouseout", (e) => {
   chart.querySelectorAll(".bar.hot").forEach((b) => b.classList.remove("hot"));
   chart.querySelector(".tip").classList.add("hidden");
 });
+
+/* ---------- EA: every signal the GoldZoneSignals EA would have given, replayed on real gold prices ---------- */
+
+const ea = { period: "all", data: null, shown: 50, table: false, timer: null };
+const EA_PERIOD_TEXT = { all: "over the whole replay", 90: "in the last 3 months", 30: "in the last 30 days" };
+const EA_PATTERN = { "bullish engulfing": "engulfing candle", "bearish engulfing": "engulfing candle", "rejection wick": "rejection wick" };
+const utcHm = (h, m) => new Date(Date.UTC(2026, 0, 5, h, m)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const dayTime = (iso) => new Date(iso).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+async function openEa() {
+  ea.shown = 50;
+  openSheet("ea");
+  await api.refresh_ea_results();
+  return loadEa();
+}
+
+async function loadEa() {
+  clearTimeout(ea.timer);
+  if (sheet !== "ea") return;
+  ea.data = await api.ea_results(ea.period);
+  renderEa();
+  if (ea.data.running && sheet === "ea") ea.timer = setTimeout(loadEa, 700);
+}
+
+function eaVerdict(d) {
+  const t = d.totals;
+  if (!t.traded) return "";
+  const when = EA_PERIOD_TEXT[d.period] || "";
+  const need = d.needed == null ? "" : ` With its exits, it needs to win about ${d.needed}% just to break even.`;
+  return t.pips < 0
+    ? `<div class="warn"><b>It lost money ${when}.</b> It won ${t.win_rate}% of its trades and lost ${Math.abs(t.pips).toLocaleString("en-US")} pips.${need}</div>`
+    : `<div class="verdict-up"><b>It made money ${when}.</b> It won ${t.win_rate}% of its trades and made ${pips(t.pips)}.${need}</div>`;
+}
+
+function eaGroup(d) {
+  const g = d.group;
+  if (!g) return `<p class="hint">Connect your signal group (Settings › Set up Telegram) to see the EA next to the group's signals.</p>`;
+  if (!g.signals) return "";
+  const line = (x) => `${x.win_rate == null ? "—" : `${x.win_rate}%`} won · ${pips(x.pips)}`;
+  return `<div class="sect">Next to the group</div>
+    <div class="setlist">
+      <div class="it"><span>The EA's signals<span class="sub">${plural(d.totals.signals, "signal")}, with its exits</span></span><span class="v num">${line(d.totals)}</span></div>
+      <div class="it"><span>The group's signals, with the same exits<span class="sub">${plural(g.signals, "signal")}: in at the market when posted, with the group's SL</span></span><span class="v num">${line(g.same_exits)}</span></div>
+      <div class="it"><span>The same trade as the group<span class="sub">The group gave a signal the same way within an hour. That's
+        ${g.caught_pct == null ? "—" : `${g.caught_pct}%`} of the group's signals. ${plural(g.opposite, "other EA signal")} went against a group signal.</span></span><span class="v num">${g.same} of ${d.totals.signals}${g.same_pct == null ? "" : ` (${g.same_pct}%)`}</span></div>
+    </div>`;
+}
+
+function eaSplits(d) {
+  return `<div class="splits">${d.splits.map((s) => `<table class="res-table num"><thead><tr><th>${esc(s.title)}</th><th>Signals</th><th>Won</th><th>Pips</th></tr></thead><tbody>
+    ${s.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.signals}</td><td>${r.win_rate == null ? "—" : `${r.win_rate}%`}</td>
+      <td class="${plTone(r.pips)}">${signedNum(r.pips)}</td></tr>`).join("")}</tbody></table>`).join("")}</div>`;
+}
+
+function eaSignals(d) {
+  const rows = d.signals.slice(0, ea.shown).map((s) => {
+    const why = `${s.zone_tf} ${esc(s.zone.toLowerCase())} zone · ${EA_PATTERN[s.pattern] || esc(s.pattern)}`;
+    const full = `${price(s.entry)} · SL ${price(s.sl)} · ${why} · zone ${price(s.zone_lo)}–${price(s.zone_hi)} · H1 structure ${esc(s.structure)}` +
+      (s.best_pips == null ? "" : ` · at best ${signedNum(s.best_pips)} pips, at worst ${signedNum(s.worst_pips)}`);
+    const group = s.group_id != null ? '<span class="sub same">The group called it too ›</span>'
+      : s.opposite ? '<span class="sub">The group called the other way</span>' : "";
+    const inner = `<span class="when num">${dayTime(s.at)}</span><span><span class="pill ${s.direction}">${s.direction.toUpperCase()}</span></span>
+      <span class="what num" title="${full}">${price(s.entry)} · SL ${price(s.sl)}<span class="sub">${why}</span></span>
+      <span class="out">${esc(s.outcome)}${group}</span><span class="pips num ${plTone(s.pips)}">${s.pips == null ? "—" : signedNum(s.pips)}</span>`;
+    return s.group_id != null
+      ? `<button class="res-row ea-row" data-action="open-message" data-mid="${s.group_id}">${inner}</button>`
+      : `<div class="res-row ea-row">${inner}</div>`;
+  }).join("");
+  const more = d.signals.length > ea.shown
+    ? `<button class="btn" data-action="ea-more">Show ${Math.min(100, d.signals.length - ea.shown)} more</button>` : "";
+  return `<div class="setlist res-list">${rows}</div>${more}`;
+}
+
+function eaMt5Line() {
+  const z = S.zone_ea;
+  if (!z) return "";
+  const installed = !eaInMt5() ? "not added yet" : z.install_state === "old" ? "added, but not this app's version" : "added";
+  return `<div class="state-note">In MT5: ${installed} · ${eaStatusText()} · <a data-action="open-settings">Settings ›</a></div>`;
+}
+
+function renderEa() {
+  if (sheet !== "ea") return;
+  const d = ea.data || { state: "loading", progress: "Starting…" };
+  const box = $("sheet").querySelector(".scroll");
+  const scrollTop = box ? box.scrollTop : 0;
+  const controls = `<div class="res-controls"><div class="filters">${RES_PERIODS.map(([k, label]) =>
+    `<button class="chip ${ea.period === k ? "on" : ""}" data-ea-period="${k}">${label}</button>`).join("")}</div></div>`;
+  let body;
+  if (d.state === "loading" || d.state === "none") {
+    body = `<div class="empty"><span class="dot green pulse" style="display:inline-block"></span> ${esc(d.progress || "Starting…")}<br>
+      The first time, it downloads the gold prices it needs, which takes a few minutes. After that it's quick.</div>`;
+  } else if (d.state === "error") {
+    body = `<div class="warn">${esc(d.error)}</div><div class="btns"><button class="btn" data-action="ea-refresh">Try again</button></div>`;
+  } else if (d.state === "empty") {
+    body = `${controls}${d.warning ? `<div class="warn">${esc(d.warning)}</div>` : ""}<div class="empty">The EA gave no signals in this period.</div>`;
+  } else {
+    body = `${controls}
+      ${d.running ? `<div class="state-note">Updating: ${esc(d.progress || "")}</div>` : ""}
+      ${d.warning ? `<div class="warn">${esc(d.warning)}</div>` : ""}
+      ${d.error ? `<div class="warn">${esc(d.error)}</div>` : ""}
+      ${eaVerdict(d)}
+      ${resTiles(d, d.needed == null ? "" : ` · needs ${d.needed}% to break even`)}
+      ${eaGroup(d)}
+      ${d.months.length ? `<div class="row"><div class="sect">Pips each month</div>
+        <button class="link" data-action="ea-table">${ea.table ? "Show the chart" : "Show as a table"}</button></div>
+        ${ea.table ? monthsTable(d.months) : monthsChart(d.months)}` : ""}
+      <div class="sect">Where it did better and worse</div>
+      ${eaSplits(d)}
+      <p class="hint">Some of these do better than the whole, but they were found by looking at these same results, so they
+        may be luck. They'd need testing on months they weren't picked from.</p>
+      <div class="sect">How they ended</div>
+      <div class="setlist">${d.outcomes.map(([what, n]) => `<div class="it"><span>${esc(what)}</span><span class="v num">${n}</span></div>`).join("")}</div>
+      <div class="sect">Every signal, newest first</div>
+      ${eaSignals(d)}
+      <p class="hint">Replayed by a Python copy of the EA's rules on Dukascopy's one-minute gold prices (up to ${esc(d.prices_to)}),
+        with a $0.30 spread. MT5's Strategy Tester and your broker's prices differ a little, and past results don't promise
+        future ones. 1 pip = $0.10. <a data-action="ea-refresh">Refresh</a></p>`;
+  }
+  $("sheet").innerHTML = `${head("GoldZoneSignals EA")}
+    <p>Every signal the EA would have given${d.since ? ` since ${dayText(d.since)}` : ""}, replayed on real gold prices with its own
+      rules: an M15 engulfing or rejection-wick candle at a supply or demand zone, 12:00–15:30 UTC (${utcHm(12, 0)}–${utcHm(15, 30)}
+      your time). Each trade is followed with
+      its exits: half closed at +$12 with the SL moved to entry, the rest at +$25, or all of it at 17:00 UTC (${utcHm(17, 0)}).
+      <a data-action="ea-guide">How the EA works ›</a></p>
+    ${eaMt5Line()}
+    <div class="scroll res">${body}</div>`;
+  const again = $("sheet").querySelector(".scroll");
+  if (again) again.scrollTop = scrollTop;
+}
+
+async function eaClick(t) {
+  if (t.dataset.eaPeriod) { ea.period = t.dataset.eaPeriod; ea.shown = 50; return loadEa(); }
+  switch (t.dataset.action) {
+    case "ea-refresh": await api.refresh_ea_results(); return loadEa();
+    case "ea-more": ea.shown += 100; return renderEa();
+    case "ea-table": ea.table = !ea.table; return renderEa();
+  }
+  return false;
+}
 
 function renderSettings(error = "") {
   const st = S.settings;
@@ -1437,6 +1581,7 @@ document.addEventListener("click", async (e) => {
   }
   if (sheet === "messages" && (await messagesClick(t)) !== false) return;
   if (sheet === "results" && (await resultsClick(t)) !== false) return;
+  if (sheet === "ea" && (await eaClick(t)) !== false) return;
   if (t.dataset.url) return api.open_url(t.dataset.url);
   if (t.dataset.guide) return guideAction(t.dataset.guide);
   if (t.dataset.setup) return runSetupStep(t.dataset.setup);
@@ -1468,8 +1613,9 @@ document.addEventListener("click", async (e) => {
     case "close": return closeSheet();
     case "open-messages": return openMessages();
     case "open-results": return openResults();
+    case "open-ea": return openEa();
     case "messages-banner": return openMessages(S.gemini && S.gemini.to_check ? "check" : "waiting");
-    case "open-message": msg.from = sheet === "results" ? "results" : null; return openMessages(null, Number(t.dataset.mid));
+    case "open-message": msg.from = sheet === "results" || sheet === "ea" ? sheet : null; return openMessages(null, Number(t.dataset.mid));
     case "save-gemini-key": {
       if (geminiBusy) return;
       const key = $("gemini-key").value.trim();
@@ -1693,6 +1839,7 @@ async function start() {
   setInterval(refresh, 1500);
   if (window.__openSheet === "messages") return openMessages(); // dev previews
   if (window.__openSheet === "results") return openResults();
+  if (window.__openSheet === "ea") return openEa();
   if (window.__openSheet) return openSheet(window.__openSheet);
   const g = S.guide;
   if (g && !g.dismissed && (!g.balance_set || !g.telegram_ready)) openSheet("guide"); // first steps not done yet

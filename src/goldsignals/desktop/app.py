@@ -24,6 +24,7 @@ from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
+from goldsignals.desktop.earesults import EaResults
 from goldsignals.desktop.results import Results
 from goldsignals.desktop import single
 from goldsignals.desktop.setup import SetupFlow, update_env_file
@@ -110,6 +111,9 @@ class Bridge:
         # Results: the group's signals replayed on real gold prices (tests pass a stand-in for the price feed)
         self._results = Results(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
                                 download=price_download)
+        # The EA page: the GoldZoneSignals EA replayed on the same prices, next to the group's signals
+        self._ea_results = EaResults(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
+                                     download=price_download)
         self._loop = asyncio.new_event_loop()  # Telegram setup keeps one client across calls, on one loop
         threading.Thread(target=self._loop.run_forever, daemon=True, name="gold-signals-setup").start()
         self._open(None)
@@ -384,6 +388,14 @@ class Bridge:
 
     def refresh_results(self):
         return self._results.refresh()
+
+    def ea_results(self, period="all"):
+        """The EA page: every signal the GoldZoneSignals EA would have given, replayed on real prices.
+        `refresh_ea_results` works it out again (only if the prices or the group's signals changed)."""
+        return self._ea_results.get(str(period))
+
+    def refresh_ea_results(self):
+        return self._ea_results.refresh()
 
     def save_reading(self, message_id, answer):
         """Fix a message's reading by hand (Messages)."""

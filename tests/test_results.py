@@ -175,3 +175,22 @@ def test_tally_counts_streaks_and_drops():
     t = tally(rows)
     assert (t["signals"], t["traded"], t["won"], t["lost"], t["win_rate"]) == (6, 5, 2, 3, 40)
     assert (t["pips"], t["streak"], t["drawdown"], t["r"]) == (150, 3, 150, 1.5)
+
+
+def test_downloads_take_turns(tmp_path):
+    """Results and the EA page share the saved days: the second download waits for the first."""
+    import threading
+
+    from goldsignals.desktop import results as module
+
+    said = []
+    day = date(2025, 11, 28)
+    module._downloading.acquire()
+    t = threading.Thread(target=lambda: said.append(
+        module.download_missing(day, day, tmp_path, lambda url: b"", said.append, 0)))
+    t.start()
+    t.join(0.2)
+    assert t.is_alive() and said == ["Waiting for the gold prices already downloading…"]
+    module._downloading.release()
+    t.join(2)
+    assert said[-1] == 0 and missing_days(day, day, tmp_path) == []

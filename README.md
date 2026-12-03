@@ -129,6 +129,17 @@ signal arrives; clicking it opens that signal.
   The first time, it downloads the gold prices since the group's first signal from Dukascopy's free feed, which takes a
   few minutes; they're kept in `data/prices/`, so after that it's quick. Click a signal to see its message. It uses a
   $0.30 spread and follows each signal on its own, so your broker's fills will differ.
+- **EA:** everything the GoldZoneSignals EA (below) would have done, replayed on the same gold prices, no MT5 needed.
+  It shows:
+  - a plain verdict: whether it made or lost money, its win rate, and the win rate its exits need to break even
+  - the same tiles and month-by-month chart as Results, for the last 3 months, the last 30 days or the whole replay
+  - **next to the group:** the group's signals followed with the EA's exits, and how often the EA gave the same trade
+    as the group (the same direction within an hour) or the opposite one
+  - where it did better and worse: buys and sells, the zone's timeframe, the trigger candle and the kind of zone
+  - every signal, with its zone, trigger candle and how it ended. One the group also gave opens the group's message.
+
+  It replays from the group's first signal (or over the last year, before the group is connected), and only runs again
+  when there are new prices or new group signals. Whether the EA is in MT5 and running shows at the top.
 - **"I didn't take it":** on a signal you skipped, click it. The signal greys out with a **NOT TAKEN** label and leaves
   your active trades (no live price check, no Place button). It sends no notifications for its updates, and the EA data
   export marks it as not taken. **I took it after all** undoes it. A signal you placed from Gold Signals can't be marked
@@ -249,7 +260,8 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
   guide, explains the strategy, setup on the phone and the PC, every setting, every push, and troubleshooting.
 - **Then:** open an **XAUUSD M15** chart and drag **GoldZoneSignals** onto it.
 
-**Check it against the group before trusting it. No MT5 needed:**
+**Check it against the group before trusting it. No MT5 needed:** the app's **EA** page shows the replay below, or
+from a terminal:
 
 ```
 .venv\Scripts\python -m goldsignals ea-replay

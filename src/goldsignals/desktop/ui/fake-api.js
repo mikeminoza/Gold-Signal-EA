@@ -122,6 +122,72 @@
       claims: { count: 31, too_big: 4, too_big_pct: 13, typical_claim: 180, typical_real: 131 },
       signals: rows.slice().reverse().map((r) => ({ ...r, pips: r.pips == null ? null : Math.round(r.pips * 10) / 10 })) };
   };
+  // EA page (#ea; #ea-nogroup: the group isn't connected): 75 made-up EA signals over 14 months. A few are the same
+  // trade as a group signal and open its message (ids 3 and 2).
+  const ZONES = [["RBR", "Rally-base-rally"], ["DBR", "Drop-base-rally"], ["RBS", "Resistance turned support"],
+    ["DBD", "Drop-base-drop"], ["RBD", "Rally-base-drop"], ["SBR", "Support turned resistance"]];
+  const EA_OUT = [["SL hit", -1], ["Half at +$12, rest at entry", 0.5], ["Hit the +$25 target", 1.54], ["Closed at 17:00 UTC", 0.3]];
+  const eaRows = Array.from({ length: 75 }, (_, i) => {
+    const dir = rand() < 0.5 ? "buy" : "sell";
+    const [kind, zone] = ZONES[(dir === "buy" ? 0 : 3) + Math.floor(rand() * 3)];
+    const u = rand();
+    const [outcome, r] = u < 0.53 ? EA_OUT[0] : u < 0.77 ? EA_OUT[1] : u < 0.94 ? EA_OUT[2] : EA_OUT[3];
+    const when = new Date(now.getTime() - (430 - i * 5.7) * 86400000);
+    when.setUTCHours(12 + Math.floor(rand() * 4), [0, 15, 30, 45][Math.floor(rand() * 4)], 0, 0);
+    const entry = Math.round((3300 + i * 9 + rand() * 40) * 10) / 10;
+    const zoneEdge = dir === "buy" ? entry - 2 - rand() * 4 : entry + 2 + rand() * 4;
+    const same = rand() < 0.25;
+    return { id: String(Math.floor(when.getTime() / 1000)), ts: when.getTime(), at: when.toISOString(), direction: dir, entry,
+      sl: dir === "buy" ? entry - 12 : entry + 12, zone_tf: ["M30", "M30", "H1", "H4"][Math.floor(rand() * 4)], zone_kind: kind, zone,
+      zone_lo: Math.round(Math.min(zoneEdge, zoneEdge - 6) * 100) / 100, zone_hi: Math.round(Math.max(zoneEdge, zoneEdge + 6) * 100) / 100,
+      pattern: rand() < 0.2 ? `${dir === "buy" ? "bullish" : "bearish"} engulfing` : "rejection wick",
+      structure: dir === "buy" ? "bullish" : "bearish", outcome, counted: true, pips: Math.round(r * 1200) / 10, r,
+      best_pips: Math.round(r > 0 ? r * 140 + 30 : rand() * 60), worst_pips: -Math.round(r < 0 ? 121 : rand() * 90),
+      ended_at: new Date(when.getTime() + 90 * 60000).toISOString(), group_id: same ? (i % 2 ? 3 : 2) : null, opposite: !same && rand() < 0.18 };
+  });
+  const groupSameExits = Array.from({ length: 427 }, (_, i) => {
+    const r = rand() < 0.51 ? (rand() < 0.3 ? 2.1 : 0.5) : -1;
+    return { ts: now.getTime() - (430 - i) * 86400000, counted: true, pips: Math.round(r * 90), r };
+  });
+  const eaSplit = (rows, title, key, order) => {
+    const parts = {};
+    rows.forEach((r) => { (parts[key(r)] = parts[key(r)] || []).push(r); });
+    return { title, rows: order.filter((n) => parts[n]).map((n) => { const t = tallyRows(parts[n]); return { name: n, signals: t.signals, traded: t.traded, win_rate: t.win_rate, pips: t.pips }; }) };
+  };
+  let eaReady = 0;
+  const eaPage = (period) => {
+    const base = { period, error: null, warning: null };
+    if (eaReady < 3) {
+      eaReady += 1;
+      return { ...base, state: "loading", running: true, progress: eaReady < 3
+        ? `Downloading gold prices: day ${eaReady * 150} of 470 (${at(60 * 24 * (470 - eaReady * 150)).slice(0, 10)})`
+        : "Replaying the EA's rules on 612,480 one-minute gold prices…" };
+    }
+    const since = period === "all" ? 0 : now.getTime() - Number(period) * 86400000;
+    const rows = eaRows.filter((r) => r.ts >= since);
+    const theirs = groupSameExits.filter((r) => r.ts >= since);
+    const wins = rows.filter((r) => r.r > 0), losses = rows.filter((r) => r.r < 0);
+    const avg = (xs) => xs.reduce((a, r) => a + Math.abs(r.r), 0) / xs.length;
+    const counts = {};
+    rows.forEach((r) => { counts[r.outcome] = (counts[r.outcome] || 0) + 1; });
+    const months = {};
+    rows.forEach((r) => { (months[r.at.slice(0, 7)] = months[r.at.slice(0, 7)] || []).push(r); });
+    const same = rows.filter((r) => r.group_id != null).length;
+    return { ...base, state: rows.length ? "ready" : "empty", running: false, progress: null,
+      since: eaRows[0].at.slice(0, 10), prices_to: at(60 * 24).slice(0, 10), updated_at: now.toISOString(),
+      totals: tallyRows(rows), needed: wins.length && losses.length ? Math.round(100 * avg(losses) / (avg(wins) + avg(losses))) : null,
+      outcomes: Object.entries(counts).sort((a, b) => b[1] - a[1]),
+      months: Object.keys(months).sort().map((m) => { const t = tallyRows(months[m]); return { month: m, traded: t.traded, won: t.won, win_rate: t.win_rate, pips: t.pips }; }),
+      splits: [
+        eaSplit(rows, "Buy or sell", (r) => (r.direction === "buy" ? "Buys" : "Sells"), ["Buys", "Sells"]),
+        eaSplit(rows, "Zone timeframe", (r) => `${r.zone_tf} zones`, ["M30 zones", "H1 zones", "H4 zones"]),
+        eaSplit(rows, "Trigger candle", (r) => (r.pattern.includes("engulfing") ? "Engulfing candle" : "Rejection wick"), ["Engulfing candle", "Rejection wick"]),
+        eaSplit(rows, "Zone type", (r) => r.zone, ZONES.map((z) => z[1])),
+      ],
+      group: view === "ea-nogroup" ? null : { signals: theirs.length, same, caught_pct: theirs.length ? Math.round(100 * same / theirs.length) : null,
+        same_pct: rows.length ? Math.round(100 * same / rows.length) : null, opposite: rows.filter((r) => r.opposite).length, same_exits: tallyRows(theirs) },
+      signals: rows.slice().reverse().map(({ ts, ...r }) => (view === "ea-nogroup" ? { ...r, group_id: null, opposite: false } : r)) };
+  };
   const ok = (x = {}) => Promise.resolve({ ok: true, ...x });
   const later = (x, ms) => new Promise((resolve) => setTimeout(() => resolve(x), ms));
   window.pywebview = {
@@ -167,6 +233,8 @@
       remove_gemini_key: () => { gemini.configured = false; return ok(); },
       results: (period, entry, noTp) => Promise.resolve(results(period, entry, noTp)),
       refresh_results: () => ok(),
+      ea_results: (period) => Promise.resolve(eaPage(period)),
+      refresh_ea_results: () => ok(),
       set_risk: (v) => ok({ risk_pct: v }), set_balance: (v) => ok({ balance: v }),
       set_bring_to_front: () => ok(), mark_seen: () => ok(), copy: () => ok(), open_url: () => ok(),
       set_signal_taken: (id, taken) => {
@@ -203,4 +271,5 @@
   };
   if (["messages", "settings", "setup", "order", "guide", "ea-guide", "results"].includes(view)) window.__openSheet = view;
   if (view === "results-none") window.__openSheet = "results";
+  if (view === "ea" || view === "ea-nogroup") window.__openSheet = "ea";
 })();

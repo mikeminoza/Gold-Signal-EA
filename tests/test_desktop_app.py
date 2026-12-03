@@ -501,3 +501,12 @@ def test_results_wait_for_the_group_to_be_connected(tmp_path):
     assert b.refresh_results() == {"ok": True}
     out = b.results("all", "market", "fixed")
     assert out["state"] == "no_group" and (out["period"], out["entry"], out["no_tp"]) == ("all", "market", "fixed")
+
+
+def test_the_ea_page_replays_without_the_group(tmp_path):
+    b, _ = bridge(tmp_path, price_download=lambda url: b"")
+    b._ea_results._spawn = lambda job: job()  # work it out now, not on a thread
+    b._ea_results._pause = 0
+    assert b.refresh_ea_results() == {"ok": True}
+    out = b.ea_results("90")
+    assert out["state"] == "empty" and out["period"] == "90" and out["group"] is None  # no prices, so no signals

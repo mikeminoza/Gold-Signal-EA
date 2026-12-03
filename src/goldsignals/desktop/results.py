@@ -17,7 +17,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
@@ -33,6 +33,7 @@ PERIODS = {"all": None, "90": 90, "30": 30}  # days back from now
 # A trade ends within 24 hours of its signal (grader.GIVE_UP_AFTER, after up to an hour to fill), so a week of
 # prices from the signal's day covers a weekend and a holiday too.
 DAYS_AFTER = 6
+_downloading = threading.Lock()  # see download_missing
 
 
 def _label(outcome: str, has_tps: bool, fixed: bool) -> str:
@@ -98,35 +99,65 @@ def tally(rows: list[dict]) -> dict:
     }
 
 
-class Results:
-    def __init__(
-        self,
-        db_path: Callable[[], Path | None],
-        price_dir: Callable[[], Path],
-        download: Callable[[str], bytes] | None = None,
-        pause: float = 0.5,
-        now: Callable[[], datetime] = lambda: datetime.now(UTC),
-        spawn: Callable[[Callable[[], None]], None] | None = None,
-    ):
-        self._db_path = db_path  # the group's database, or None before the group is connected
-        self._price_dir = price_dir
-        self._fetch = download or (lambda url: prices._download(url))  # looked up when used, so tests can stop it
-        self._pause = pause  # between downloads: be gentle with the free feed
-        self._now = now
-        self._spawn = spawn or (lambda job: threading.Thread(target=job, daemon=True, name="gold-signals-results").start())
+def download_missing(first: date, last: date, cache: Path, fetch: Callable[[str], bytes],
+                     say: Callable[[str], None], pause: float) -> int:
+    """Downloads the finished days from `first` to `last` that aren't saved yet, saying how far it's got. Returns how
+    many days it couldn't download (0 when all went well): with no internet, the days already saved still work.
+
+    One download at a time: Results and the EA page share the saved days, so the second waits for the first."""
+    if not _downloading.acquire(blocking=False):
+        say("Waiting for the gold prices already downloading…")
+        _downloading.acquire()
+    try:
+        return _download_missing(first, last, cache, fetch, say, pause)
+    finally:
+        _downloading.release()
+
+
+def _download_missing(first: date, last: date, cache: Path, fetch: Callable[[str], bytes],
+                      say: Callable[[str], None], pause: float) -> int:
+    todo = missing_days(first, last, cache)
+    for n, day in enumerate(todo, 1):
+        say(f"Downloading gold prices: day {n} of {len(todo)} ({day:%d %b %Y})")
+        try:
+            fetch_day(day, cache, fetch)
+        except OSError as e:  # no internet, or the feed is down
+            log.warning("couldn't download gold prices for %s: %s", day, e)
+            return len(todo) - n + 1
+        if pause:
+            time.sleep(pause)
+    return 0
+
+
+def by_month(rows: list[dict]) -> list[dict]:
+    """The finished trades month by month (UTC), oldest first: for the chart and its table."""
+    months: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r["counted"]:
+            months[r["at"][:7]].append(r)
+    return [{"month": m, **{k: v for k, v in tally(ms).items() if k in ("traded", "won", "win_rate", "pips")}}
+            for m, ms in sorted(months.items())]
+
+
+class Worker:
+    """Works a screen's numbers out in the background, one run at a time, and keeps the last answer for `get`."""
+
+    first_step = "Starting…"
+    thread_name = "gold-signals-worker"
+
+    def __init__(self, spawn: Callable[[Callable[[], None]], None] | None = None):
+        self._spawn = spawn or (lambda job: threading.Thread(target=job, daemon=True, name=self.thread_name).start())
         self._lock = threading.Lock()
         self._running = False
         self._progress: str | None = None
         self._error: str | None = None
         self._data: dict | None = None
 
-    # --- working them out (in the background) ------------------------------------------------------------------
-
     def refresh(self) -> dict:
-        """Work the results out again, in the background. Does nothing if that's already happening."""
+        """Work the numbers out again, in the background. Does nothing if that's already happening."""
         with self._lock:
             if not self._running:
-                self._running, self._progress, self._error = True, "Reading the group's signals…", None
+                self._running, self._progress, self._error = True, self.first_step, None
                 start = True
             else:
                 start = False
@@ -143,12 +174,42 @@ class Results:
         try:
             data = self._build()
         except Exception:
-            log.exception("couldn't work out the results")
+            log.exception("couldn't work out %s", type(self).__name__)
             error = "Couldn't work out the results. The details are in the log."
         with self._lock:
             if data is not None:
                 self._data = data
             self._running, self._progress, self._error = False, None, error
+
+    def _build(self) -> dict:
+        raise NotImplementedError
+
+    def _snapshot(self) -> tuple[dict | None, dict]:
+        with self._lock:
+            return self._data, {"running": self._running, "progress": self._progress, "error": self._error}
+
+
+class Results(Worker):
+    first_step = "Reading the group's signals…"
+    thread_name = "gold-signals-results"
+
+    def __init__(
+        self,
+        db_path: Callable[[], Path | None],
+        price_dir: Callable[[], Path],
+        download: Callable[[str], bytes] | None = None,
+        pause: float = 0.5,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        spawn: Callable[[Callable[[], None]], None] | None = None,
+    ):
+        super().__init__(spawn)
+        self._db_path = db_path  # the group's database, or None before the group is connected
+        self._price_dir = price_dir
+        self._fetch = download or (lambda url: prices._download(url))  # looked up when used, so tests can stop it
+        self._pause = pause  # between downloads: be gentle with the free feed
+        self._now = now
+
+    # --- working them out (in the background) ------------------------------------------------------------------
 
     def _build(self) -> dict:
         path = self._db_path()
@@ -166,18 +227,10 @@ class Results:
         cache = self._price_dir()
         if signals:
             first = datetime.fromtimestamp(signals[0].at, UTC).date() - timedelta(days=1)
-            todo = missing_days(first, today - timedelta(days=1), cache)  # finished days only
-            for n, day in enumerate(todo, 1):
-                self._say(f"Downloading gold prices: day {n} of {len(todo)} ({day:%d %b %Y})")
-                try:
-                    fetch_day(day, cache, self._fetch)
-                except OSError as e:  # no internet, or the feed is down: grade with the days already saved
-                    log.warning("couldn't download gold prices for %s: %s", day, e)
-                    warning = (f"Couldn't download {len(todo) - n + 1} days of gold prices: check your internet "
-                               "connection and refresh. Signals on those days show \"No price data\".")
-                    break
-                if self._pause:
-                    time.sleep(self._pause)
+            missed = download_missing(first, today - timedelta(days=1), cache, self._fetch, self._say, self._pause)
+            if missed:
+                warning = (f"Couldn't download {missed} days of gold prices: check your internet connection and "
+                           "refresh. Signals on those days show \"No price data\".")
         self._say("Checking each signal against the prices…")
         saved = SavedPrices(cache)
         rows: dict[tuple[str, str], list[dict]] = {(e, k): [] for e in ENTRIES for k in NO_TP}
@@ -201,8 +254,7 @@ class Results:
         period = period if period in PERIODS else "all"
         entry = entry if entry in ENTRIES else "market"
         no_tp = no_tp if no_tp in NO_TP else "fixed"
-        with self._lock:
-            data, base = self._data, {"running": self._running, "progress": self._progress, "error": self._error}
+        data, base = self._snapshot()
         choice = {"period": period, "entry": entry, "no_tp": no_tp}
         if data is None:
             return {**base, **choice, "state": "loading" if base["running"] else "error" if base["error"] else "none"}
@@ -216,10 +268,6 @@ class Results:
 
         rows = within(data["rows"][(entry, no_tp)])
         other = within(data["rows"][(entry, "theirs" if no_tp == "fixed" else "fixed")])
-        months: dict[str, list[dict]] = defaultdict(list)
-        for r in rows:
-            if r["counted"]:
-                months[r["at"][:7]].append(r)
         out = {
             **base, **choice,
             "state": "ready" if rows else "empty",
@@ -233,8 +281,7 @@ class Results:
             "tp_open": tally([r for r in rows if r["kind"] == "open"]),
             "tp_open_other": tally([r for r in other if r["kind"] == "open"]),  # the other way to handle them
             "outcomes": Counter(r["outcome"] for r in rows).most_common(),
-            "months": [{"month": m, **{k: v for k, v in tally(ms).items() if k in ("traded", "won", "win_rate", "pips")}}
-                       for m, ms in sorted(months.items())],
+            "months": by_month(rows),
             "claims": self._claims(within(data["claims"])),
             "signals": [{k: (round(v, 1) if k == "pips" and v is not None else round(v, 2) if k == "r" and v is not None
                              else v) for k, v in r.items() if k != "ts"} for r in reversed(rows)],

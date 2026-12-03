@@ -128,6 +128,14 @@ class SavedPrices:
         return bars
 
 
+def saved_m1(start: date, end: date, cache: Path) -> list[Bar]:
+    """One-minute bars from `start` to `end` (inclusive), from the saved days only: nothing is downloaded."""
+    bars: list[Bar] = []
+    for d in trading_days(start, end):
+        bars.extend(read_day(d, cache))
+    return bars
+
+
 def load_m1(
     start: date,
     end: date,
