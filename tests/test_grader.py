@@ -2,9 +2,9 @@ from datetime import timedelta
 
 import pytest
 from conftest import T0
-from goldsignals.db import save_link, save_message, save_parse
-from goldsignals.grader import FollowUpMsg, GroupSignal, claims, grade_one, load_group
-from goldsignals.models import Direction, FollowUp, FollowUpKind, RawMessage, Signal
+from goldsignals.db import mark_deleted, save_link, save_message, save_parse
+from goldsignals.grader import FollowUpMsg, GroupSignal, claims, count_signals, grade_one, load_group
+from goldsignals.models import Direction, FollowUp, FollowUpKind, Ignored, RawMessage, Signal
 
 START = int(T0.timestamp())
 
@@ -106,3 +106,18 @@ def test_open_fixed_leaves_signals_with_tps_alone():
     shapes = [(100, 100.2, 99.9, 100.1), (100.1, 111, 100, 110.5), (110.5, 110.6, 99, 99.5)]
     theirs, fixed = run(BUY_TPS, shapes), run(BUY_TPS, shapes, exits="open_fixed")
     assert (fixed.outcome, fixed.result) == (theirs.outcome, theirs.result) == ("SL at entry after half", pytest.approx(0.5 * (110 - 100.3)))
+
+
+def test_fixed_exits_all_at_1r_close_everything_at_the_target():
+    shapes = [(101, 101, 99, 99.5), (99.5, 99.6, 89.6, 91), (91, 95, 91, 94.5)]
+    g = run(BUY_OPEN, shapes, style="limit", depth=1.0, exits="fixed_r", half_at=None, target=1.0)
+    assert g.outcome == "TP hit" and g.result == pytest.approx(2.0)  # in at 90, SL 88: all out at 92
+
+
+def test_count_signals_counts_what_load_group_grades(conn):
+    for mid in (1, 2, 3):
+        save_message(conn, RawMessage(mid, T0, "Gold buy"))
+        save_parse(conn, mid, 0, Signal(Direction.BUY, 96.0, 100.0, 94.0, (), True, True))
+    mark_deleted(conn, [2], T0)
+    save_parse(conn, 3, 1, Ignored())  # re-read as not a signal
+    assert count_signals(conn) == len(load_group(conn)[0]) == 1

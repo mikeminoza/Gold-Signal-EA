@@ -102,19 +102,29 @@ def load_group(conn: sqlite3.Connection) -> tuple[list[GroupSignal], dict[int, l
     return signals, dict(follow)
 
 
+def count_signals(conn: sqlite3.Connection) -> int:
+    """How many signals `load_group` returns: the latest reading is a signal, and it isn't deleted."""
+    latest = "p.version = (SELECT MAX(version) FROM parses q WHERE q.message_id = p.message_id)"
+    return conn.execute(
+        f"SELECT COUNT(*) FROM parses p JOIN messages m ON m.id = p.message_id "
+        f"WHERE p.kind = 'signal' AND m.deleted_at IS NULL AND {latest}"
+    ).fetchone()[0]
+
+
 def _path(bar: Bar) -> list[float]:
     _, o, h, lo, c = bar
     return [o, lo, h, c] if c >= o else [o, h, lo, c]
 
 
 def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: list[int], style: str,
-              depth: float = 0.0, exits: str = "theirs") -> Graded:
+              depth: float = 0.0, exits: str = "theirs", half_at: float | None = 1.0, target: float = 2.0) -> Graded:
     """`depth` (limit style): where in the range the limit sits, 0 the first price to 1 the far end.
     `exits`:
     - "theirs": TP1/TP2 and their messages
-    - "fixed_r": close half at 1x the risk and move the SL to entry, the rest at 2x the risk, ignoring their messages
-    - "open_fixed": "theirs", except a signal with no TP ("TP: open") gets the fixed_r targets; their messages
-      still count"""
+    - "fixed_r": close half at `half_at` x the risk and move the SL to entry, the rest at `target` x the risk,
+      ignoring their messages. With `half_at=None` there is no half step: everything closes at `target` x the risk
+    - "open_fixed": "theirs", except a signal with no TP ("TP: open") gets the fixed_r targets (1x and 2x); their
+      messages still count"""
     i = bisect.bisect_left(times, s.at)
     if i >= len(m1) or m1[i][0] - s.at > 300:
         return Graded(s, False, outcome="no price")
@@ -146,9 +156,14 @@ def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: lis
     tp1 = s.tps[0] if s.tps else None
     tp2 = s.tps[1] if len(s.tps) > 1 else None
     if exits == "fixed_r" or (exits == "open_fixed" and not s.tps):
+        one, two = 1.0, 2.0
         if exits == "fixed_r":
             pending = []
-        tp1, tp2 = entry + s.dir * g.risk, entry + s.dir * 2 * g.risk
+            one, two = half_at, target
+        if one is None:  # no half step: all out at the target, which is the only TP
+            tp1, tp2 = entry + s.dir * two * g.risk, None
+        else:
+            tp1, tp2 = entry + s.dir * one * g.risk, entry + s.dir * two * g.risk
 
     def close(part: float, price: float) -> None:
         nonlocal left
