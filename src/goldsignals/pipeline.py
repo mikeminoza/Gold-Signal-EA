@@ -1,5 +1,9 @@
 """Every group message goes through here: store it, read it, link it, and alert the user.
 
+Reading: the rules in reader.py first; a recent message they can't read goes to Gemini (gemini.py). When
+Gemini can't answer (not set up, offline, its limit), the message waits in ai_queue and retry_ai() asks
+again later, then alerts it like a new message (marked late if it is).
+
 Idempotent by design: a message already stored is not processed again, and every alert is
 keyed in the database, so restarts and repeated Telegram events never send a second alert.
 """
@@ -13,39 +17,51 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from goldsignals.alerts import (
+    format_ai_waiting_alert,
+    format_check_alert,
     format_deleted_alert,
     format_edit_alert,
     format_followup_alert,
-    format_review_prompt,
     format_signal_alert,
     format_signal_changed_alert,
-    review_buttons,
 )
 from goldsignals.config import Settings
 from goldsignals.db import (
     add_pending_alert,
-    add_review,
+    ai_queue,
     current_text,
+    current_version,
+    example_readings,
     get_setting,
     is_not_taken,
+    is_queued,
     latest_parse,
     mark_alert_sent,
     mark_deleted,
+    parse_before,
+    parse_source,
     pending_alerts,
     previous_signal,
+    queue_for_ai,
     remove_pending_alert,
     save_link,
     save_message,
     save_parse,
     save_version,
     signal_at,
+    stored_message,
+    unqueue_ai,
 )
+from goldsignals.gemini import NOT_SET_UP, AiUnavailable, GeminiReader
 from goldsignals.link import link_followup
 from goldsignals.models import FollowUp, ParseResult, RawMessage, Signal, Unreadable
 from goldsignals.reader import parse_message
 from goldsignals.risk import LotResult, lot_size
 
 log = logging.getLogger(__name__)
+
+AI_WARN_EVERY = timedelta(hours=6)  # at most one "waiting for Gemini" notification this often
+AI_RETRY_BATCH = 10  # messages asked about per retry, so a long wait can't use up Gemini's limit at once
 
 
 class Notifier(Protocol):
@@ -86,17 +102,82 @@ class Pipeline:
         notifier: Notifier,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         settings_conn: sqlite3.Connection | None = None,
+        ai: GeminiReader | None = None,
     ):
         self.conn = conn
         self.settings = settings
         self.notifier = notifier
         self.now = now
         self.settings_conn = settings_conn or conn  # where risk / balance live
+        self.ai = ai  # reads what the rules can't; None: such messages wait until Gemini is set up
+        self._ai_warned_at: datetime | None = None
         self._batching = False  # catching up after being offline: late alerts become one summary
-        self._missed = {'signal': 0, 'update': 0, 'review': 0}
+        self._missed = {"signal": 0, "update": 0, "check": 0}
 
     def _lot(self, signal: Signal) -> LotResult | None:
         return current_lot(self.settings_conn, self.settings, signal)
+
+    # --- reading ---------------------------------------------------------------------------
+
+    async def _read(self, msg: RawMessage, version: int, warn: bool = True) -> tuple[ParseResult, str]:
+        """The rules first, then Gemini for a recent message they can't read. Returns (reading, who read it)."""
+        result = parse_message(msg.text)
+        if not isinstance(result, Unreadable):
+            return result, "rules"
+        if self.now() - (msg.edit_date or msg.date) > timedelta(hours=self.settings.catchup_alert_hours):
+            return result, "rules"  # old history (the first download): Gemini can read it from Messages if needed
+        answer = await self._ask_ai(msg, version, warn)
+        return (answer, "ai") if answer is not None else (result, "rules")
+
+    async def _ask_ai(self, msg: RawMessage, version: int, warn: bool = True) -> ParseResult | None:
+        """Gemini's reading, or None when it can't answer now: the message then waits in ai_queue."""
+        try:
+            if self.ai is None:
+                raise AiUnavailable(NOT_SET_UP)
+            reply = current_text(self.conn, msg.reply_to) if msg.reply_to else None
+            result = await self.ai.read(msg.text, reply, example_readings(self.conn))
+        except AiUnavailable as e:
+            log.info("message %s waits for Gemini: %s", msg.id, e)
+            queue_for_ai(self.conn, msg.id, version, str(e), self.now())
+            if warn:
+                await self._warn_ai(str(e))
+            return None
+        unqueue_ai(self.conn, msg.id)
+        return result
+
+    async def _warn_ai(self, reason: str) -> None:
+        now = self.now()
+        if self._ai_warned_at is not None and now - self._ai_warned_at < AI_WARN_EVERY:
+            return
+        self._ai_warned_at = now
+        await self._send(f"aiwait:{now.isoformat()}", format_ai_waiting_alert(reason))
+
+    async def retry_ai(self, limit: int = AI_RETRY_BATCH) -> int:
+        """Ask Gemini again about messages waiting for it, oldest first, and alert what it reads like a new
+        message (late if it is). Stops at the first failure. Returns how many were read."""
+        if self.ai is None or not self.ai.configured():
+            return 0
+        read = 0
+        for mid, version in ai_queue(self.conn, limit):
+            msg = stored_message(self.conn, mid)
+            if msg is None or current_version(self.conn, mid) != version:
+                unqueue_ai(self.conn, mid)  # deleted, or edited since (the edit was read by itself)
+                continue
+            result = await self._ask_ai(msg, version)
+            if result is None:
+                break
+            save_parse(self.conn, mid, version, result, "ai")
+            if version == 0:
+                await self._after_new(msg, result)
+            else:
+                await self._after_edit(msg, version, parse_before(self.conn, mid, version), result, key_suffix=":ai")
+            read += 1
+        return read
+
+    async def retry(self) -> None:
+        """Undelivered alerts, then messages waiting for Gemini (the sweep calls this every few minutes)."""
+        await self.retry_pending()
+        await self.retry_ai()
 
     # --- alerting --------------------------------------------------------------------------
 
@@ -142,7 +223,7 @@ class Pipeline:
     def begin_catch_up(self) -> None:
         """From now until end_catch_up(), late alerts are counted instead of sent one by one."""
         self._batching = True
-        self._missed = {"signal": 0, "update": 0, "review": 0}
+        self._missed = {"signal": 0, "update": 0, "check": 0}
 
     async def end_catch_up(self) -> None:
         """Send one "while you were away" summary for everything counted (nothing if nothing was missed)."""
@@ -151,7 +232,7 @@ class Pipeline:
         if not any(m.values()):
             return
         parts = [f"{n} {word}{'' if n == 1 else 's'}" for word, n in
-                 (("signal", m["signal"]), ("update", m["update"]), ("message to review", m["review"])) if n]
+                 (("signal", m["signal"]), ("update", m["update"]), ("message to check", m["check"])) if n]
         text = "📬 While you were away: " + ", ".join(parts) + "\nThey're in the list now (marked Late if still open)."
         await self._send(f"summary:{self.now().isoformat()}", text)
 
@@ -159,13 +240,15 @@ class Pipeline:
         ok, late_by = self._alert_timing(msg)
         if not ok:
             return
-        kind = {Signal: "signal", FollowUp: "update", Unreadable: "review"}.get(type(result))
+        if isinstance(result, Unreadable) and (is_queued(self.conn, msg.id) or parse_source(self.conn, msg.id) != "ai"):
+            return  # waiting for Gemini: one "waiting" notice covers them all (_warn_ai)
+        kind = {Signal: "signal", FollowUp: "update", Unreadable: "check"}.get(type(result))
         if isinstance(result, FollowUp):
             linked = linked if linked is not None else link_followup(self.conn, msg)
             if self._muted(f"fu:{msg.id}", linked.message_id if linked else None):
                 return  # nor counted in "while you were away"
         if kind and self._batching and late_by is not None:
-            key = {"signal": f"sig:{msg.id}", "update": f"fu:{msg.id}", "review": f"rv:{msg.id}"}[kind]
+            key = {"signal": f"sig:{msg.id}", "update": f"fu:{msg.id}", "check": f"chk:{msg.id}"}[kind]
             if mark_alert_sent(self.conn, key):  # counted once, never re-sent later
                 self._missed[kind] += 1
             return
@@ -174,7 +257,7 @@ class Pipeline:
         elif isinstance(result, FollowUp):
             await self._send(f"fu:{msg.id}", format_followup_alert(result, linked, late_by, group_text=msg.text))
         elif isinstance(result, Unreadable):
-            await self._send(f"rv:{msg.id}", format_review_prompt(msg.text), review_buttons(msg.id))
+            await self._send(f"chk:{msg.id}", format_check_alert(msg.text, result.reason))
 
     # --- events ----------------------------------------------------------------------------
 
@@ -183,17 +266,18 @@ class Pipeline:
             return None
         if msg.is_service:
             return None
-        result = parse_message(msg.text)
-        save_parse(self.conn, msg.id, 0, result)
+        result, source = await self._read(msg, 0, warn=alert)
+        save_parse(self.conn, msg.id, 0, result, source)
+        await self._after_new(msg, result, alert)
+        return result
+
+    async def _after_new(self, msg: RawMessage, result: ParseResult, alert: bool = True) -> None:
         linked = None
         if isinstance(result, FollowUp):
             linked = link_followup(self.conn, msg)
             save_link(self.conn, msg.id, linked.message_id if linked else None)
-        elif isinstance(result, Unreadable):
-            add_review(self.conn, msg.id)
         if alert:
             await self._alert_for(msg, result, linked)
-        return result
 
     async def on_edit(self, msg: RawMessage) -> None:
         old = latest_parse(self.conn, msg.id)
@@ -207,26 +291,31 @@ class Pipeline:
             return
 
         version = save_version(self.conn, msg.id, msg.text, msg.edit_date or self.now())
-        new = parse_message(msg.text)
-        save_parse(self.conn, msg.id, version, new)
-        if isinstance(new, Unreadable):
-            add_review(self.conn, msg.id)
+        unqueue_ai(self.conn, msg.id)  # the edit replaces whatever was waiting; it's read (and queued) by itself
+        new, source = await self._read(msg, version)
+        save_parse(self.conn, msg.id, version, new, source)
+        await self._after_edit(msg, version, old, new)
+
+    async def _after_edit(self, msg: RawMessage, version: int, old: ParseResult | None, new: ParseResult,
+                          key_suffix: str = "") -> None:
+        """Alert an edit. `key_suffix` keeps a later Gemini reading of the same edit from colliding with the alert
+        sent when the edit arrived."""
+        edit_key = f"edit:{msg.id}:{version}{key_suffix}"
         if isinstance(new, FollowUp):  # edited into an update: link it like a new one
             linked = link_followup(self.conn, msg)
             save_link(self.conn, msg.id, linked.message_id if linked else None)
             if not isinstance(old, Signal):
-                if self._muted(f"edit:{msg.id}:{version}", linked.message_id if linked else None):
+                if self._muted(edit_key, linked.message_id if linked else None):
                     return
                 ok, late_by = self._alert_timing(msg)
                 if ok:
-                    await self._send(f"edit:{msg.id}:{version}",
-                                     format_followup_alert(new, linked, late_by, group_text=msg.text))
+                    await self._send(edit_key, format_followup_alert(new, linked, late_by, group_text=msg.text))
                 return
 
         # Compare with the last time this message read as a signal, not just the previous version,
         # so signal -> unreadable -> corrected signal still relays the correction.
         before = previous_signal(self.conn, msg.id, version)
-        if before is not None and self._muted(f"edit:{msg.id}:{version}", msg.id):
+        if before is not None and self._muted(edit_key, msg.id):
             return  # a signal the user didn't take was edited, cancelled or made unreadable
         if isinstance(new, Signal):
             if before is None:
@@ -235,16 +324,15 @@ class Pipeline:
                     await self._send(f"sig:{msg.id}", format_signal_alert(new, self._lot(new), late_by))
             elif new != before:
                 stored = signal_at(self.conn, msg.id)
-                await self._send(f"edit:{msg.id}:{version}",
-                                 format_edit_alert(before, new, posted_at=stored.date if stored else None))
-        elif isinstance(old, Signal):
+                await self._send(edit_key, format_edit_alert(before, new, posted_at=stored.date if stored else None))
+        elif isinstance(old, Signal) and not key_suffix:  # (a later Gemini reading: this went out with the edit)
             # It was a signal a moment ago and isn't one now (cancelled, or changed into something unreadable).
-            buttons = review_buttons(msg.id) if isinstance(new, Unreadable) else None
-            await self._send(f"edit:{msg.id}:{version}", format_signal_changed_alert(old, msg.text), buttons)
+            await self._send(edit_key, format_signal_changed_alert(old, msg.text))
 
     async def on_deleted(self, message_ids: list[int]) -> None:
         known = mark_deleted(self.conn, message_ids, self.now())
         for mid in known:
+            unqueue_ai(self.conn, mid)
             stored = signal_at(self.conn, mid)
             if stored is not None and not self._muted(f"del:{mid}", mid):
                 await self._send(f"del:{mid}", format_deleted_alert(stored))

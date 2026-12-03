@@ -2,7 +2,7 @@ import json
 from datetime import timedelta
 
 from conftest import T0
-from goldsignals.db import add_review, label_review, save_message, save_parse
+from goldsignals.db import save_message, save_parse, set_example
 from goldsignals.models import Direction, FollowUp, FollowUpKind, Ignored, RawMessage, Signal, Unreadable
 from goldsignals.report import coverage_report, export_labels
 
@@ -39,14 +39,17 @@ def test_coverage_on_empty_database(conn):
 
 
 def test_export_labels_writes_jsonl(conn, tmp_path):
-    for mid, label in [(1, "ignore"), (2, "signal")]:
-        add(conn, mid, Unreadable("x"), text=f"message {mid} ✅")
-        add_review(conn, mid)
-        label_review(conn, mid, label)
+    add(conn, 1, Unreadable("x"), text="message 1 ✅")
+    save_parse(conn, 1, 0, Ignored(), "manual")  # fixed by hand
+    add(conn, 2, BUY, text="message 2 ✅")
+    set_example(conn, 2, True, T0)  # an example for Gemini
+    add(conn, 3, BUY, text="message 3")  # the rules' reading: not checked by the user
+    conn.execute("INSERT INTO reviews (message_id, label, labelled_at) VALUES (3, 'signal', 'x')")  # an old answer
     path = tmp_path / "labels.jsonl"
-    assert export_labels(conn, path) == 2
+    assert export_labels(conn, path) == 3
     lines = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
-    assert lines == [{"text": "message 1 ✅", "label": "ignore"}, {"text": "message 2 ✅", "label": "signal"}]
+    assert lines == [{"text": "message 1 ✅", "label": "ignore"}, {"text": "message 2 ✅", "label": "signal"},
+                     {"text": "message 3", "label": "signal"}]
 
 
 def test_coverage_lists_chatter_that_contains_prices(conn):  # I4: what the reader ignored but might matter

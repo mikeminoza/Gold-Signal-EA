@@ -2,11 +2,11 @@ from datetime import timedelta
 
 from conftest import T0
 from goldsignals.alerts import (
-    REVIEW_BUTTONS,
+    format_ai_waiting_alert,
+    format_check_alert,
     format_deleted_alert,
     format_edit_alert,
     format_followup_alert,
-    format_review_prompt,
     format_signal_alert,
 )
 from goldsignals.models import Direction, FollowUp, FollowUpKind, Signal, StoredSignal
@@ -69,14 +69,18 @@ def test_deleted_alert():
     assert "deleted" in text and "2645.00" in text
 
 
-def test_review_prompt_quotes_the_message():
-    assert "buy maybe" in format_review_prompt("buy maybe")
-    assert [v for _, v in REVIEW_BUTTONS] == ["signal", "followup", "ignore"]
+def test_check_alert_quotes_the_message_and_the_reason():
+    text = format_check_alert("buy maybe", "Gemini read a signal, but it has no SL")
+    assert "buy maybe" in text and "it has no SL" in text and "Messages" in text
 
 
-def test_review_prompt_truncates_long_group_text():  # I1: Telegram rejects messages over 4096 characters
-    text = format_review_prompt("buy " + "x" * 5000)
+def test_check_alert_truncates_long_group_text():  # I1: Telegram rejects messages over 4096 characters
+    text = format_check_alert("buy " + "x" * 5000, "Gemini read a signal, but it has no SL")
     assert len(text) < 4000 and "…" in text
+
+
+def test_waiting_alert_says_why():
+    assert "limit is used up" in format_ai_waiting_alert("Gemini's limit is used up for now")
 
 
 def test_edit_alert_says_when_the_signal_was_posted():  # M2

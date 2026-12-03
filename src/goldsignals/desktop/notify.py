@@ -39,9 +39,12 @@ class DesktopNotifier:
 
     async def send(self, text: str, buttons: list[tuple[str, str]] | None = None, key: str | None = None) -> None:
         lines = [_desktop_wording(line) for line in text.splitlines() if line.strip()]
-        if key and key.startswith("rv:"):
-            title = "❓ A message needs your answer"
-            body = [lines[1][:120] if len(lines) > 1 else "", "Open Review in Gold Signals"]
+        if key and key.startswith("chk:"):
+            title = "❓ A group message needs a look"
+            body = [lines[1][:120] if len(lines) > 1 else "", "Open Messages in Gold Signals to fix its reading"]
+        elif key and key.startswith("aiwait:"):
+            title = "⏳ A message is waiting for Gemini"
+            body = [lines[1][:120] if len(lines) > 1 else "", "It's asked again every few minutes"]
         else:
             title = lines[0] if lines else "Gold Signals"
             rest = lines[1:]

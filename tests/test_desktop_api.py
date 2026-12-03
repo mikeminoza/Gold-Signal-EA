@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from conftest import T0
-from goldsignals.db import get_setting, labelled_messages, set_setting
+from goldsignals.db import get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.models import RawMessage
 
@@ -80,15 +80,11 @@ async def test_signal_detail_has_updates_text_and_current_sl(conn, settings, pip
     assert api_for(conn, settings).signal_detail(99) is None
 
 
-async def test_reviews_and_answer(conn, settings, pipe):
+async def test_state_says_what_waits_for_gemini(conn, settings, pipe):
     await add(pipe, 5, "buy again if price comes back to 2650")
-    api = api_for(conn, settings)
-    assert api.state()["reviews_pending"] == 1
-    assert [r["id"] for r in api.reviews()["pending"]] == [5]
-    assert api.answer_review(5, "ignore") == {"ok": True, "left": 0}
-    assert labelled_messages(conn) == [("buy again if price comes back to 2650", "ignore")]
-    assert api.reviews()["answered"][0]["label"] == "ignore"
-    assert api.answer_review(5, "maybe")["ok"] is False
+    g = api_for(conn, settings).state()["gemini"]
+    assert (g["configured"], g["waiting"], g["to_check"]) == (False, 1, 0)
+    assert g["problem"].startswith("Gemini isn't set up") and g["key_page"].startswith("https://aistudio.google.com")
 
 
 def test_settings_validation(conn, settings):

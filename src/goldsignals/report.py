@@ -1,4 +1,4 @@
-"""How well the reader understands the group, and exporting the user's review labels as tests."""
+"""How well the reader understands the group, and exporting the readings the user checked as tests."""
 
 from __future__ import annotations
 

@@ -29,6 +29,8 @@ class Settings:
     late_after_minutes: int = 5
     catchup_alert_hours: int = 12
     download_photos: bool = True
+    gemini_model: str = "gemini-3.5-flash-lite"  # reads the messages the rules can't (gemini.py)
+    env_path: Path | None = None  # the .env file: Gemini's key is read from it whenever it's needed
 
 
 _SECRET_HELP = {
@@ -104,4 +106,6 @@ def load_settings(config_path: Path, env_path: Path | None = None) -> Settings:
         late_after_minutes=int(config.get("late_after_minutes", 5)),
         catchup_alert_hours=int(config.get("catchup_alert_hours", 12)),
         download_photos=_flag(config.get("download_photos", True)),
+        gemini_model=str(config.get("gemini_model") or "gemini-3.5-flash-lite").strip(),
+        env_path=Path(env_path) if env_path is not None else None,
     )

@@ -14,7 +14,7 @@ from goldsignals.db import get_setting
 from goldsignals.pipeline import Pipeline
 from goldsignals.supervisor import sweep_forever
 
-SWEEP_SECONDS = 180  # how often to re-check for missed messages and retry undelivered alerts
+SWEEP_SECONDS = 180  # how often to re-check for missed messages, retry undelivered alerts and ask Gemini again
 
 
 def user_client(settings: Settings, keep_retrying: bool = False):
@@ -91,10 +91,10 @@ async def read_group(
         caught_up = await first_catch_up()
     finally:
         await pipeline.end_catch_up()
-    await pipeline.retry_pending()
+    await pipeline.retry()  # undelivered alerts, then messages waiting for Gemini
     if on_caught_up is not None:
         await on_caught_up(caught_up)
-    sweeper = asyncio.create_task(sweep_forever(catch_up, pipeline.retry_pending, every=SWEEP_SECONDS))
+    sweeper = asyncio.create_task(sweep_forever(catch_up, pipeline.retry, every=SWEEP_SECONDS))
     try:
         await user.run_until_disconnected()
     finally:

@@ -11,38 +11,51 @@ import math
 import sqlite3
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from goldsignals.alerts import REVIEW_BUTTONS, describe_followup
+from goldsignals.alerts import describe_followup
 from goldsignals.config import Settings
 from goldsignals.db import (
+    ai_waiting,
     count_since,
     current_text,
+    current_version,
+    example_readings,
     get_setting,
+    is_example,
     is_not_taken,
-    label_review,
+    is_queued,
+    latest_parse,
     linked_updates,
-    next_review,
+    needs_a_look,
     orders_for,
-    pending_review_count,
+    parse_source,
     record_order,
     recent_signal_ids,
+    save_link,
+    save_parse,
+    set_example,
     set_not_taken,
     set_setting,
     signal_at,
     signal_state,
     stats,
+    stored_message,
+    unqueue_ai,
     version_count,
 )
 from goldsignals.eadata import export_ea_csv
 from goldsignals.entry import entry_check
-from goldsignals.models import FollowUpKind, StoredSignal
+from goldsignals.gemini import KEY_PAGE, NOT_SET_UP, AiUnavailable, GeminiReader, reading_from_answer, to_answer
+from goldsignals.link import link_followup
+from goldsignals.models import FollowUp, FollowUpKind, Ignored, ParseResult, Signal, StoredSignal, Unreadable
 from goldsignals.pipeline import RISK_MAX, RISK_MIN, current_balance, current_lot, current_risk_pct
 from goldsignals.risk import lot_size
 
 log = logging.getLogger(__name__)
-LABEL_NAMES = {value: label for label, value in REVIEW_BUTTONS}
+LOOK_BACK = timedelta(days=7)  # Gemini readings that don't add up are flagged for this long
+MESSAGE_FILTERS = ("all", "signal", "followup", "ignored", "check", "waiting", "unreadable", "example")
 DEFAULT_MAX_LOT = 0.10  # safety cap for one-click orders; changeable in Settings
 CONFIRM_FOR_SECONDS = 60  # a confirm box older than this must be reviewed again
 PRICE_TOLERANCE = 2.0  # $ the price may move between confirming and sending
@@ -51,6 +64,21 @@ MIN_SL_DISTANCE = 0.5  # $ an SL closer than this to the price is refused
 
 def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).isoformat() if dt else None
+
+
+_KIND_OF = {Signal: "signal", FollowUp: "followup", Ignored: "ignored", Unreadable: "unreadable"}
+
+
+def _summary(reading: ParseResult | None) -> str:
+    """A reading in a few words, for the Messages list."""
+    if isinstance(reading, Signal):
+        entry = f"{reading.entry_low:.2f}" if reading.entry_low == reading.entry_high else f"{reading.entry_low:.2f}–{reading.entry_high:.2f}"
+        return f"{reading.direction.value.upper()} {entry} · SL {reading.sl:.2f}"
+    if isinstance(reading, FollowUp):
+        return describe_followup(reading)
+    if isinstance(reading, Unreadable):
+        return reading.reason[:1].upper() + reading.reason[1:]
+    return "Not a trade"
 
 
 class DesktopApi:
@@ -66,8 +94,10 @@ class DesktopApi:
         market: Callable[[], dict | None] | None = None,
         mt5_status: Callable[[], dict] | None = None,
         practice: bool = False,
+        ai: GeminiReader | None = None,
     ):
         self.conn = conn
+        self.ai = ai  # Gemini: "Ask Gemini" in Messages, and whether it's set up
         self.settings = settings
         self.now = now
         self.status_source = status_source
@@ -144,7 +174,7 @@ class DesktopApi:
                     "last_message_at": stats(self.conn)["last_message_at"],
                 },
                 "signals": signals,
-                "reviews_pending": pending_review_count(self.conn),
+                "gemini": self._gemini_state(),
                 "settings": self._settings(),
                 "mt5": self.mt5_status(),
             }
@@ -161,6 +191,7 @@ class DesktopApi:
                 if FollowUpKind.MOVE_SL in f.kinds:
                     current_sl = {"value": f.new_sl, "breakeven": f.new_sl is None}
             row.update({
+                "source": parse_source(self.conn, stored.message_id),  # rules, ai (Gemini) or manual (you)
                 "updates": [{"text": describe_followup(f), "at": _iso(at)} for _, at, f in updates],
                 "group_text": current_text(self.conn, stored.message_id) or "",
                 "edited": version_count(self.conn, stored.message_id) > 1,
@@ -168,23 +199,143 @@ class DesktopApi:
             })
             return row
 
-    def reviews(self) -> dict:
+    # --- Messages: every group message, how it was read, and fixing a reading -----------------------
+
+    def _gemini_state(self) -> dict:
+        waiting, reason = ai_waiting(self.conn)
+        return {
+            "configured": self.ai is not None and self.ai.configured(),
+            "model": self.ai.model if self.ai is not None else None,
+            "waiting": waiting,
+            "problem": reason if waiting else None,
+            "to_check": len(needs_a_look(self.conn, self.now() - LOOK_BACK)),
+            "key_page": KEY_PAGE,
+        }
+
+    def messages(self, query: str = "", kind: str = "all", before_id: int | None = None, limit: int = 40) -> dict:
+        """The group's messages, newest first, with how each was read. `kind` filters (MESSAGE_FILTERS); `query`
+        searches the text; `before_id` pages back."""
+        kind = kind if kind in MESSAGE_FILTERS else "all"
+        limit = max(1, min(int(limit), 100))
+        where = ["m.is_service = 0", "p.version = (SELECT MAX(version) FROM parses WHERE message_id = m.id)",
+                 "v.version = (SELECT MAX(version) FROM versions WHERE message_id = m.id)"]
+        args: list = []
+        if kind in ("signal", "followup", "ignored", "unreadable"):
+            where.append("p.kind = ?")
+            args.append(kind)
+        elif kind == "check":  # Gemini read it, but the reading doesn't add up
+            where.append("p.kind = 'unreadable' AND EXISTS (SELECT 1 FROM parse_sources s"
+                         " WHERE s.message_id = m.id AND s.version = p.version AND s.source = 'ai')")
+        elif kind == "waiting":
+            where.append("m.id IN (SELECT message_id FROM ai_queue)")
+        elif kind == "example":
+            where.append("m.id IN (SELECT message_id FROM examples)")
+        words = str(query or "").strip()
+        if words:
+            where.append("v.text LIKE ? ESCAPE '\\'")
+            args.append("%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if before_id is not None:
+            where.append("m.id < ?")
+            args.append(int(before_id))
         with self._lock:
-            pending = self.conn.execute(
-                "SELECT r.message_id, m.date FROM reviews r JOIN messages m ON m.id = r.message_id"
-                " WHERE r.label IS NULL ORDER BY m.date, m.id"
+            rows = self.conn.execute(
+                "SELECT m.id FROM messages m JOIN parses p ON p.message_id = m.id JOIN versions v ON v.message_id = m.id"
+                f" WHERE {' AND '.join(where)} ORDER BY m.date DESC, m.id DESC LIMIT ?",
+                [*args, limit + 1],
             ).fetchall()
-            answered = self.conn.execute(
-                "SELECT r.message_id, r.label FROM reviews r WHERE r.label IS NOT NULL"
-                " ORDER BY r.labelled_at DESC LIMIT 20"
-            ).fetchall()
-            return {
-                "pending": [{"id": mid, "text": current_text(self.conn, mid) or "", "posted_at": date} for mid, date in pending],
-                "answered": [
-                    {"id": mid, "text": current_text(self.conn, mid) or "", "label": label, "label_name": LABEL_NAMES[label]}
-                    for mid, label in answered
-                ],
-            }
+            items = [self._message_row(mid) for (mid,) in rows[:limit]]
+            return {"items": items, "more": len(rows) > limit}
+
+    def _message_row(self, message_id: int) -> dict:
+        reading = latest_parse(self.conn, message_id)
+        date, deleted, reply_to = self.conn.execute(
+            "SELECT date, deleted_at, reply_to FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return {
+            "id": message_id,
+            "posted_at": datetime.fromisoformat(date).astimezone(UTC).isoformat(),
+            "text": current_text(self.conn, message_id) or "",
+            "kind": _KIND_OF[type(reading)] if reading is not None else "ignored",
+            "summary": _summary(reading),
+            "source": parse_source(self.conn, message_id),
+            "waiting": is_queued(self.conn, message_id),
+            "example": is_example(self.conn, message_id),
+            "deleted": bool(deleted),
+            "reply_to": reply_to,
+        }
+
+    def message_detail(self, message_id: int) -> dict | None:
+        with self._lock:
+            mid = int(message_id)
+            if self.conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone() is None:
+                return None
+            row = self._message_row(mid)
+            reading = latest_parse(self.conn, mid)
+            reply = current_text(self.conn, row["reply_to"]) if row["reply_to"] else None
+            waiting_reason = self.conn.execute("SELECT last_error FROM ai_queue WHERE message_id = ?", (mid,)).fetchone()
+            row.update({
+                "reply_text": reply,
+                "reason": reading.reason if isinstance(reading, Unreadable) else None,
+                "reading": to_answer(reading) if reading is not None and not isinstance(reading, Unreadable) else None,
+                "waiting_reason": waiting_reason[0] if waiting_reason else None,
+                "edited": version_count(self.conn, mid) > 1,
+                "in_list": isinstance(reading, Signal),
+            })
+            return row
+
+    def _apply_reading(self, message_id: int, version: int, reading: ParseResult, source: str) -> None:
+        """Store a new reading of a message's current version, as the pipeline would have."""
+        save_parse(self.conn, message_id, version, reading, source)
+        unqueue_ai(self.conn, message_id)
+        if isinstance(reading, FollowUp):
+            msg = stored_message(self.conn, message_id)
+            if msg is not None:
+                linked = link_followup(self.conn, msg)
+                save_link(self.conn, message_id, linked.message_id if linked else None)
+
+    def save_reading(self, message_id: int, answer: dict) -> dict:
+        """Fix a reading by hand: `answer` has the same fields as Gemini's (kind, direction, entry_low...). A message
+        fixed into a signal joins the list; nothing is notified."""
+        reading = reading_from_answer(answer if isinstance(answer, dict) else {})
+        if isinstance(reading, str):
+            return {"ok": False, "error": reading[:1].upper() + reading[1:] + "."}
+        with self._lock:
+            mid = int(message_id)
+            if stored_message(self.conn, mid) is None:
+                return {"ok": False, "error": "The group deleted that message."}
+            self._apply_reading(mid, current_version(self.conn, mid), reading, "manual")
+            return {"ok": True, "message": self.message_detail(mid)}
+
+    def ask_ai(self, message_id: int) -> dict:
+        """Ask Gemini about one message now (with the user's examples). Its reading replaces the current one."""
+        if self.ai is None or not self.ai.configured():
+            return {"ok": False, "error": NOT_SET_UP}
+        mid = int(message_id)
+        with self._lock:
+            msg = stored_message(self.conn, mid)
+            if msg is None:
+                return {"ok": False, "error": "The group deleted that message."}
+            version = current_version(self.conn, mid)
+            reply = current_text(self.conn, msg.reply_to) if msg.reply_to else None
+            examples = [(t, r) for t, r in example_readings(self.conn) if t != msg.text]
+        try:
+            reading = self.ai.read_now(msg.text, reply, examples)  # a few seconds: not holding the lock
+        except AiUnavailable as e:
+            return {"ok": False, "error": str(e)}
+        with self._lock:
+            if current_version(self.conn, mid) != version:
+                return {"ok": False, "error": "The group edited that message meanwhile: ask again."}
+            self._apply_reading(mid, version, reading, "ai")
+            return {"ok": True, "message": self.message_detail(mid)}
+
+    def set_example(self, message_id: int, on: bool) -> dict:
+        """Use a message, with its current reading, as an example for Gemini (or stop using it)."""
+        with self._lock:
+            mid = int(message_id)
+            reading = latest_parse(self.conn, mid)
+            if on and (reading is None or isinstance(reading, Unreadable)):
+                return {"ok": False, "error": "Give it a reading first (Signal, Update or Not a trade): Gemini learns from the reading."}
+            set_example(self.conn, mid, bool(on), self.now())
+            return {"ok": True, "example": bool(on)}
 
     def _settings(self) -> dict:
         return {
@@ -200,13 +351,6 @@ class DesktopApi:
         return float(value) if value is not None else DEFAULT_MAX_LOT
 
     # --- actions ---------------------------------------------------------------------------
-
-    def answer_review(self, message_id: int, label: str) -> dict:
-        if label not in LABEL_NAMES:
-            return {"ok": False, "error": "Unknown answer."}
-        with self._lock:
-            label_review(self.conn, int(message_id), label)
-            return {"ok": True, "left": pending_review_count(self.conn)}
 
     def set_risk(self, value) -> dict:
         try:
@@ -257,10 +401,6 @@ class DesktopApi:
 
     def mark_seen(self, message_id: int) -> None:
         self._new.discard(int(message_id))
-
-    def next_review(self) -> tuple[int, str] | None:
-        with self._lock:
-            return next_review(self.conn)
 
     # --- trading (each order only after the user confirms it in the window) --------------------
 

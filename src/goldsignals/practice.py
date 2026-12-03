@@ -17,6 +17,7 @@ from goldsignals.bot import BotNotifier, handle_command, handle_review_callback,
 from goldsignals.collector import to_raw
 from goldsignals.config import Settings
 from goldsignals.db import get_setting, set_setting
+from goldsignals.gemini import GeminiReader
 from goldsignals.models import Ignored
 from goldsignals.pipeline import Pipeline
 
@@ -28,7 +29,7 @@ WELCOME = (
     "Try a signal like:\n"
     "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open\n\n"
     "Reply to one of your messages to test updates (e.g. reply 'Move SL to BE'), or edit one to test edit alerts.\n"
-    "Commands work too: /status /risk /balance /review"
+    "Commands work too: /status /risk /balance"
 )
 QUIET = "💬 The real bot would stay quiet: this reads as chatter, not a trading message."
 
@@ -46,8 +47,10 @@ def make_practice_handlers(
 ):
     """Returns (on_message, on_edit, on_callback) for the practice bot."""
 
+    ai = GeminiReader.from_settings(settings)
+
     def pipeline(owner: int) -> Pipeline:
-        return Pipeline(conn, settings, BotNotifier(bot_client, owner), now=now)
+        return Pipeline(conn, settings, BotNotifier(bot_client, owner), now=now, ai=ai)
 
     async def on_message(event) -> None:
         text = (event.raw_text or "").strip()

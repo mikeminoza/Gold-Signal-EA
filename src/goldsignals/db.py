@@ -25,8 +25,6 @@ from goldsignals.models import (
     Unreadable,
 )
 
-LABELS = ("signal", "followup", "ignore")
-
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id            INTEGER PRIMARY KEY,
@@ -61,6 +59,24 @@ CREATE TABLE IF NOT EXISTS reviews (
     message_id  INTEGER PRIMARY KEY,
     label       TEXT,
     labelled_at TEXT
+);
+CREATE TABLE IF NOT EXISTS parse_sources (
+    message_id INTEGER NOT NULL,
+    version    INTEGER NOT NULL,
+    source     TEXT NOT NULL,
+    PRIMARY KEY (message_id, version)
+);
+CREATE TABLE IF NOT EXISTS ai_queue (
+    message_id INTEGER PRIMARY KEY,
+    version    INTEGER NOT NULL,
+    added_at   TEXT NOT NULL,
+    tried_at   TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS examples (
+    message_id INTEGER PRIMARY KEY,
+    added_at   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -282,12 +298,59 @@ def last_message_id(conn: sqlite3.Connection) -> int | None:
 
 # --- parses and links --------------------------------------------------------------------------
 
-def save_parse(conn: sqlite3.Connection, message_id: int, version: int, result: ParseResult) -> None:
+SOURCES = ("rules", "ai", "manual")  # who read it: the rules in reader.py, Gemini, or the user by hand
+
+
+def save_parse(conn: sqlite3.Connection, message_id: int, version: int, result: ParseResult, source: str = "rules") -> None:
+    if source not in SOURCES:
+        raise ValueError(f"source must be one of {SOURCES}, got {source!r}")
     kind, data = _encode(result)
     conn.execute(
         "INSERT OR REPLACE INTO parses (message_id, version, kind, data) VALUES (?, ?, ?, ?)",
         (message_id, version, kind, data),
     )
+    if source == "rules":
+        conn.execute("DELETE FROM parse_sources WHERE message_id = ? AND version = ?", (message_id, version))
+    else:
+        conn.execute("INSERT OR REPLACE INTO parse_sources (message_id, version, source) VALUES (?, ?, ?)",
+                     (message_id, version, source))
+
+
+def parse_source(conn: sqlite3.Connection, message_id: int) -> str:
+    """Who read the message's latest version: 'rules', 'ai' (Gemini) or 'manual' (the user)."""
+    row = conn.execute(
+        "SELECT s.source FROM parses p LEFT JOIN parse_sources s ON s.message_id = p.message_id AND s.version = p.version"
+        " WHERE p.message_id = ? ORDER BY p.version DESC LIMIT 1",
+        (message_id,),
+    ).fetchone()
+    return (row[0] if row else None) or "rules"
+
+
+def parse_before(conn: sqlite3.Connection, message_id: int, version: int) -> ParseResult | None:
+    """The reading of the newest version before `version`."""
+    row = conn.execute(
+        "SELECT kind, data FROM parses WHERE message_id = ? AND version < ? ORDER BY version DESC LIMIT 1",
+        (message_id, version),
+    ).fetchone()
+    return _decode(row[0], row[1]) if row else None
+
+
+def current_version(conn: sqlite3.Connection, message_id: int) -> int | None:
+    current = _current_version(conn, message_id)
+    return current[0] if current else None
+
+
+def stored_message(conn: sqlite3.Connection, message_id: int) -> RawMessage | None:
+    """A stored message with its current text, or None if unknown or deleted."""
+    row = conn.execute(
+        "SELECT date, reply_to, edit_date, has_photo, is_service, captured_live, deleted_at FROM messages WHERE id = ?",
+        (message_id,),
+    ).fetchone()
+    if row is None or row[6]:
+        return None
+    date, reply_to, edit_date, has_photo, is_service, captured_live, _ = row
+    return RawMessage(message_id, _dt(date), current_text(conn, message_id) or "", reply_to, _dt(edit_date),
+                      bool(has_photo), bool(is_service), bool(captured_live))
 
 
 def latest_parse(conn: sqlite3.Connection, message_id: int) -> ParseResult | None:
@@ -406,42 +469,102 @@ def open_signals(
     return found
 
 
-# --- review list -------------------------------------------------------------------------------
+# --- Gemini: messages waiting for it, and the user's examples --------------------------------------
+# (The `reviews` table holds answers from the old Review list; only labelled_messages still reads it.)
 
-def add_review(conn: sqlite3.Connection, message_id: int) -> None:
-    conn.execute("INSERT OR IGNORE INTO reviews (message_id) VALUES (?)", (message_id,))
-
-
-def next_review(conn: sqlite3.Connection) -> tuple[int, str] | None:
-    row = conn.execute(
-        "SELECT r.message_id FROM reviews r JOIN messages m ON m.id = r.message_id"
-        " WHERE r.label IS NULL ORDER BY m.date, m.id LIMIT 1"
-    ).fetchone()
-    if row is None:
-        return None
-    return row[0], current_text(conn, row[0]) or ""
-
-
-def label_review(conn: sqlite3.Connection, message_id: int, label: str) -> None:
-    if label not in LABELS:
-        raise ValueError(f"label must be one of {LABELS}, got {label!r}")
+def queue_for_ai(conn: sqlite3.Connection, message_id: int, version: int, error: str, at: datetime) -> None:
+    """The rules couldn't read this version and Gemini couldn't answer yet: it waits, and is asked again later."""
     conn.execute(
-        "INSERT INTO reviews (message_id, label, labelled_at) VALUES (?, ?, ?)"
-        " ON CONFLICT (message_id) DO UPDATE SET label = excluded.label, labelled_at = excluded.labelled_at",
-        (message_id, label, _iso(_now())),
+        "INSERT INTO ai_queue (message_id, version, added_at, tried_at, attempts, last_error) VALUES (?, ?, ?, ?, 1, ?)"
+        " ON CONFLICT (message_id) DO UPDATE SET version = excluded.version, tried_at = excluded.tried_at,"
+        " attempts = attempts + 1, last_error = excluded.last_error",
+        (message_id, version, _iso(at), _iso(at), error),
     )
 
 
-def pending_review_count(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) FROM reviews WHERE label IS NULL").fetchone()[0]
+def unqueue_ai(conn: sqlite3.Connection, message_id: int) -> None:
+    conn.execute("DELETE FROM ai_queue WHERE message_id = ?", (message_id,))
+
+
+def ai_queue(conn: sqlite3.Connection, limit: int = 50) -> list[tuple[int, int]]:
+    """(message id, version) waiting for Gemini, oldest message first."""
+    rows = conn.execute(
+        "SELECT q.message_id, q.version FROM ai_queue q JOIN messages m ON m.id = q.message_id"
+        " ORDER BY m.date, m.id LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [(mid, version) for mid, version in rows]
+
+
+def is_queued(conn: sqlite3.Connection, message_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM ai_queue WHERE message_id = ?", (message_id,)).fetchone() is not None
+
+
+def ai_waiting(conn: sqlite3.Connection) -> tuple[int, str | None]:
+    """How many messages wait for Gemini, and the reason from the latest try."""
+    count = conn.execute("SELECT COUNT(*) FROM ai_queue").fetchone()[0]
+    row = conn.execute("SELECT last_error FROM ai_queue ORDER BY tried_at DESC, message_id DESC LIMIT 1").fetchone()
+    return count, row[0] if row else None
+
+
+def needs_a_look(conn: sqlite3.Connection, since: datetime) -> list[int]:
+    """Messages since `since` that Gemini read but whose reading doesn't add up (an SL on the wrong side...)."""
+    rows = conn.execute(
+        "SELECT m.id FROM messages m JOIN parses p ON p.message_id = m.id"
+        " JOIN parse_sources s ON s.message_id = p.message_id AND s.version = p.version"
+        " WHERE p.kind = 'unreadable' AND s.source = 'ai' AND m.deleted_at IS NULL AND m.date >= ?"
+        " AND p.version = (SELECT MAX(version) FROM parses WHERE message_id = m.id)"
+        " ORDER BY m.date DESC, m.id DESC",
+        (_iso(since),),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def set_example(conn: sqlite3.Connection, message_id: int, on: bool, at: datetime) -> None:
+    """Use this message (with its current reading) as an example for Gemini, or stop using it."""
+    if on:
+        conn.execute("INSERT OR IGNORE INTO examples (message_id, added_at) VALUES (?, ?)", (message_id, _iso(at)))
+    else:
+        conn.execute("DELETE FROM examples WHERE message_id = ?", (message_id,))
+
+
+def is_example(conn: sqlite3.Connection, message_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM examples WHERE message_id = ?", (message_id,)).fetchone() is not None
+
+
+def example_readings(conn: sqlite3.Connection, limit: int = 20) -> list[tuple[str, ParseResult]]:
+    """The user's examples for Gemini, oldest first: (text, reading). One without a clear reading is skipped."""
+    rows = conn.execute(
+        "SELECT e.message_id FROM examples e JOIN messages m ON m.id = e.message_id"
+        " ORDER BY e.added_at DESC, e.message_id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    found = []
+    for (mid,) in reversed(rows):
+        reading = latest_parse(conn, mid)
+        if reading is not None and not isinstance(reading, Unreadable):
+            found.append((current_text(conn, mid) or "", reading))
+    return found
+
+
+_LABEL = {"signal": "signal", "followup": "followup", "ignored": "ignore"}
 
 
 def labelled_messages(conn: sqlite3.Connection) -> list[tuple[str, str]]:
-    rows = conn.execute(
-        "SELECT r.message_id, r.label FROM reviews r JOIN messages m ON m.id = r.message_id"
-        " WHERE r.label IS NOT NULL ORDER BY m.date, m.id"
+    """Readings the user checked (old Review answers, readings fixed by hand, examples), as (text, label)."""
+    labels: dict[int, str] = dict(conn.execute("SELECT message_id, label FROM reviews WHERE label IS NOT NULL").fetchall())
+    checked = conn.execute(
+        "SELECT p.message_id, p.kind FROM parses p LEFT JOIN parse_sources s"
+        " ON s.message_id = p.message_id AND s.version = p.version"
+        " WHERE p.version = (SELECT MAX(version) FROM parses WHERE message_id = p.message_id)"
+        " AND (s.source = 'manual' OR p.message_id IN (SELECT message_id FROM examples))"
     ).fetchall()
-    return [(current_text(conn, mid) or "", label) for mid, label in rows]
+    labels.update((mid, _LABEL[kind]) for mid, kind in checked if kind in _LABEL)
+    if not labels:
+        return []
+    marks = ",".join("?" * len(labels))
+    order = conn.execute(f"SELECT id FROM messages WHERE id IN ({marks}) ORDER BY date, id", list(labels)).fetchall()
+    return [(current_text(conn, mid) or "", labels[mid]) for (mid,) in order]
 
 
 # --- settings and alerts -----------------------------------------------------------------------
@@ -477,7 +600,7 @@ def stats(conn: sqlite3.Connection) -> dict[str, int | str | None]:
         "messages": messages,
         "signals": kinds.get("signal", 0),
         "followups": kinds.get("followup", 0),
-        "review_pending": pending_review_count(conn),
+        "ai_waiting": ai_waiting(conn)[0],
         "deleted": deleted,
         "last_message_at": last,
     }

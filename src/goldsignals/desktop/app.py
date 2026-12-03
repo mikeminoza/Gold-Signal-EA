@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import shutil
 import threading
@@ -24,9 +25,11 @@ from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop import single
-from goldsignals.desktop.setup import SetupFlow
+from goldsignals.desktop.setup import SetupFlow, update_env_file
 from goldsignals.desktop.startup import Startup
 from goldsignals.eadata import record_snapshot, update_outcomes
+from goldsignals.gemini import AiUnavailable, GeminiReader
+from goldsignals.models import Signal
 from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
 from goldsignals.service import live_db_path
@@ -36,6 +39,8 @@ from goldsignals.zoneea import (compile_with_metaeditor, ea_state, find_installs
 log = logging.getLogger(__name__)
 UI = Path(__file__).with_name("ui") / "index.html"
 EA_INSTALLS_TTL = 30.0  # seconds between looks for MT5 installs (the page asks for its state every 1.5 s)
+GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
+_GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,200}$")
 
 
 class Bridge:
@@ -54,8 +59,10 @@ class Bridge:
         ea_appdata: Path | None = None,
         compile_ea=None,
         fetch_ea=None,
+        gemini_post=None,
     ):
         self._config_path = Path(config_path)
+        self._gemini_post = gemini_post  # tests pass a stand-in, so nothing reaches Google
         # The GoldZoneSignals EA: MT5's folders live under %APPDATA% (its status file, its installs). Tests pass
         # their own folder, compiler and GitHub fetch, so they never read this PC's MT5, run MetaEditor or git pull.
         self._ea_appdata = Path(ea_appdata) if ea_appdata is not None else Path(
@@ -97,6 +104,7 @@ class Bridge:
         self._practice: Pipeline | None = None
         self._mode = "practice"
         self._select: int | None = None
+        self._show_message: int | None = None  # a "needs a look" notification was clicked: open Messages at it
         self._loop = asyncio.new_event_loop()  # Telegram setup keeps one client across calls, on one loop
         threading.Thread(target=self._loop.run_forever, daemon=True, name="gold-signals-setup").start()
         self._open(None)
@@ -119,7 +127,15 @@ class Bridge:
         try:
             return load_settings(self._config_path, self._config_path.parent / ".env")
         except ConfigError:  # not set up yet: practice mode still works
-            return Settings(api_id=0, api_hash="", bot_token="", group=None, data_dir=self._config_path.parent / "data")
+            return Settings(api_id=0, api_hash="", bot_token="", group=None, data_dir=self._config_path.parent / "data",
+                            env_path=self._config_path.parent / ".env")
+
+    def _gemini(self, settings: Settings) -> GeminiReader:
+        """Reads the messages the rules can't, with the key saved in .env (Settings › Gemini)."""
+        reader = GeminiReader.from_settings(settings)
+        if self._gemini_post is not None:
+            reader._post = self._gemini_post
+        return reader
 
     def _carry_over_settings(self, data_dir: Path) -> None:
         """Once: copy risk / balance / preferences set before app.db existed (they lived per database)."""
@@ -159,6 +175,7 @@ class Bridge:
             mode = mode or ("live" if ready else "practice")
             if mode == "live" and not ready:
                 mode = "practice"
+            ai = self._gemini(settings)
             with self._lock:  # no window call is using the old connection while it closes
                 if self._conn is not None:
                     self._conn.close()
@@ -167,15 +184,15 @@ class Bridge:
                 api = DesktopApi(self._conn, settings, status_source=self._status,
                                  settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
                                  market=lambda: self._price, mt5_status=lambda: self._mt5_status,
-                                 practice=(mode == "practice"))
+                                 practice=(mode == "practice"), ai=ai)
                 self._api, self._mode, self._practice, self._paused = api, mode, None, False
                 if mode == "practice":
                     self._practice = Pipeline(self._conn, settings, self._notifier(self._settings_conn, api),
-                                              settings_conn=self._settings_conn)
+                                              settings_conn=self._settings_conn, ai=ai)
             if mode == "live":
                 self._engine = self._engine_factory(live_serve(
                     settings, lambda conn: self._notifier(conn, api),
-                    db_path=self._db_path, settings_db=self._settings_db,
+                    db_path=self._db_path, settings_db=self._settings_db, ai=ai,
                 ))
                 self._engine.start()
 
@@ -233,6 +250,10 @@ class Bridge:
             message_id = row[0] if row and row[0] is not None else None
         if kind in ("sig", "fu", "edit", "del") and message_id is not None:
             self._select = message_id
+        if kind == "chk" and message_id is not None:
+            self._show_message = message_id
+        if kind == "aiwait":
+            self._show_message = 0  # the Messages list itself
         self._bring_to_front()
 
     def _poll_once(self) -> None:
@@ -325,21 +346,59 @@ class Bridge:
         with self._lock:
             last_backup = get_setting(self._settings_conn, "last_backup_at")
         s.update({"mode": self._mode, "setup": self._setup.status(), "select": self._select,
+                  "show_message": self._show_message,
                   "start_with_windows": self._startup.is_enabled(),
                   "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
         s["zone_ea"] = self._zone_ea()
         s["guide"] = self._guide(s)
         self._select = None
+        self._show_message = None
         return s
 
     def signal_detail(self, message_id):
         return self._api.signal_detail(message_id)
 
-    def reviews(self):
-        return self._api.reviews()
+    def messages(self, query="", kind="all", before_id=None):
+        return self._api.messages(str(query or ""), str(kind or "all"), before_id)
 
-    def answer_review(self, message_id, label):
-        return self._api.answer_review(message_id, label)
+    def message_detail(self, message_id):
+        return self._api.message_detail(message_id)
+
+    def save_reading(self, message_id, answer):
+        """Fix a message's reading by hand (Messages)."""
+        return self._api.save_reading(message_id, answer)
+
+    def ask_gemini(self, message_id):
+        """Ask Gemini about one message now (Messages)."""
+        return self._api.ask_ai(message_id)
+
+    def set_message_example(self, message_id, on):
+        """Use a message, with its reading, as an example for Gemini (Messages)."""
+        return self._api.set_example(message_id, bool(on))
+
+    def save_gemini_key(self, key):
+        """Save a Gemini API key in .env after a test question (a sample signal). A key Gemini rejects isn't saved;
+        one that can't be tested right now (no internet, its limit) is saved with a warning."""
+        key = str(key or "").strip()
+        if not _GEMINI_KEY_RE.match(key):
+            return {"ok": False, "error": "That doesn't look like a Gemini API key. Copy the whole key from Google AI Studio."}
+        settings = self._settings()
+        reader = GeminiReader(key, settings.gemini_model, **({"post": self._gemini_post} if self._gemini_post else {}))
+        try:
+            reading = reader.read_now(GEMINI_SAMPLE)
+        except AiUnavailable as e:
+            if "rejected the API key" in str(e):
+                return {"ok": False, "error": str(e).replace(": check it in Settings", "")}
+            note = f"Saved, but Gemini couldn't be tested just now: {e}"
+        else:
+            note = ("Saved. Gemini works: it read a sample signal correctly." if isinstance(reading, Signal)
+                    else "Saved. Gemini answered, but didn't read the sample signal as a signal; your examples help it.")
+        update_env_file(self._config_path.parent / ".env", {"GEMINI_API_KEY": key})
+        return {"ok": True, "note": note}
+
+    def remove_gemini_key(self):
+        update_env_file(self._config_path.parent / ".env", {"GEMINI_API_KEY": ""})
+        return {"ok": True}
 
     def set_risk(self, value):
         return self._api.set_risk(value)
@@ -464,6 +523,7 @@ class Bridge:
             "demo_order": demo_order,
             "start_with_windows": s["start_with_windows"],
             "backup_done": s["backup"]["last_at"] is not None,
+            "gemini_ready": s["gemini"]["configured"],
             "dismissed": dismissed,
             # "Phone alerts from the EA" (optional), ticked from the EA's status file where it can be
             "ea_installed": ea["installed"] or ea["seen"],  # seen running: installed some other way (by hand, portable)

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from conftest import T0
-from goldsignals.db import current_text, latest_parse, pending_alert_count, pending_review_count, set_setting
+from goldsignals.db import ai_waiting, current_text, is_queued, latest_parse, pending_alert_count, set_setting
 from goldsignals.pipeline import Pipeline
 from goldsignals.models import RawMessage, Signal
 
@@ -35,15 +35,16 @@ async def test_catchup_old_message_stored_silently(pipe, sent, conn):
     assert sent == [] and isinstance(latest_parse(conn, 1), Signal)
 
 
-async def test_unreadable_goes_to_review_with_buttons(pipe, sent, conn):
+async def test_unreadable_waits_for_gemini_when_it_isnt_set_up(pipe, sent, conn):
     await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"))
-    assert pending_review_count(conn) == 1
-    assert [b[1] for b in sent[0][1]] == ["rv:signal:5", "rv:followup:5", "rv:ignore:5"]
+    await pipe.on_message(RawMessage(6, T0, "sell gold below 2600 maybe"))
+    assert is_queued(conn, 5) and is_queued(conn, 6) and ai_waiting(conn)[1].startswith("Gemini isn't set up")
+    assert len(sent) == 1 and "waiting for Gemini" in sent[0][0] and sent[0][1] is None  # one notice, no buttons
 
 
-async def test_backfilled_unreadable_queued_without_prompt(pipe, sent, conn):
+async def test_backfilled_unreadable_queued_without_notice(pipe, sent, conn):
     await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"), alert=False)
-    assert pending_review_count(conn) == 1 and sent == []
+    assert is_queued(conn, 5) and sent == []
 
 
 async def test_followup_reply_alert_names_signal(pipe, sent):
@@ -125,11 +126,11 @@ async def test_failed_send_is_retried_not_lost(conn, settings):  # I1
 async def test_retry_keeps_alert_while_still_failing(conn, settings):  # I1
     flaky = FlakyNotifier(fail_times=2)
     pipe = Pipeline(conn, settings, flaky, now=lambda: T0)
-    await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"))
+    await pipe.on_message(RawMessage(5, T0, "buy gold above 2650 maybe"))  # "waiting for Gemini" (not set up)
     await pipe.retry_pending()
     assert pending_alert_count(conn) == 1
     await pipe.retry_pending()
-    assert pending_alert_count(conn) == 0 and flaky.sent[0][1] is not None  # buttons kept
+    assert pending_alert_count(conn) == 0 and "waiting for Gemini" in flaky.sent[0][0]
 
 
 async def test_signal_edited_into_cancel_alerts(pipe, sent):  # I7
@@ -138,17 +139,18 @@ async def test_signal_edited_into_cancel_alerts(pipe, sent):  # I7
     assert len(sent) == 2 and "CANCELLED" in sent[1][0] and "2645.00" in sent[1][0]
 
 
-async def test_signal_edited_into_unreadable_alerts_with_buttons(pipe, sent):  # I7
+async def test_signal_edited_into_unreadable_alerts(pipe, sent, conn):  # I7
     await pipe.on_message(RawMessage(1, T0, SIG))
     await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2655"), edit_date=T0))
-    assert len(sent) == 2 and [b[1] for b in sent[1][1]] == ["rv:signal:1", "rv:followup:1", "rv:ignore:1"]
+    assert "edited a signal" in sent[-1][0] and sent[-1][1] is None
+    assert is_queued(conn, 1)  # the edit waits for Gemini (not set up here)
 
 
 async def test_corrected_signal_after_unreadable_edit_is_relayed(pipe, sent):  # I7
     await pipe.on_message(RawMessage(1, T0, SIG))
     await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2655"), edit_date=T0))
     await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2638"), edit_date=T0))
-    assert len(sent) == 3 and "2640.00" in sent[2][0] and "2638.00" in sent[2][0]
+    assert "2640.00" in sent[-1][0] and "2638.00" in sent[-1][0]
 
 
 async def test_notifier_gets_alert_key(conn, settings):

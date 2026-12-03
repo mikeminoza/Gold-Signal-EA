@@ -22,3 +22,6 @@ catchup_alert_hours = 12
 
 # Save photos posted in the group.
 download_photos = true
+
+# Gemini reads the group messages the rules can't (the key goes in .env as GEMINI_API_KEY, or in the app's Settings).
+# gemini_model = "gemini-3.5-flash-lite"

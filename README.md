@@ -54,8 +54,11 @@ straight away, without any keys.
 - **Relays signals.** Each new signal reaches your bot within seconds, with entry, SL, TP and a lot size for your risk
   per trade. It warns you if even the smallest lot (0.01) is over your limit.
 - **Follow-ups.** "Move SL to BE", "TP1 hit", "close now" and similar arrive as updates to the signal they belong to.
-- **Asks when unsure.** A message with trading words that it can't read goes to a review list, and the bot asks you
-  what it is. Your answers become tests, so the reader keeps up with how the group writes.
+- **Gemini reads what the rules can't.** Its rules read the group's usual format. A recent message they can't read goes
+  to Google's **Gemini**, which says whether it's a signal, an update or not a trade, and reads its values. Gemini's
+  readings go through the same safety checks as the rules' (an SL on the wrong side, a price far from the others), and
+  one that doesn't add up sends you a "needs a look" alert instead of a signal. Messages older than 12 hours are never
+  sent automatically.
 - **No stale or double alerts.** After your PC was off, messages from the last 12 hours arrive marked "Late"; older
   ones are saved silently. Nothing is ever sent twice.
 
@@ -78,7 +81,7 @@ signal arrives; clicking it opens that signal.
   5. MT5 and a demo order (optional)
   6. Start with Windows
   7. backups
-  8. review questions
+  8. a free Gemini key, so it can read unclear messages
 
   Open it any time with the **Guide** button.
 - **First run: practice mode.** Paste any message into the Practice box as if the group had posted it, and see how
@@ -94,8 +97,24 @@ signal arrives; clicking it opens that signal.
 
   The app then switches to **Live** and reads the group in the background. It catches up on anything missed while it
   was closed (saved silently if older than 12 hours) and re-checks every 3 minutes.
-- **Review:** messages it couldn't read wait under **Review**. Answer Signal / Update / Not a trade, and the reader
-  learns the group's style.
+- **Messages:** every group message and how it was read: by the rules, by Gemini, or by you. Search them, filter them
+  (signals, updates, not a trade, needs a look, waiting for Gemini, couldn't read, examples), and open one to:
+  - **fix its reading by hand:** Signal / Update / Not a trade and its values. Saving sends no notification; a message
+    saved as a signal joins the signal list.
+  - **Ask Gemini** to read it. This also works for old messages, which are never sent automatically.
+  - **use it as an example for Gemini:** Gemini sees your examples (up to 20, with the readings you gave them) every
+    time it reads a message, so it learns the group's style.
+
+  A signal Gemini read says so, with a link to fix its reading.
+- **Gemini (free):** get a key at [Google AI Studio](https://aistudio.google.com/apikey) (sign in with a Google
+  account, click **Create API key**) and paste it in Settings › Gemini. Saving tests it on a sample signal first; the
+  key is kept in `.env` as `GEMINI_API_KEY`. The model is `gemini-3.5-flash-lite` (change it with `gemini_model` in
+  `config.toml`).
+  - Only messages the rules can't read are sent, with the message they reply to and your examples.
+  - On the free tier Google may use what's sent to improve its products, and its free daily limit changes from time to
+    time.
+  - If Gemini can't answer (no key, no internet, limit used up), those messages wait under Messages and are asked again
+    every 3 minutes. You get one notice about it at most every 6 hours.
 - **"I didn't take it":** on a signal you skipped, click it. The signal greys out with a **NOT TAKEN** label and leaves
   your active trades (no live price check, no Place button). It sends no notifications for its updates, and the EA data
   export marks it as not taken. **I took it after all** undoes it. A signal you placed from Gold Signals can't be marked
@@ -251,7 +270,7 @@ steps 1–4 below (API keys, the bot, `.env`, install). Then:
    The bot answers exactly as the real thing would.
 3. To test updates, reply to your own signal message with something like `Move SL to BE` or `TP1 hit`. To test edit
    alerts, edit your signal and change the SL.
-4. Commands work too: `/status`, `/risk 1`, `/balance 1000`, `/review`.
+4. Commands work too: `/status`, `/risk 1`, `/balance 1000`.
 
 Practice keeps its own database (`data/practice.db`), so nothing mixes with your real history. To start practice
 over, stop it and delete `data/practice.db`. **Stop practice (Ctrl+C) before starting `run`**, because both use the
@@ -266,7 +285,8 @@ You need Python 3.12 and this folder. All commands run from this folder.
 2. **Your bot:** in Telegram, message **@BotFather**, send `/newbot`, follow the steps, and copy the **token**. Then
    open your new bot and press **Start**. The bot can only message you after that.
 3. **Settings:**
-   - copy `.env.example` to `.env` and fill in the three values
+   - copy `.env.example` to `.env` and fill in the three Telegram values, plus `GEMINI_API_KEY` (free, from
+     <https://aistudio.google.com/apikey>) so it can read the messages its rules can't
    - copy `config.example.toml` to `config.toml`
    - `.env` holds secrets: never share it
 4. **Install:**
@@ -304,18 +324,17 @@ opens.
 
 | Command | What it does |
 |---|---|
-| `/status` | Messages saved, signals, updates, deletions, items to review, your risk and balance |
+| `/status` | Messages saved, signals, updates, deletions, messages waiting for Gemini, your risk and balance |
 | `/risk 1` | Risk per trade, as % of balance (0.1 to 5) |
 | `/balance 1000` | Account balance used for lot sizes (until MT5 is connected in Phase 2) |
-| `/review` | The next message it couldn't read, with buttons: Signal / Update / Not a trade |
 
 The bot ignores everyone except you.
 
 ## Other commands
 
 - `python -m goldsignals coverage`: how many messages the reader understands, and the ones it doesn't.
-- `python -m goldsignals export-labels`: saves your review answers into `tests/fixtures/labelled_messages.jsonl`, so
-  the tests check the reader against them.
+- `python -m goldsignals export-labels`: saves the readings you checked (fixed by hand or used as examples) into
+  `tests/fixtures/labelled_messages.jsonl`, so the tests check the reader against them.
 - `python -m goldsignals grade-group`: how the group's signals did against real gold prices, following the group's
   own instructions (its SL, TP1/TP2, and its "close half" / "close all" messages). It scores two ways of getting in:
   at the market when posted, and at their price. It also checks their "+X pips running" claims against the price.

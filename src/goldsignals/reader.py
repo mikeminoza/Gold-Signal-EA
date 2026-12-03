@@ -1,9 +1,9 @@
-"""Reads a group message: a signal, a follow-up, chatter, or something to ask the user about.
+"""Reads a group message: a signal, a follow-up, chatter, or something the rules can't read.
 
 Rules are deliberately strict. A message that looks like trading but doesn't match a rule (or
 fails a sanity check, or mixes a signal with an update, or negates an instruction) becomes
-Unreadable and goes to the review list, rather than being guessed. A wrong confident reading
-about real money is worse than a question.
+Unreadable and goes to Gemini (see gemini.py), rather than being guessed. A wrong confident
+reading about real money is worse than a second opinion.
 """
 
 from __future__ import annotations
@@ -100,21 +100,11 @@ def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
     first = float(m.group(4))
     second = float(m.group(5)) if m.group(5) else first
     low, high = min(first, second), max(first, second)
-    mid = (low + high) / 2
 
     sl_match = _SL_RE.search(rest)
     if sl_match is None:
         return Unreadable("signal has no SL")
     sl = float(sl_match.group(1))
-
-    if (high - low) / mid * 100 > MAX_RANGE_PCT:
-        return Unreadable(f"entry range {low:g}-{high:g} is too wide")
-    if direction is Direction.BUY and sl >= low:
-        return Unreadable("SL is not below the entry for a buy")
-    if direction is Direction.SELL and sl <= high:
-        return Unreadable("SL is not above the entry for a sell")
-    if max(abs(low - sl), abs(high - sl)) / mid * 100 > MAX_SL_PCT:
-        return Unreadable("SL is too far from the entry")
 
     tps: list[float] = []
     tp_open = False
@@ -123,13 +113,33 @@ def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
             tp_open = True
         else:
             tps.extend(float(p) for p in re.split(r"\s*[,/]\s*", tp.group("val")))
-    for tp in tps:
-        if (direction is Direction.BUY and tp <= high) or (direction is Direction.SELL and tp >= low):
-            return Unreadable(f"TP {tp:g} is on the wrong side of the entry")
-        if abs(tp - mid) / mid * 100 > MAX_TP_PCT:
-            return Unreadable(f"TP {tp:g} is too far from the entry")
 
-    return Signal(direction, low, high, sl, tuple(tps), tp_open, market=m.group("pending") is None)
+    signal = Signal(direction, low, high, sl, tuple(tps), tp_open, market=m.group("pending") is None)
+    problem = check_signal(signal)
+    return Unreadable(problem) if problem else signal
+
+
+def check_signal(s: Signal) -> str | None:
+    """Why a signal can't be right (a stop on the wrong side, a price far off), or None when it looks sane.
+    Every reading of a signal passes this: the rules', Gemini's and one typed in by hand."""
+    low, high, sl = s.entry_low, s.entry_high, s.sl
+    if low <= 0 or sl <= 0 or any(tp <= 0 for tp in s.tps):
+        return "a price is zero or below"
+    mid = (low + high) / 2
+    if (high - low) / mid * 100 > MAX_RANGE_PCT:
+        return f"entry range {low:g}-{high:g} is too wide"
+    if s.direction is Direction.BUY and sl >= low:
+        return "SL is not below the entry for a buy"
+    if s.direction is Direction.SELL and sl <= high:
+        return "SL is not above the entry for a sell"
+    if max(abs(low - sl), abs(high - sl)) / mid * 100 > MAX_SL_PCT:
+        return "SL is too far from the entry"
+    for tp in s.tps:
+        if (s.direction is Direction.BUY and tp <= high) or (s.direction is Direction.SELL and tp >= low):
+            return f"TP {tp:g} is on the wrong side of the entry"
+        if abs(tp - mid) / mid * 100 > MAX_TP_PCT:
+            return f"TP {tp:g} is too far from the entry"
+    return None
 
 
 def _parse_followup(text: str) -> FollowUp | Unreadable | None:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.db import connect
+from goldsignals.gemini import GeminiReader
 from goldsignals.report import coverage_report, export_labels
 from goldsignals.service import connected_user, live_db_path, photos_dir, read_group, user_client
 
@@ -86,7 +87,7 @@ async def cmd_backfill(settings: Settings) -> None:
     client = await _connected_user(settings)
     async with client:
         entity = await client.get_entity(group)
-        pipeline = Pipeline(conn, settings, _Silent())
+        pipeline = Pipeline(conn, settings, _Silent(), ai=GeminiReader.from_settings(settings))
         print("Downloading the group's history. This can take a while the first time; it's safe to stop and re-run.")
         count = await backfill(client, entity, conn, pipeline, photos_dir(settings))
     print(f"Saved {count} new messages.\n")
@@ -110,7 +111,7 @@ async def _run_once(settings: Settings) -> None:
         await bot.start(bot_token=settings.bot_token)
         owner_id = (await user.get_me()).id
         entity = await user.get_entity(group)
-        pipeline = Pipeline(conn, settings, BotNotifier(bot, owner_id))
+        pipeline = Pipeline(conn, settings, BotNotifier(bot, owner_id), ai=GeminiReader.from_settings(settings))
         register_bot(bot, owner_id, conn, settings)
 
         async def caught_up(count: int) -> None:
@@ -224,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("run", help="catch up, then relay new signals to your bot until stopped")
     sub.add_parser("practice", help="try the bot on your phone with made-up group messages (no login, no group)")
     sub.add_parser("coverage", help="how many messages the reader understands")
-    sub.add_parser("export-labels", help="save your review answers as reader tests")
+    sub.add_parser("export-labels", help="save the readings you checked (fixed by hand or examples) as reader tests")
     compare = sub.add_parser("ea-compare", help="compare the GoldZoneSignals EA's Strategy Tester run with the group")
     compare.add_argument("--log", help="the EA's log (default: Tester_GoldZoneSignals.csv in MT5's Common/Files folder)")
     compare.add_argument("--window", type=int, default=60, help="minutes apart that still count as a match (default 60)")

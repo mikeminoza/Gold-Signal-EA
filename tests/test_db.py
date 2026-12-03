@@ -4,24 +4,32 @@ import pytest
 
 from conftest import T0
 from goldsignals.db import (
-    add_review,
+    ai_queue,
+    ai_waiting,
     current_text,
+    example_readings,
     get_setting,
-    label_review,
+    is_example,
+    is_queued,
     labelled_messages,
     last_message_id,
     latest_parse,
     mark_alert_sent,
     mark_deleted,
-    next_review,
+    needs_a_look,
     open_signals,
-    pending_review_count,
+    parse_before,
+    parse_source,
+    queue_for_ai,
     save_link,
     save_message,
     save_parse,
     save_version,
+    set_example,
     set_setting,
     signal_at,
+    stored_message,
+    unqueue_ai,
 )
 from goldsignals.models import (
     Direction,
@@ -95,23 +103,67 @@ def test_open_signals_excludes_closed_and_old(conn):
     assert signal_at(conn, 3).closed is True
 
 
-def test_review_queue_flow(conn):
+def test_gemini_queue_flow(conn):
+    save_message(conn, RawMessage(6, T0 + timedelta(minutes=1), "sl moved?"))
     save_message(conn, RawMessage(5, T0, "buy maybe"))
-    save_message(conn, RawMessage(6, T0, "sl moved?"))
-    add_review(conn, 5)
-    add_review(conn, 6)
-    assert next_review(conn) == (5, "buy maybe")
-    label_review(conn, 5, "ignore")
-    assert pending_review_count(conn) == 1
-    assert next_review(conn) == (6, "sl moved?")
-    assert labelled_messages(conn) == [("buy maybe", "ignore")]
+    queue_for_ai(conn, 6, 0, "no internet", T0)
+    queue_for_ai(conn, 5, 0, "Gemini isn't set up", T0 + timedelta(minutes=1))
+    assert ai_queue(conn) == [(5, 0), (6, 0)]  # oldest message first
+    assert ai_waiting(conn) == (2, "Gemini isn't set up") and is_queued(conn, 5)  # the latest try's reason
+    queue_for_ai(conn, 6, 0, "no internet", T0 + timedelta(minutes=2))
+    assert ai_waiting(conn)[1] == "no internet"
+    queue_for_ai(conn, 5, 1, "limit used up", T0 + timedelta(minutes=3))  # an edit waits instead of the old version
+    assert ai_queue(conn)[0] == (5, 1) and ai_waiting(conn)[1] == "limit used up"
+    unqueue_ai(conn, 5)
+    unqueue_ai(conn, 6)
+    assert ai_waiting(conn) == (0, None) and not is_queued(conn, 5)
 
 
-def test_bad_label_rejected(conn):
-    save_message(conn, RawMessage(5, T0, "x"))
-    add_review(conn, 5)
+def test_parse_source_follows_the_latest_version(conn):
+    save_message(conn, RawMessage(5, T0, "buy maybe"))
+    save_parse(conn, 5, 0, Unreadable("no rule matched"))
+    assert parse_source(conn, 5) == "rules"
+    save_parse(conn, 5, 0, Ignored(), "ai")
+    assert parse_source(conn, 5) == "ai"
+    save_parse(conn, 5, 1, Ignored(), "manual")
+    assert parse_source(conn, 5) == "manual" and parse_before(conn, 5, 1) == Ignored()
+    save_parse(conn, 5, 1, Ignored())  # read by the rules again: no source row left behind
+    assert parse_source(conn, 5) == "rules"
     with pytest.raises(ValueError):
-        label_review(conn, 5, "maybe")
+        save_parse(conn, 5, 1, Ignored(), "guess")
+
+
+def test_needs_a_look_lists_gemini_readings_that_dont_add_up(conn):
+    save_message(conn, RawMessage(5, T0, "buy 4180 sl 4190"))
+    save_parse(conn, 5, 0, Unreadable("Gemini read a signal, but SL is not below the entry for a buy"), "ai")
+    save_message(conn, RawMessage(6, T0, "buy maybe"))
+    save_parse(conn, 6, 0, Unreadable("no rule matched"))  # the rules' own: old history, not flagged
+    assert needs_a_look(conn, T0 - timedelta(days=1)) == [5]
+    assert needs_a_look(conn, T0 + timedelta(minutes=1)) == []
+    save_parse(conn, 5, 0, BUY, "manual")  # fixed by hand
+    assert needs_a_look(conn, T0 - timedelta(days=1)) == []
+
+
+def test_examples_with_their_readings(conn):
+    save_message(conn, RawMessage(5, T0, "gold buy 2645-2650 sl 2640"))
+    save_parse(conn, 5, 0, BUY, "manual")
+    save_message(conn, RawMessage(6, T0, "hmm"))
+    save_parse(conn, 6, 0, Unreadable("no rule matched"))
+    set_example(conn, 5, True, T0)
+    set_example(conn, 6, True, T0)  # no clear reading: never shown to Gemini
+    assert is_example(conn, 5) and example_readings(conn) == [("gold buy 2645-2650 sl 2640", BUY)]
+    assert labelled_messages(conn) == [("gold buy 2645-2650 sl 2640", "signal")]
+    set_example(conn, 5, False, T0)
+    assert not is_example(conn, 5) and example_readings(conn) == []
+
+
+def test_stored_message_has_the_current_text(conn):
+    save_message(conn, RawMessage(5, T0, "buy maybe", reply_to=4))
+    save_version(conn, 5, "buy now", T0 + timedelta(minutes=1))
+    msg = stored_message(conn, 5)
+    assert (msg.text, msg.reply_to, msg.date) == ("buy now", 4, T0)
+    mark_deleted(conn, [5], T0)
+    assert stored_message(conn, 5) is None and stored_message(conn, 99) is None
 
 
 def test_mark_alert_sent_once(conn):

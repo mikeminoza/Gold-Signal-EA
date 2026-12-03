@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from conftest import T0
-from goldsignals.db import get_setting, latest_parse, pending_review_count
+from goldsignals.db import get_setting, is_queued, latest_parse
 from goldsignals.models import Signal
 from goldsignals.practice import OWNER_KEY, make_practice_handlers
 
@@ -118,18 +118,18 @@ async def test_commands_work_in_practice(conn, settings):
     assert "Signals: 1" in ev.responses[0][0]
 
 
-async def test_unreadable_then_button_labels_it(conn, settings):
+async def test_unreadable_waits_for_gemini_and_old_buttons_expire(conn, settings):
     bot = FakeBotClient()
     on_message, _, on_callback = handlers(conn, settings, bot)
     await start(on_message)
     await on_message(FakeEvent(111, "buy again if price comes back to 4160", mid=2))
-    assert pending_review_count(conn) == 1 and bot.sent[0][2] is not None
+    assert is_queued(conn, 2) and "waiting for Gemini" in bot.sent[0][1] and bot.sent[0][2] is None
     stranger = FakeEvent(999, "", data=b"rv:ignore:2")
     await on_callback(stranger)
-    assert pending_review_count(conn) == 1 and stranger.edits == []
+    assert stranger.edits == []
     ev = FakeEvent(111, "", data=b"rv:ignore:2")
     await on_callback(ev)
-    assert pending_review_count(conn) == 0 and "Not a trade" in ev.edits[0]
+    assert "expired" in ev.edits[0]
 
 
 async def test_edit_changing_sl_sends_edit_alert(conn, settings):

@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from goldsignals.config import Settings
-from goldsignals.db import connect, last_message_id
+from goldsignals.db import connect, is_queued, last_message_id
+from goldsignals.gemini import GeminiReader
 from goldsignals.models import FollowUp, Ignored, RawMessage, Signal, Unreadable
 from goldsignals.pipeline import Notifier, Pipeline
 from goldsignals.service import connected_user, live_db_path, photos_dir, read_group, require_group
@@ -96,7 +97,7 @@ class Engine(threading.Thread):
 
 
 def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], Notifier],
-               db_path: Path | None = None, settings_db: Path | None = None):
+               db_path: Path | None = None, settings_db: Path | None = None, ai: GeminiReader | None = None):
     """The real reader: the user's Telegram account and chosen group, into the group's own database."""
 
     async def serve(engine: Engine) -> None:
@@ -108,7 +109,7 @@ def live_serve(settings: Settings, notifier_for: Callable[[sqlite3.Connection], 
             entity = await user.get_entity(group)
             title = getattr(entity, "title", None) or str(group)
             engine.set_status("catching_up", "Catching up on the group…", group=title)
-            pipeline = Pipeline(conn, settings, notifier_for(settings_conn), settings_conn=settings_conn)
+            pipeline = Pipeline(conn, settings, notifier_for(settings_conn), settings_conn=settings_conn, ai=ai)
 
             async def caught_up(count: int) -> None:
                 log.info("desktop: caught up %d messages from %s", count, title)
@@ -146,7 +147,10 @@ async def watch_connection(user, engine: Engine, title: str, every: float = 5.0,
 async def practice_post(
     pipeline: Pipeline, conn: sqlite3.Connection, text: str, now: Callable[[], datetime] = lambda: datetime.now(UTC)
 ) -> str:
-    """Process `text` as if the group had just posted it. Returns signal, followup, ignored or unreadable."""
+    """Process `text` as if the group had just posted it. Returns signal, followup, ignored, unreadable (Gemini
+    read it but it doesn't add up) or waiting (the rules couldn't read it and Gemini couldn't answer)."""
     message_id = (last_message_id(conn) or 0) + 1
     result = await pipeline.on_message(RawMessage(message_id, now(), text, captured_live=True))
+    if isinstance(result, Unreadable) and is_queued(conn, message_id):
+        return "waiting"
     return _KIND.get(type(result), "ignored")

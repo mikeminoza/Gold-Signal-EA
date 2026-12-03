@@ -369,7 +369,7 @@ def test_guide_tracks_progress(tmp_path):
     g = b.state()["guide"]
     assert g == {"balance_set": False, "practice_tried": False, "keys_saved": False, "telegram_ready": False,
                  "mt5_ready": False, "demo_order": False, "start_with_windows": False, "backup_done": False,
-                 "dismissed": False, "ea_installed": False, "ea_push_ready": False, "ea_attached": False,
+                 "gemini_ready": False, "dismissed": False, "ea_installed": False, "ea_push_ready": False, "ea_attached": False,
                  "ea_push_arrived": False, "ea_auto": False}
     b.set_balance(1000)
     b.practice_post(GOLD)

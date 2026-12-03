@@ -52,3 +52,18 @@ def no_real_mt5(monkeypatch):
     import sys
 
     monkeypatch.setitem(sys.modules, "MetaTrader5", None)  # makes `import MetaTrader5` fail
+
+
+@pytest.fixture(autouse=True)
+def no_real_gemini(monkeypatch):
+    """Tests must never send anything to Google: no key from this PC's environment, and no network call."""
+    import goldsignals.gemini as gemini
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to reach Gemini: pass `post=` to GeminiReader")
+
+    monkeypatch.setattr(gemini, "_http_post", refuse)
+    monkeypatch.setattr(gemini.GeminiReader.__init__, "__defaults__",
+                        (gemini.DEFAULT_MODEL, refuse, gemini.TIMEOUT))

@@ -60,11 +60,28 @@ async def test_bring_to_front_only_when_enabled(conn, settings):
     assert front == [1]
 
 
-async def test_review_prompt_toast(conn, settings):
+async def test_waiting_for_gemini_toast(conn, settings):
     api, toaster, pipe = make(conn, settings)
     await pipe.on_message(RawMessage(5, T0, "buy again if price comes back to 2650"))
-    assert toaster.shown[0][0] == "❓ A message needs your answer"
+    assert toaster.shown[0][0] == "⏳ A message is waiting for Gemini"
+    assert toaster.shown[0][1][0].startswith("Gemini isn't set up")
     assert api.state()["signals"] == []
+
+
+async def test_needs_a_look_toast():
+    from goldsignals.alerts import format_check_alert
+    from goldsignals.desktop.notify import DesktopNotifier
+
+    class Toaster:
+        def __init__(self):
+            self.shown = []
+
+        def show(self, title, lines, on_click):
+            self.shown.append((title, lines))
+
+    toaster = Toaster()
+    await DesktopNotifier(toaster, None).send(format_check_alert("buy 4180\nsl 4190", "Gemini read a signal, but SL is wrong"), key="chk:5")
+    assert toaster.shown == [("❓ A group message needs a look", ["buy 4180", "Open Messages in Gold Signals to fix its reading"])]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")

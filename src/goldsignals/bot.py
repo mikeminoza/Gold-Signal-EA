@@ -1,4 +1,4 @@
-"""The user's private bot: sends alerts, takes commands, records review answers.
+"""The user's private bot: sends alerts and takes commands.
 
 It serves one person: the owner, whose id is the logged-in user account's own id. Anyone else
 who finds the bot gets no reply and changes nothing.
@@ -14,9 +14,8 @@ from datetime import datetime
 
 from telethon import Button, events
 
-from goldsignals.alerts import REVIEW_BUTTONS, format_review_prompt, quote, review_buttons
 from goldsignals.config import Settings
-from goldsignals.db import current_text, label_review, next_review, pending_review_count, set_setting, stats
+from goldsignals.db import set_setting, stats
 from goldsignals.pipeline import current_balance, current_risk_pct
 
 log = logging.getLogger(__name__)
@@ -26,8 +25,9 @@ HELP = (
     "/status: what's been saved so far\n"
     "/risk <percent>: risk per trade, e.g. /risk 1\n"
     "/balance <amount>: account balance for lot sizes, e.g. /balance 1000\n"
-    "/review: messages I couldn't read, for you to label"
+    "Messages the rules can't read go to Gemini (set GEMINI_API_KEY in .env)."
 )
+EXPIRED = "That button has expired: Gemini reads the messages the rules can't now."
 
 
 @dataclass(frozen=True)
@@ -42,14 +42,14 @@ def _status(conn: sqlite3.Connection, settings: Settings) -> str:
     last_text = datetime.fromisoformat(last).strftime("%d %b %H:%M UTC") if last else "none yet"
     balance = current_balance(conn, settings)
     balance_text = f"${balance:,.2f}" if balance is not None else "not set (send /balance <amount>)"
-    review = f"{s['review_pending']} to review (send /review)" if s["review_pending"] else "nothing to review"
+    waiting = f"{s['ai_waiting']} message(s)" if s["ai_waiting"] else "nothing"
     return "\n".join([
         "📊 Gold Signals",
         f"Messages saved: {s['messages']}",
         f"Signals: {s['signals']} · Updates: {s['followups']}",
         f"Deleted by the group: {s['deleted']}",
         f"Last message: {last_text}",
-        f"Review: {review}",
+        f"Waiting for Gemini: {waiting}",
         f"Risk per trade: {current_risk_pct(conn, settings)}% · Balance: {balance_text}",
     ])
 
@@ -83,29 +83,12 @@ def handle_command(text: str, conn: sqlite3.Connection, settings: Settings) -> R
         set_setting(conn, "balance", str(value))
         return Reply(f"Balance set to ${value:,.2f}.")
 
-    if command == "/review":
-        item = next_review(conn)
-        if item is None:
-            return Reply("Nothing to review. 👍")
-        message_id, message_text = item
-        return Reply(format_review_prompt(message_text), review_buttons(message_id))
-
     return Reply(HELP)
 
 
 def handle_review_callback(data: str, conn: sqlite3.Connection) -> Reply:
-    try:
-        prefix, value, message_id_text = data.split(":")
-        message_id = int(message_id_text)
-        label = dict((v, lbl) for lbl, v in REVIEW_BUTTONS)[value]
-        if prefix != "rv":
-            raise ValueError(prefix)
-    except (ValueError, KeyError):
-        return Reply("That button has expired.")
-    label_review(conn, message_id, value)
-    text = current_text(conn, message_id) or ""
-    left = pending_review_count(conn)
-    return Reply(f"{quote(text)}\n\n✔️ Saved as '{label}'. {left} left to review.")
+    """A button from an old review question (the Review list is gone)."""
+    return Reply(EXPIRED)
 
 
 def make_handlers(owner_id: int, conn: sqlite3.Connection, settings: Settings):

@@ -14,13 +14,14 @@ let api = null;
 let S = null; // last state from Python
 let selected = null; // selected signal id
 const autoSelected = new Set(); // new signals already auto-opened once (never again)
-let sheet = null; // "review" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
+let sheet = null; // "messages" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
 let busy = false; // a setup / order call is running
 let lastListKey = "";
 let lastDetailKey = "";
-let lastReviewKey = "";
+let geminiNote = ""; // the result of saving the Gemini key, for Settings
+let geminiBusy = false;
 let fillResult = "";
 let takenNote = ""; // why "I didn't take it" / "I took it after all" was refused, for the selected signal
 let exportResult = null;
@@ -90,9 +91,12 @@ function itemHtml(s) {
 function renderLeft() {
   $("status").innerHTML = statusPill();
   $("practice").classList.toggle("hidden", S.mode !== "practice");
-  const n = S.reviews_pending;
-  $("review-banner").classList.toggle("hidden", n === 0);
-  $("review-banner-text").textContent = `${plural(n, "message")} to review`;
+  const g = S.gemini || {};
+  const n = (g.to_check || 0) + (g.waiting || 0);
+  $("messages-banner").classList.toggle("hidden", n === 0);
+  const look = g.to_check ? `${plural(g.to_check, "message")} ${g.to_check === 1 ? "needs" : "need"} a look` : "";
+  const wait = g.waiting ? (look ? `${g.waiting} waiting for Gemini` : `${plural(g.waiting, "message")} waiting for Gemini`) : "";
+  $("messages-banner-text").textContent = [look, wait].filter(Boolean).join(" · ");
   const t = S.today;
   $("today").innerHTML = `<div class="label">Today</div><div class="big num">${plural(t.signals, "signal")}</div>
     <div class="sub num">${plural(t.updates, "update")}${t.last_message_at ? ` · last message ${fmtTime(t.last_message_at)}` : ""}</div>`;
@@ -105,7 +109,7 @@ function renderLeft() {
   }
   const st = S.settings;
   $("settings-summary").textContent = `Risk ${pct(st.risk_pct)} · balance ${st.balance != null ? money(st.balance) : "not set"} · MT5 ${mt5Short()}`;
-  $("open-review").innerHTML = `Review${n ? `<span class="count">${n}</span>` : ""}`;
+  $("open-messages").innerHTML = `Messages${n ? `<span class="count">${n}</span>` : ""}`;
 }
 
 function mt5Short() {
@@ -168,6 +172,8 @@ function detailHtml(d) {
       ${late ? `<span class="pill grey">LATE · ${ago(d.posted_at)}</span>` : ""}
       <span class="subtitle num">Group signal · ${fmtTime(d.posted_at)} · ${d.market ? 'market order ("now")' : "pending order"}${d.edited ? " · edited" : ""}</span></div>
     <div class="hero num">${entryText(d)}</div>
+    ${d.source === "ai" ? `<div class="state-note">Read by <b>Gemini</b> (the rules couldn't read this one). Check it against what the group wrote. <a class="link" data-action="open-message" data-mid="${d.id}">Fix the reading ›</a></div>`
+      : d.source === "manual" ? `<div class="state-note">You typed in this reading. <a class="link" data-action="open-message" data-mid="${d.id}">Change it ›</a></div>` : ""}
     ${STATE_NOTE[d.status] ? `<div class="state-note">${STATE_NOTE[d.status]}</div>` : ""}
     ${priceBar(d)}
     <div class="copygrid num">
@@ -217,10 +223,9 @@ async function renderDetail(force = false) {
 
 function openSheet(name) {
   sheet = name;
-  lastReviewKey = "";
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", name === "ea-guide");
-  if (name === "review") renderReview();
+  $("sheet").classList.toggle("wide", name === "ea-guide" || name === "messages");
+  if (name === "messages") renderMessages();
   if (name === "settings") renderSettings();
   if (name === "setup") {
     const st = S.setup;
@@ -242,25 +247,198 @@ function closeSheet() {
 }
 const head = (title) => `<div class="row"><h2>${title}</h2><button class="close" data-action="close">✕</button></div>`;
 
-async function renderReview() {
-  const r = await api.reviews();
-  const key = JSON.stringify(r);
-  if (key === lastReviewKey) return;
-  lastReviewKey = key;
-  const pending = r.pending.map((x) => `<div class="rv">
-      <div class="row"><span class="pill grey">GROUP MESSAGE</span><span class="time num">${fmtTime(x.posted_at)}</span></div>
-      <div class="quote">${esc(x.text)}</div><span class="hint">What is it?</span>
-      <div class="btns"><button class="btn" data-answer="signal" data-id="${x.id}">Signal</button>
-        <button class="btn" data-answer="followup" data-id="${x.id}">Update</button>
-        <button class="btn" data-answer="ignore" data-id="${x.id}">Not a trade</button></div></div>`).join("");
-  const answered = r.answered.length
-    ? `<div class="sect" style="margin-top:6px">Answered</div><div class="setlist">${r.answered
-        .map((x) => `<div class="it"><span>“${esc(x.text.slice(0, 60))}${x.text.length > 60 ? "…" : ""}”</span><span class="v">${esc(x.label_name)}</span></div>`)
-        .join("")}</div>`
-    : "";
-  $("sheet").innerHTML = `${head("Review")}
-    <p>Messages the reader couldn't understand. Your answer teaches it.</p>
-    <div class="scroll">${pending || '<div class="empty">Nothing to review. 👍</div>'}${answered}</div>`;
+/* ---------- Messages: every group message, how it was read, fixing a reading, examples for Gemini ---------- */
+
+const MSG_FILTERS = [["all", "All"], ["signal", "Signals"], ["followup", "Updates"], ["ignored", "Not a trade"],
+  ["check", "Needs a look"], ["waiting", "Waiting for Gemini"], ["unreadable", "Couldn't read"], ["example", "Examples"]];
+const SOURCE_NAME = { rules: "the rules", ai: "Gemini", manual: "you" };
+const UPDATE_KINDS = [["tp_hit", "TP hit"], ["sl_hit", "SL hit"], ["close", "Close"], ["partial_close", "Close part"],
+  ["move_sl", "Move SL"], ["cancel", "Cancel"]];
+const msg = { query: "", kind: "all", items: [], more: false, open: null, draft: null, note: "", busy: "" };
+let msgSearchTimer = null;
+
+function msgPill(m) {
+  if (m.waiting) return '<span class="pill grey">WAITING FOR GEMINI</span>';
+  if (m.kind === "signal") return `<span class="pill ${m.summary.startsWith("SELL") ? "sell" : "buy"}">SIGNAL</span>`;
+  if (m.kind === "followup") return '<span class="pill grey">UPDATE</span>';
+  if (m.kind === "unreadable") return `<span class="pill ${m.source === "ai" ? "sell" : "grey"}">${m.source === "ai" ? "NEEDS A LOOK" : "COULDN'T READ"}</span>`;
+  return '<span class="pill grey">NOT A TRADE</span>';
+}
+
+function geminiLine() {
+  const g = S.gemini || {};
+  const waiting = g.waiting ? ` ${plural(g.waiting, "message")} ${g.waiting === 1 ? "is" : "are"} waiting.` : "";
+  if (!g.configured) return `<div class="state-note">Gemini isn't set up, so messages the rules can't read wait.${waiting} <a data-action="open-settings">Add your free key in Settings ›</a></div>`;
+  if (g.waiting) return `<div class="state-note">${esc(g.problem || "Gemini couldn't answer.")}${waiting} They're asked again every few minutes.</div>`;
+  return "";
+}
+
+async function loadMessages(more = false) {
+  const before = more && msg.items.length ? msg.items[msg.items.length - 1].id : null;
+  const r = await api.messages(msg.query, msg.kind, before);
+  msg.items = more ? msg.items.concat(r.items) : r.items;
+  msg.more = r.more;
+}
+
+async function openMessages(kind = null, messageId = null) {
+  if (kind) msg.kind = kind;
+  msg.open = null;
+  msg.note = "";
+  if (sheet !== "messages") openSheet("messages");
+  await loadMessages();
+  if (messageId) return openMessage(messageId);
+  renderMessages();
+}
+
+async function openMessage(id) {
+  const d = await api.message_detail(id);
+  if (!d) return renderMessages();
+  msg.open = d;
+  msg.draft = JSON.parse(JSON.stringify(d.reading || { kind: d.kind === "unreadable" ? "signal" : "not_trade",
+    direction: "buy", order: "market", entry_low: null, entry_high: null, sl: null, tps: [], tp_open: false,
+    update_kinds: [], new_sl: null, to_breakeven: false, tp_index: null, pips: null }));
+  if (msg.draft.direction === "none") msg.draft.direction = "buy";
+  if (msg.draft.order === "none") msg.draft.order = "market";
+  renderMessages();
+}
+
+function renderMessages() {
+  if (sheet !== "messages") return;
+  if (msg.open) return renderMessage();
+  const rows = msg.items.map((m) => `<button class="msg ${m.deleted ? "gone" : ""}" data-msg="${m.id}">
+      <div class="row"><span class="tags">${msgPill(m)}${m.example ? '<span class="pill grey">EXAMPLE</span>' : ""}${m.deleted ? '<span class="pill grey">DELETED</span>' : ""}</span>
+        <span class="time num">${fmtTime(m.posted_at)}</span></div>
+      <div class="msg-text">${esc(m.text)}</div>
+      <div class="msg-sum num">${esc(m.waiting ? "Waiting for Gemini" : m.summary)}${m.source !== "rules" && !m.waiting ? ` · read by ${SOURCE_NAME[m.source]}` : ""}</div>
+    </button>`).join("");
+  const empty = msg.query || msg.kind !== "all" ? "No messages match." : "No messages yet.";
+  $("sheet").innerHTML = `${head("Messages")}
+    <p>Every message from the group and how it was read. The rules read the group's usual format; <b>Gemini</b> reads the messages they can't. Open one to fix its reading or use it as an example for Gemini.</p>
+    ${geminiLine()}
+    <div class="msg-tools"><input id="msg-q" placeholder="Search the group's messages" value="${esc(msg.query)}">
+      <div class="filters">${MSG_FILTERS.map(([k, label]) => `<button class="chip ${msg.kind === k ? "on" : ""}" data-msg-filter="${k}">${label}</button>`).join("")}</div></div>
+    <div class="scroll">${rows || `<div class="empty">${empty}</div>`}
+      ${msg.more ? '<button class="btn" data-action="msg-more">Show older messages</button>' : ""}</div>`;
+}
+
+const numVal = (id) => { const el = $(id); if (!el) return null; const v = el.value.trim().replace(/,/g, ""); return v === "" ? null : Number(v); };
+
+function readDraft() {
+  const d = msg.draft;
+  if (!d || !$("msg-editor")) return;
+  if (d.kind === "signal") {
+    d.entry_low = numVal("rd-low");
+    d.entry_high = numVal("rd-high");
+    d.sl = numVal("rd-sl");
+    d.tps = ($("rd-tps").value || "").split(/[,\s;/]+/).map((x) => x.trim()).filter(Boolean);
+  }
+  if (d.kind === "update") {
+    d.new_sl = numVal("rd-new-sl");
+    d.tp_index = numVal("rd-tp-index");
+    d.pips = numVal("rd-pips");
+  }
+}
+
+function editorHtml() {
+  const d = msg.draft;
+  const seg = (attr, value, options) => `<span class="seg">${options.map(([v, label]) => `<button class="${value === v ? "on" : ""}" ${attr}="${v}">${label}</button>`).join("")}</span>`;
+  const field = (id, label, value, ph = "") => `<div class="field"><label for="${id}">${label}</label><input id="${id}" class="num" value="${value ?? ""}" placeholder="${ph}"></div>`;
+  let fields = "";
+  if (d.kind === "signal") {
+    fields = `<div class="form-row">${seg("data-rd-dir", d.direction, [["buy", "Buy"], ["sell", "Sell"]])}
+        ${seg("data-rd-order", d.order, [["market", "Now (market)"], ["limit", "Limit"], ["stop", "Stop"]])}</div>
+      <div class="form-grid">${field("rd-low", "Entry (low)", d.entry_low, "e.g. 4180")}${field("rd-high", "Entry (high)", d.entry_high, "same as low if one price")}
+        ${field("rd-sl", "Stop loss", d.sl)}${field("rd-tps", "Take profits", (d.tps || []).join(", "), "e.g. 4195, 4210")}</div>
+      <div class="setlist"><div class="it"><span>TP open (follow the group's updates)</span><button class="toggle ${d.tp_open ? "on" : ""}" data-action="rd-tp-open"></button></div></div>`;
+  } else if (d.kind === "update") {
+    const has = (k) => (d.update_kinds || []).includes(k);
+    fields = `<div class="kinds">${UPDATE_KINDS.map(([k, label]) => `<button class="chip ${has(k) ? "on" : ""}" data-rd-kind="${k}">${label}</button>`).join("")}</div>
+      ${has("move_sl") ? `<div class="form-row">${seg("data-rd-be", d.to_breakeven ? "be" : "price", [["price", "New SL at a price"], ["be", "To breakeven"]])}
+        ${d.to_breakeven ? "" : field("rd-new-sl", "New stop loss", d.new_sl)}</div>` : ""}
+      <div class="form-grid">${has("tp_hit") ? field("rd-tp-index", "Which TP (1, 2, 3…)", d.tp_index) : ""}${field("rd-pips", "Pips (if it says)", d.pips)}</div>`;
+  }
+  return `<div id="msg-editor" class="editor">
+      ${seg("data-rd-kind-main", d.kind, [["signal", "Signal"], ["update", "Update"], ["not_trade", "Not a trade"]])}
+      ${fields}</div>`;
+}
+
+function renderMessage() {
+  const m = msg.open;
+  const how = m.waiting ? `Waiting for Gemini: ${esc(m.waiting_reason || "")}`
+    : m.kind === "unreadable" ? `${m.source === "ai" ? "Gemini's reading doesn't add up" : "The rules couldn't read it"}: ${esc(m.reason)}.`
+    : `Read by ${SOURCE_NAME[m.source]} as <b>${esc(m.summary)}</b>${m.in_list ? " (it's in the signal list)" : ""}.`;
+  $("sheet").innerHTML = `<div class="row"><button class="chip" data-action="msg-back">‹ All messages</button><button class="close" data-action="close">✕</button></div>
+    <div class="scroll">
+      <div class="row"><span class="tags">${msgPill(m)}${m.example ? '<span class="pill grey">EXAMPLE</span>' : ""}</span><span class="time num">${fmtTime(m.posted_at)}${m.edited ? " · edited" : ""}</span></div>
+      <div class="quote">${esc(m.text)}</div>
+      ${m.reply_text ? `<div class="hint">In reply to:</div><div class="quote reply">${esc(m.reply_text)}</div>` : ""}
+      <div class="state-note">${how}</div>
+      ${m.deleted ? '<p class="hint">The group deleted this message, so its reading can\'t be changed.</p>' : `
+      <div class="sect">Its reading</div>
+      ${editorHtml()}
+      <div class="btns"><button class="btn primary" data-action="msg-save" ${msg.busy ? "disabled" : ""}>${msg.busy === "save" ? "Saving…" : "Save this reading"}</button>
+        <button class="btn" data-action="msg-ask" ${msg.busy ? "disabled" : ""}>${msg.busy === "ask" ? "Asking Gemini…" : "Ask Gemini"}</button></div>
+      <p class="hint">Saving doesn't send a notification. A message saved as a signal joins the signal list.</p>
+      <div class="setlist"><div class="it"><span>Use as an example for Gemini<span class="sub">Gemini sees this message and its saved reading every time it reads one, so it learns the group's style.</span></span>
+        <button class="toggle ${m.example ? "on" : ""}" data-action="msg-example"></button></div></div>`}
+      ${msg.note ? `<div class="hint note ${msg.noteBad ? "bad" : ""}">${esc(msg.note)}</div>` : ""}
+    </div>`;
+}
+
+async function messagesClick(t) {
+  if (t.dataset.msg) return openMessage(Number(t.dataset.msg));
+  if (t.dataset.msgFilter) { msg.kind = t.dataset.msgFilter; await loadMessages(); return renderMessages(); }
+  const d = msg.draft;
+  if (t.dataset.rdKindMain) { readDraft(); d.kind = t.dataset.rdKindMain; return renderMessage(); }
+  if (t.dataset.rdDir) { readDraft(); d.direction = t.dataset.rdDir; return renderMessage(); }
+  if (t.dataset.rdOrder) { readDraft(); d.order = t.dataset.rdOrder; return renderMessage(); }
+  if (t.dataset.rdBe) { readDraft(); d.to_breakeven = t.dataset.rdBe === "be"; return renderMessage(); }
+  if (t.dataset.rdKind) {
+    readDraft();
+    const k = t.dataset.rdKind;
+    d.update_kinds = d.update_kinds.includes(k) ? d.update_kinds.filter((x) => x !== k) : [...d.update_kinds, k];
+    return renderMessage();
+  }
+  switch (t.dataset.action) {
+    case "msg-back": msg.open = null; msg.note = ""; await loadMessages(); return renderMessages();
+    case "msg-more": await loadMessages(true); return renderMessages();
+    case "rd-tp-open": readDraft(); d.tp_open = !d.tp_open; return renderMessage();
+    case "msg-save": case "msg-ask": {
+      if (msg.busy) return;
+      readDraft();
+      msg.busy = t.dataset.action === "msg-save" ? "save" : "ask";
+      msg.note = "";
+      renderMessage();
+      let r;
+      try {
+        r = msg.busy === "save" ? await api.save_reading(msg.open.id, d) : await api.ask_gemini(msg.open.id);
+      } catch (err) {
+        r = { ok: false, error: String(err) };
+      }
+      const asked = msg.busy === "ask";
+      msg.busy = "";
+      if (r.ok) {
+        const id = msg.open.id;
+        await openMessage(id);
+        msg.note = asked ? `Gemini read it as: ${r.message.summary}.` : "Saved.";
+        msg.noteBad = false;
+        lastListKey = lastDetailKey = "";
+        await refresh();
+      } else {
+        msg.note = r.error;
+        msg.noteBad = true;
+      }
+      return renderMessage();
+    }
+    case "msg-example": {
+      const r = await api.set_message_example(msg.open.id, !msg.open.example);
+      if (r.ok) msg.open.example = r.example;
+      msg.note = r.ok ? (r.example ? "Gemini will see this message as an example." : "No longer an example.") : r.error;
+      msg.noteBad = !r.ok;
+      return renderMessage();
+    }
+  }
+  return false;
 }
 
 function renderSettings(error = "") {
@@ -300,6 +478,14 @@ function renderSettings(error = "") {
       <p class="hint">Your own EA: it pushes its signals to the MetaTrader 5 app on your phone, and its <b>Auto trade</b> button can trade them. Gold Signals only adds, updates or removes it and reads its status; it never opens MT5. Add and Update first get the newest version from GitHub.</p>
       <div class="btns" id="ea-buttons">${eaSettingsButtons()}</div>
       ${eaInstallNote ? `<div class="hint note">${esc(eaInstallNote)}</div>` : ""}
+      <div class="sect">Gemini (reads unclear messages)</div>
+      <div class="setlist num">
+        <div class="it"><span>Status</span><span class="v wrap">${geminiStatusText()}</span></div>
+        <div class="it"><span>API key</span><span class="inline-input"><input id="gemini-key" type="password" autocomplete="off" style="width:250px;text-align:left"
+          placeholder="${S.gemini && S.gemini.configured ? "saved (paste a new one to change it)" : "paste your key"}"><button class="chip" data-action="save-gemini-key" ${geminiBusy ? "disabled" : ""}>${geminiBusy ? "Testing…" : "Save"}</button>${S.gemini && S.gemini.configured ? '<button class="chip" data-action="remove-gemini-key">Remove</button>' : ""}</span></div>
+      </div>
+      <p class="hint">The rules read the group's usual signal format. Messages they can't read go to Gemini, which says whether each is a signal, an update or not a trade; its readings pass the same safety checks. Get a free key at <a data-url="${esc((S.gemini || {}).key_page || "https://aistudio.google.com/apikey")}">Google AI Studio</a>. Only those unclear messages are sent to Google (on the free tier, Google may use them to improve its products). The key stays in the .env file on this PC.</p>
+      ${geminiNote ? `<div class="hint note">${esc(geminiNote)}</div>` : ""}
       <div class="sect">New signals</div>
       <div class="setlist">
         <div class="it"><span>Bring the window to the front</span><button class="toggle ${st.bring_to_front ? "on" : ""}" data-action="toggle-front"></button></div>
@@ -426,9 +612,9 @@ function setupSteps() {
     { done: g.backup_done, title: "Backups",
       body: "Your signal history is copied to your backup folder (OneDrive) once a day, automatically.",
       actions: [["backup", "Back up now"]] },
-    { done: S.reviews_pending === 0, title: "Answer review questions",
-      body: "When the reader can't understand a group message, it asks you. Your answers teach it the group's style.",
-      actions: [["review", S.reviews_pending ? `Review ${plural(S.reviews_pending, "message")}` : "Open Review"]] },
+    { done: g.gemini_ready, title: "Let Gemini read unclear messages (free)",
+      body: `Gold Signals' rules read the group's usual signal format. For messages they can't read, it asks <b>Gemini</b>. Get a free API key at Google AI Studio (sign in with a Google account, click <b>Create API key</b>), then paste it in <b>Settings › Gemini</b>. Under <b>Messages</b> you can fix any reading by hand and pick messages as examples for Gemini.`,
+      actions: [["gemini-site", "Open Google AI Studio"], ["settings", "Open Settings"]] },
   ];
 }
 
@@ -558,7 +744,7 @@ async function guideAction(action) {
   if (action === "ea-arrived") await api.set_ea_push_arrived();
   if (action === "settings") return openSheet("settings");
   if (action === "setup") return openSheet("setup");
-  if (action === "review") return openSheet("review");
+  if (action === "gemini-site") return api.open_url((S.gemini || {}).key_page || "https://aistudio.google.com/apikey");
   if (action === "telegram-site") return api.open_url("https://my.telegram.org");
   if (action === "practice-mode") { await api.set_mode("practice"); selected = null; lastListKey = lastDetailKey = ""; }
   if (action === "sample" || action === "update") {
@@ -665,6 +851,12 @@ const eaInstalledText = () => {
 // Settings is drawn once (it has inputs being typed in), so the EA's lines and buttons are updated in place as it changes
 let lastSettingsEaKey = "";
 const settingsEaKey = () => JSON.stringify([eaStatusText(), eaInstalledText(), eaSettingsButtons()]);
+function geminiStatusText() {
+  const g = S.gemini || {};
+  if (!g.configured) return g.waiting ? `Not set up · ${plural(g.waiting, "message")} waiting` : "Not set up";
+  return `Set up · ${esc(g.model || "")}${g.waiting ? ` · ${plural(g.waiting, "message")} waiting` : ""}`;
+}
+
 function updateSettingsEa() {
   const key = settingsEaKey();
   if (key === lastSettingsEaKey || !$("ea-status-line")) return;
@@ -1014,10 +1206,7 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
-  if (t.dataset.answer) {
-    await api.answer_review(Number(t.dataset.id), t.dataset.answer);
-    return refresh();
-  }
+  if (sheet === "messages" && (await messagesClick(t)) !== false) return;
   if (t.dataset.url) return api.open_url(t.dataset.url);
   if (t.dataset.guide) return guideAction(t.dataset.guide);
   if (t.dataset.setup) return runSetupStep(t.dataset.setup);
@@ -1047,9 +1236,36 @@ document.addEventListener("click", async (e) => {
   }
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
-    case "open-review": case "review-banner": return openSheet("review");
+    case "open-messages": return openMessages();
+    case "messages-banner": return openMessages(S.gemini && S.gemini.to_check ? "check" : "waiting");
+    case "open-message": return openMessages(null, Number(t.dataset.mid));
+    case "save-gemini-key": {
+      if (geminiBusy) return;
+      const key = $("gemini-key").value.trim();
+      if (!key) { geminiNote = "Paste your key from Google AI Studio first."; return renderSettings(); }
+      geminiBusy = true;
+      geminiNote = "Testing the key with a sample signal…";
+      renderSettings();
+      let r;
+      try {
+        r = await api.save_gemini_key(key);
+      } catch (err) {
+        r = { ok: false, error: String(err) };
+      } finally {
+        geminiBusy = false;
+      }
+      geminiNote = r.ok ? r.note : r.error;
+      await refresh();
+      return renderSettings();
+    }
+    case "remove-gemini-key": {
+      await api.remove_gemini_key();
+      geminiNote = "Removed. Messages the rules can't read will wait until you add a key again.";
+      await refresh();
+      return renderSettings();
+    }
     case "open-guide": case "open-guide-link": return openSheet("guide");
-    case "open-settings": exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
+    case "open-settings": geminiNote = ""; exportResult = null; backupResult = ""; eaRemoveArmed = false; if (!eaInstalling) eaInstallNote = ""; return openSheet("settings");
     case "ea-guide": eaRemoveArmed = false; return openSheet("ea-guide");
     case "back-to-guide": return openSheet("guide");
     case "ea-install": return installZoneEa(showEaInstall);
@@ -1161,10 +1377,23 @@ document.addEventListener("keydown", (e) => {
     if (primary) primary.click();
   }
   if (e.key === "Enter" && e.target.id === "fill-price") document.querySelector('[data-action="fill"]').click();
+  if (e.key === "Enter" && e.target.id === "gemini-key") document.querySelector('[data-action="save-gemini-key"]').click();
   if (e.key === "Enter" && e.ctrlKey && e.target.id === "practice-text") sendPractice();
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "f1" && setupStep === "group") renderGroups(e.target.value);
+  if (e.target.id === "msg-q") {
+    msg.query = e.target.value;
+    clearTimeout(msgSearchTimer);
+    msgSearchTimer = setTimeout(async () => {
+      await loadMessages();
+      const box = $("msg-q");
+      const at = box ? box.selectionStart : null;
+      renderMessages();
+      const again = $("msg-q");
+      if (again) { again.focus(); if (at != null) again.setSelectionRange(at, at); }
+    }, 250);
+  }
   if (e.target.id === "order-lots") {
     orderLots = e.target.value;
     const b = $("confirm-order-btn");
@@ -1183,7 +1412,8 @@ const PRACTICE_RESULT = {
   signal: "Read as a signal ✓",
   followup: "Read as an update ✓",
   ignored: "Chatter: the app would stay quiet.",
-  unreadable: "Couldn't read it, so it's in Review now.",
+  unreadable: "Gemini read it, but its reading doesn't add up: it's under Messages to check.",
+  waiting: "The rules couldn't read it and Gemini couldn't answer, so it's waiting (see Messages).",
 };
 async function sendPractice() {
   const text = $("practice-text").value.trim();
@@ -1214,7 +1444,7 @@ async function refresh() {
   if (selected === null && S.signals.length) selected = S.signals[0].id;
   renderLeft();
   await renderDetail();
-  if (sheet === "review") renderReview();
+  if (S.show_message != null) openMessages(S.show_message ? null : "waiting", S.show_message || null); // a toast was clicked
   if (sheet === "guide") renderGuide();
   if (sheet === "ea-guide") renderEaGuide();
   if (sheet === "settings") updateSettingsEa();
@@ -1225,7 +1455,8 @@ async function start() {
   api = window.pywebview.api;
   await refresh();
   setInterval(refresh, 1500);
-  if (window.__openSheet) return openSheet(window.__openSheet); // dev previews
+  if (window.__openSheet === "messages") return openMessages(); // dev previews
+  if (window.__openSheet) return openSheet(window.__openSheet);
   const g = S.guide;
   if (g && !g.dismissed && (!g.balance_set || !g.telegram_ready)) openSheet("guide"); // first steps not done yet
 }

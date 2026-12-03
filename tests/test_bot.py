@@ -1,14 +1,6 @@
 from conftest import T0
 from goldsignals.bot import BotNotifier, handle_command, handle_review_callback, make_handlers
-from goldsignals.db import (
-    add_review,
-    get_setting,
-    labelled_messages,
-    pending_review_count,
-    save_message,
-    save_parse,
-    stats,
-)
+from goldsignals.db import get_setting, queue_for_ai, save_message, save_parse, stats
 from goldsignals.models import Direction, RawMessage, Signal, Unreadable
 
 BUY = Signal(Direction.BUY, 2645.0, 2650.0, 2640.0, (), True, True)
@@ -41,10 +33,10 @@ class FakeBotClient:
         self.sent.append((entity, text, buttons))
 
 
-def queue_review(conn, mid=5, text="buy gold above 2650 maybe"):
+def queue_for_gemini(conn, mid=5, text="buy gold above 2650 maybe"):
     save_message(conn, RawMessage(mid, T0, text))
     save_parse(conn, mid, 0, Unreadable("no rule matched"))
-    add_review(conn, mid)
+    queue_for_ai(conn, mid, 0, "Gemini isn't set up", T0)
 
 
 def test_risk_command_validates_and_saves(conn, settings):
@@ -68,9 +60,9 @@ def test_command_with_bot_username_suffix(conn, settings):
 def test_status_shows_counts(conn, settings):
     save_message(conn, RawMessage(1, T0, "signal"))
     save_parse(conn, 1, 0, BUY)
-    queue_review(conn)
+    queue_for_gemini(conn)
     text = handle_command("/status", conn, settings).text
-    assert "Messages saved: 2" in text and "1 to review" in text and "Signals: 1" in text
+    assert "Messages saved: 2" in text and "Waiting for Gemini: 1 message" in text and "Signals: 1" in text
 
 
 def test_stats_counts_latest_parse_only(conn):
@@ -82,29 +74,18 @@ def test_stats_counts_latest_parse_only(conn):
     assert s["last_message_at"].startswith("2026-11-30T08:00")
 
 
-def test_review_command_offers_buttons(conn, settings):
-    queue_review(conn)
+def test_review_command_is_gone(conn, settings):
     reply = handle_command("/review", conn, settings)
-    assert "buy gold above 2650 maybe" in reply.text
-    assert [b[1] for b in reply.buttons] == ["rv:signal:5", "rv:followup:5", "rv:ignore:5"]
-
-
-def test_review_command_when_empty(conn, settings):
-    assert "Nothing to review" in handle_command("/review", conn, settings).text
+    assert "/status" in reply.text and "/review" not in reply.text and reply.buttons is None
 
 
 def test_unknown_command_shows_help(conn, settings):
     assert "/status" in handle_command("/whatever", conn, settings).text
 
 
-def test_review_callback_labels(conn):
-    queue_review(conn)
-    reply = handle_review_callback("rv:ignore:5", conn)
-    assert labelled_messages(conn) == [("buy gold above 2650 maybe", "ignore")]
-    assert "Not a trade" in reply.text and "0 left" in reply.text
-
-
-def test_review_callback_bad_data(conn):
+def test_old_review_buttons_say_they_expired(conn):
+    queue_for_gemini(conn)
+    assert "expired" in handle_review_callback("rv:ignore:5", conn).text
     assert "expired" in handle_review_callback("rv:nonsense", conn).text
 
 
@@ -123,19 +104,17 @@ async def test_stranger_command_ignored(conn, settings):
 
 
 async def test_stranger_callback_ignored(conn, settings):
-    queue_review(conn)
     _, on_callback = make_handlers(111, conn, settings)
     ev = FakeEvent(sender_id=999, data=b"rv:ignore:5")
     await on_callback(ev)
-    assert pending_review_count(conn) == 1 and ev.edits == []
+    assert ev.edits == [] and not ev.answered
 
 
-async def test_owner_callback_labels_and_edits(conn, settings):
-    queue_review(conn)
+async def test_owner_callback_on_an_old_review_button(conn, settings):
     _, on_callback = make_handlers(111, conn, settings)
     ev = FakeEvent(sender_id=111, data=b"rv:signal:5")
     await on_callback(ev)
-    assert pending_review_count(conn) == 0 and "Signal" in ev.edits[0] and ev.answered
+    assert "expired" in ev.edits[0] and ev.answered
 
 
 async def test_notifier_sends_to_owner_with_buttons():
@@ -150,11 +129,6 @@ async def test_notifier_without_buttons():
     bot = FakeBotClient()
     await BotNotifier(bot, 111).send("hi")
     assert bot.sent[0][2] is None
-
-
-def test_review_callback_reply_fits_telegram_limit(conn):
-    queue_review(conn, mid=7, text="buy " + "x" * 5000)
-    assert len(handle_review_callback("rv:ignore:7", conn).text) < 4000
 
 
 def test_balance_rejects_infinity_and_nan(conn, settings):  # M1
