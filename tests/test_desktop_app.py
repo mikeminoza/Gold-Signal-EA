@@ -1,7 +1,10 @@
 import shutil
 from pathlib import Path
 
+from goldsignals import ealist
 from goldsignals.desktop.app import Bridge
+from goldsignals.eachoice import read_choice_file
+from goldsignals.zoneea import NO_MT5
 
 ROOT = Path(__file__).resolve().parents[1]
 SIG = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
@@ -684,7 +687,7 @@ def test_ea_choice_defaults_to_none_and_is_written(tmp_path):
     from goldsignals.eachoice import read_choice_file
 
     b, _ = bridge(tmp_path)
-    assert b.state()["ea_choice"] == {"use": "none", "label": "No EA", "file_error": None}
+    assert b.state()["ea_choice"] == {"use": "none", "label": "No EA", "file_error": None, "paused": False}
     b._choice_once()
     assert read_choice_file(tmp_path) is None  # no MT5 on this "PC": nothing written, no error
     (tmp_path / "MetaQuotes" / "Terminal" / "Common").mkdir(parents=True)
@@ -758,3 +761,143 @@ def test_an_old_ea_with_auto_trade_on_is_flagged_as_ignoring_the_switch(tmp_path
     an_hour_ago = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
     zone.write_bytes(EA_STATUS.format(now=an_hour_ago).replace("auto=0", "auto=1").encode())  # not running now
     assert b.state()["zone_ea"]["ignores_switch"] is False
+
+
+# --- The EA page: Use, Remove, Add and Update the setup ----------------------------------------------------------
+
+
+def live_bridge(tmp_path, group="-1001"):
+    make_ready(tmp_path, group)
+    experts = fake_mt5(tmp_path)
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    return b, experts
+
+
+def listed(b, group, name, entry="limit", exits="half"):
+    from datetime import UTC, datetime
+    from goldsignals.easetup import Setup
+    with b._lock:
+        ealist.put_group(b._settings_conn, ealist.new_group_row(group, name, datetime.now(UTC), Setup(entry, exits)))
+
+
+def row(b, key):
+    return next(r for r in b.state()["eas"]["rows"] if r["key"] == key)
+
+
+def test_use_a_groups_ea_reads_that_group_and_adds_the_copier(tmp_path):
+    b, experts = live_bridge(tmp_path)
+    listed(b, "-1002", "Other Group", "market", "all1")
+    r = b.use_ea("group", "-1002")
+    assert r == {"ok": True, "error": None, "added": True} and (experts / "GoldGroupCopier.ex5").is_file()
+    assert "1002" in b._db_path.name and read_choice_file(tmp_path) == "copier"
+    assert b.state()["eas"]["in_use"] == {"kind": "group", "group": "-1002", "name": "Other Group"}
+    b._feed_once()
+    assert head(tmp_path).endswith(",-1002,-1002,market,all1")
+
+
+def test_reading_another_group_pauses_the_ea_in_use_until_switch_back(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    listed(b, "-1001", "Gold VIP Signals")
+    b.use_ea("group", "-1001")
+    b.setup_choose_group(-1002)
+    assert row(b, "-1001")["state"] == "paused" and row(b, "-1001")["why"] == "Paused: the app is reading Group -1002"
+    b._feed_once()
+    assert head(tmp_path).endswith(",-1002,-1001,limit,half")
+    assert b.use_ea("group", "-1001")["ok"] and row(b, "-1001")["state"] == "in_use"  # Switch back
+
+
+def test_use_a_groups_ea_needs_telegram_and_changes_nothing(tmp_path):
+    fake_mt5(tmp_path)
+    b, _ = bridge(tmp_path, compile_ea=fake_compile)
+    listed(b, "-1002", "Other Group")
+    r = b.use_ea("group", "-1002")
+    assert r["ok"] is False and "Set up Telegram" in r["error"] and b.state()["eas"]["in_use"]["kind"] == "none"
+
+
+def test_use_from_practice_switches_to_live_and_reads_the_group(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    listed(b, "-1001", "Gold VIP Signals")
+    b.set_mode("practice")
+    assert b.use_ea("group", "-1001")["ok"] and b.state()["mode"] == "live"
+
+
+def test_use_goldzonesignals_then_none(tmp_path):
+    b, experts = live_bridge(tmp_path)
+    assert b.use_ea("zone")["added"] is True and (experts / "GoldZoneSignals.ex5").is_file()
+    assert read_choice_file(tmp_path) == "zone" and b.state()["ea_choice"]["label"] == "GoldZoneSignals"
+    assert b.use_ea("none")["ok"] and read_choice_file(tmp_path) == "none"
+
+
+def test_use_without_mt5_says_so_and_changes_nothing(tmp_path):
+    b, _ = bridge(tmp_path)
+    assert b.use_ea("zone") == {"ok": False, "error": NO_MT5, "added": False}
+    assert b.state()["eas"]["in_use"]["kind"] == "none"
+
+
+def test_use_while_an_ea_is_busy_says_wait(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    b._ea_installing.acquire()
+    r = b.use_ea("zone")
+    assert r["ok"] is False and "busy" in r["error"]
+
+
+def test_removing_the_ea_in_use_sets_none_and_the_last_group_takes_the_copier_out(tmp_path):
+    b, experts = live_bridge(tmp_path)
+    listed(b, "-1001", "A")
+    listed(b, "-1002", "B")
+    b.use_ea("group", "-1001")
+    assert b.remove_ea("group", "-1001")["removed_from_mt5"] is False and b.state()["eas"]["in_use"]["kind"] == "none"
+    assert (experts / "GoldGroupCopier.ex5").is_file()  # B's EA still needs it
+    assert b.remove_ea("group", "-1002")["removed_from_mt5"] is True and not (experts / "GoldGroupCopier.ex5").exists()
+
+
+def test_remove_goldzonesignals_takes_it_out_of_mt5_and_add_brings_the_row_back(tmp_path):
+    b, experts = live_bridge(tmp_path)
+    b.use_ea("zone")
+    assert b.remove_ea("zone")["ok"] and not (experts / "GoldZoneSignals.ex5").exists()
+    eas = b.state()["eas"]
+    assert eas["in_use"]["kind"] == "none" and eas["add"]["zone"] is True and all(r["kind"] != "zone" for r in eas["rows"])
+    assert b.add_ea("zone")["ok"] and b.state()["eas"]["rows"][-1]["kind"] == "zone"
+
+
+def test_add_for_the_read_group_needs_50_signals(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    assert b.add_ea("group") == {"ok": False, "error": "Needs 50 signals, has 0."}
+    assert b.state()["eas"]["add"]["group"] == {"group": "-1001", "name": "Group -1001", "signals": 0, "needed": 50, "ok": False}
+
+
+def test_add_and_update_save_what_was_worked_out(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from goldsignals.db import save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+
+    b, _ = live_bridge(tmp_path)
+    with b._lock:
+        for mid in range(1, 51):
+            save_message(b._conn, RawMessage(mid, datetime.now(UTC) - timedelta(hours=mid), "Gold buy now @ 98-100"))
+            save_parse(b._conn, mid, 0, Signal(Direction.BUY, 98.0, 100.0, 96.0, (), True, True))
+    found = {"setup": {"entry": "market", "exits": "all1"}, "ways": [], "signals": 50,
+             "check": {"verdict": "person", "score": 0, "checked": 9}, "worked_at": "2026-12-03T10:00:00+00:00", "warning": None}
+
+    class Now:  # stands in for SetupWorker: saves at once
+        def start(self, group, name, db_path, adding):
+            b._save_setup({"group": group, "name": name, "adding": adding, **found})
+            return {"ok": True}
+
+        def progress(self):
+            return {"group": None, "running": False, "progress": None, "error": None}
+
+    b._setups = Now()
+    assert b.add_ea("group")["ok"] and row(b, "-1001")["label"] == "at the market, all at 1x"
+    assert b.update_ea_setup("-1001")["ok"] and row(b, "-1001")["check"]["verdict"] == "person"
+    assert b.state()["eas"]["add"]["group"] is None
+
+
+def test_refusals_name_the_ea_and_update_needs_the_groups_database(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    assert b.use_ea("both") == {"ok": False, "error": "Unknown EA: both", "added": False}
+    assert "-1009" in b.use_ea("group", "-1009")["error"] and "-1009" in b.remove_ea("group", "-1009")["error"]
+    listed(b, "-1002", "Other Group")
+    r = b.update_ea_setup("-1002")  # never read on this PC: nothing to work it out from
+    assert r["ok"] is False and "Other Group" in r["error"] and not (tmp_path / "data" / "gold-1002.db").exists()
+    assert b.state()["eas"]["work"]["running"] is False

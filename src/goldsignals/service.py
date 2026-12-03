@@ -42,15 +42,21 @@ def require_group(settings: Settings) -> int | str:
     return settings.group
 
 
-def live_db_path(settings: Settings) -> Path:
-    """Each group gets its own database: Telegram numbers messages per group, so two groups can't share one."""
-    group = settings.group
+def db_path_for(data_dir: Path, group: int | str | None) -> Path:
+    """Each group gets its own database: Telegram numbers messages per group, so two groups can't share one. A group
+    given as text ("-1001", as the EA list keeps it) gets the same file as the number."""
+    data_dir = Path(data_dir)
     if group is None:
-        return settings.data_dir / "gold.db"
+        return data_dir / "gold.db"
     if isinstance(group, int):
-        return settings.data_dir / f"gold-{abs(group)}.db"
+        return data_dir / f"gold-{abs(group)}.db"
     safe = re.sub(r"[^A-Za-z0-9_]", "", str(group))
-    return settings.data_dir / f"gold-{safe}.db"
+    return data_dir / f"gold-{safe}.db"
+
+
+def live_db_path(settings: Settings) -> Path:
+    """The database of the group the app reads."""
+    return db_path_for(settings.data_dir, settings.group)
 
 
 def photos_dir(settings: Settings) -> Path | None:

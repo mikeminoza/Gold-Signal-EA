@@ -6,6 +6,7 @@ Run with `python -m goldsignals app` (or `Gold Signals.bat`, which hides the con
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -29,27 +30,34 @@ from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
+from goldsignals.desktop.eawork import SetupWorker
 from goldsignals.desktop.groupcheck import GroupCheck
 from goldsignals.desktop.results import Results
 from goldsignals.eachoice import CHOICES, ChoiceWriter
 from goldsignals.eachoice import DEFAULT as CHOICE_DEFAULT
 from goldsignals.eachoice import LABELS as CHOICE_LABELS
 from goldsignals.desktop import single
-from goldsignals.desktop.setup import SetupFlow, update_env_file
+from goldsignals.desktop.setup import SetupFlow, update_config_value, update_env_file
 from goldsignals.desktop.startup import Startup
 from goldsignals.easetup import Setup
 from goldsignals.eadata import record_snapshot, update_outcomes
 from goldsignals.gemini import AiUnavailable, GeminiReader
+from goldsignals.grader import count_signals
+from goldsignals.groupcheck import MIN_SIGNALS as ADD_NEEDS  # the setup worker's minimum too
 from goldsignals.models import Signal
 from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
-from goldsignals.service import live_db_path
-from goldsignals.zoneea import (compile_with_metaeditor, ea_state, find_installs, install_ea, read_status, remove_ea,
-                                status_summary, update_source)
+from goldsignals.service import db_path_for, live_db_path
+from goldsignals.zoneea import EA_NAME as ZONE_NAME
+from goldsignals.zoneea import compile_with_metaeditor, ea_state, find_installs, install_ea, read_status
+from goldsignals.zoneea import remove_ea as remove_ea_files
+from goldsignals.zoneea import status_summary, update_source
 
 log = logging.getLogger(__name__)
 UI = Path(__file__).with_name("ui") / "index.html"
 EA_INSTALLS_TTL = 30.0  # seconds between looks for MT5 installs (the page asks for its state every 1.5 s)
+EA_BUSY = "An EA is busy being added, updated or removed: wait for it to finish."
+SETUP_FIELDS = ("setup", "ways", "signals", "check", "worked_at", "warning")  # what a setup run saves in a group's row
 GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,200}$")
 
@@ -91,7 +99,9 @@ class Bridge:
         self._feed = FeedWriter(self._ea_appdata)
         self._copier_trades = CopierTrades(self._ea_appdata)
         self._choice = ChoiceWriter(self._ea_appdata)  # which EA may trade, written for both EAs to read
-        self._ea_installing = threading.Lock()  # one add, update or remove at a time (double clicks)
+        # One EA action at a time (Use, Remove, Add, Update the setup, the installs; double clicks): taken without
+        # waiting (`_alone`), and never while holding `_lock`, which is only taken inside it for moments
+        self._ea_installing = threading.Lock()
         self._ensure_config()
         self._toaster = toaster
         self._engine_factory = engine_factory
@@ -128,6 +138,8 @@ class Bridge:
         # Results: the group's signals replayed on real gold prices (tests pass a stand-in for the price feed)
         self._results = Results(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
                                 download=price_download)
+        # The EA page's Add and Update the setup: a group's old signals replayed four ways, in the background
+        self._setups = SetupWorker(lambda: data_dir / "prices" / "XAUUSD", self._save_setup, download=price_download)
         # The EA page: the GoldZoneSignals EA replayed on the same prices, next to the group's signals
         self._ea_results = EaResults(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
                                      download=price_download)
@@ -470,6 +482,232 @@ class Bridge:
         return (f"The copier EA has already placed this signal in MT5{ticket}. Placing it here too would trade it twice; "
                 "manage or close that trade in MT5.")
 
+    # --- the EA page: the list of EAs (ealist.py), the one in use, and adding them to MT5 ---------------------------
+    # Lock order: `_ea_installing` (taken without waiting, by `_alone`), then `_lifecycle` (`_open`), then `_lock`.
+    # `_lock` is only held for moments: never across GitHub, a compile, a switch of groups or a setup run.
+
+    def _alone(self, work: Callable[[], dict], busy: dict) -> dict:
+        """One EA action at a time: `busy` while another is running (a double click, or Use while an EA is added)."""
+        if not self._ea_installing.acquire(blocking=False):
+            return busy
+        try:
+            return work()
+        finally:
+            self._ea_installing.release()
+
+    def _install(self, name: str) -> dict:
+        """Add or update the EA `name` (the caller holds `_ea_installing`): the newest Gold Signals from GitHub first
+        (when this copy is a git clone), then the EA copied into every MT5 data folder on this PC and compiled there
+        (MetaEditor only, hidden: MT5 itself is never opened). `fetch` says what GitHub gave."""
+        what = "copier" if name == COPIER_NAME else "EA"
+        try:
+            try:
+                fetch = self._fetch_ea()
+            except Exception as e:  # GitHub is a bonus: the EA this copy has is installed anyway
+                log.exception("getting the newest %s from GitHub failed", name)
+                fetch = {"pulled": False, "note": f"Couldn't check GitHub for a newer {what} ({e}).", "app_changed": False}
+            result = install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea, name=name)
+            result["fetch"] = fetch
+            return result
+        except Exception as e:
+            log.exception("installing %s failed", name)
+            return {"ok": False, "results": [], "error": f"Couldn't install the {what}: {e}"}
+        finally:
+            self._mt5_installs(fresh=True)  # "Installed in MT5" is current when the page asks next
+
+    def _remove_files(self, name: str) -> dict:
+        """Delete the EA `name`'s files from every MT5 data folder on this PC (the caller holds `_ea_installing`). A
+        chart it's running on, its files in Common\\Files and MT5's global variables stay as they are."""
+        what = "copier" if name == COPIER_NAME else "EA"
+        try:
+            return remove_ea_files(self._mt5_installs(fresh=True), name=name)
+        except Exception as e:
+            log.exception("removing %s failed", name)
+            return {"ok": False, "results": [], "error": f"Couldn't remove the {what}: {e}"}
+        finally:
+            self._mt5_installs(fresh=True)
+
+    def _group_read(self) -> dict:
+        """The group the config names: {"group", "name", "live", "db_path"}. `live` while the app reads it (Live mode,
+        its database open; not halfway through switching groups). Its name is the reader's title once the reader
+        knows it, which also names its EA's row if that has no name yet, else "Group <id>"."""
+        settings = self._settings()
+        if settings.group is None:
+            return {"group": None, "name": None, "live": False, "db_path": None}
+        group, db_path = str(settings.group), db_path_for(settings.data_dir, settings.group)
+        title = self._status().get("group")  # before the check: a new reader only starts after the database changed
+        with self._lock:
+            live = self._mode == "live" and self._db_path == db_path
+            if live and title:
+                ealist.name_group(self._settings_conn, group, title)
+        return {"group": group, "name": (title if live else None) or f"Group {group}", "live": live, "db_path": db_path}
+
+    @staticmethod
+    def _row_name(row: dict, read: dict) -> str:
+        group = row.get("group")
+        return row.get("name") or (read["name"] if group == read["group"] else f"Group {group}")
+
+    def _eas(self) -> tuple[dict, dict]:
+        """state()'s "ea_choice" (the EA in use, for the footer) and "eas" (the EA page)."""
+        read = self._group_read()
+        with self._lock:
+            conn = self._settings_conn
+            items, use, choice, mode = ealist.rows(conn), ealist.in_use(conn), self._ea_choice(), self._mode
+            reading = read["live"] and mode == "live" and self._db_path == read["db_path"]
+            signals = count_signals(self._conn) if reading and ealist.find(conn, read["group"]) is None else None
+        rows, in_use, paused = [], {"kind": "none", "group": None, "name": CHOICE_LABELS["none"]}, False
+        for r in items:
+            state = ealist.row_state(r, use, read["group"], read["name"], mode)
+            if r.get("kind") == "zone":
+                rows.append({"kind": "zone", "key": "zone", "name": ZONE_NAME, **state})
+            elif r.get("kind") == "group":
+                group, name = r.get("group"), self._row_name(r, read)
+                setup = Setup.from_dict(r.get("setup") or {})
+                rows.append({"kind": "group", "key": group, "group": group, "name": name,
+                             **{k: r.get(k) for k in SETUP_FIELDS}, "label": setup.label if setup else None,
+                             **state, "is_read": group == read["group"]})
+                if use.kind == "group" and use.group == group:
+                    in_use, paused = {"kind": "group", "group": group, "name": name}, state["state"] == "paused"
+        if use.kind == "zone":
+            in_use = {"kind": "zone", "group": None, "name": ZONE_NAME}
+        label = in_use["name"] if in_use["kind"] != "none" else CHOICE_LABELS[choice]
+        add_group = None
+        if signals is not None:
+            add_group = {"group": read["group"], "name": read["name"], "signals": signals, "needed": ADD_NEEDS,
+                         "ok": signals >= ADD_NEEDS}
+        eas = {"rows": rows, "in_use": in_use,
+               "read": {"group": read["group"], "name": read["name"]} if reading else None,
+               "add": {"zone": not any(r.get("kind") == "zone" for r in items), "group": add_group},
+               "work": self._setups.progress(), "mode": mode}
+        return {"use": choice, "label": label, "file_error": self._choice.error, "paused": paused}, eas
+
+    def _use(self, kind: str, group: str | None) -> dict:
+        refuse = lambda error: {"ok": False, "error": error, "added": False}  # noqa: E731
+        if kind not in ("none", "zone", "group"):
+            return refuse(f"Unknown EA: {kind}")
+        with self._lock:
+            items = ealist.rows(self._settings_conn)
+        if kind == "zone" and not any(r.get("kind") == "zone" for r in items):
+            return refuse(f"{ZONE_NAME} isn't on the list: click Add {ZONE_NAME} first.")
+        if kind == "group" and not any(r.get("kind") == "group" and r.get("group") == group for r in items):
+            return refuse(f"There's no EA for Group {group} on the list.")
+        added = False
+        if kind == "group":
+            telegram = self._setup.status()
+            if not (telegram["has_keys"] and telegram["logged_in"]):
+                return refuse("Set up Telegram first (Settings › Set up Telegram), then click Use.")
+            self._mt5_installs(fresh=True)
+            if self._copier_state in ("none", "old"):  # copier 1.00 can't read the group's setup (format 2)
+                was = self._copier_state
+                r = self._install(COPIER_NAME)
+                if not r["ok"]:
+                    return refuse(r["error"])
+                added = was == "none"  # an update is reloaded on its chart by MT5: nothing to attach
+            if str(self._settings().group) != group or self._mode != "live":
+                self._switch_group(group)
+        elif kind == "zone":
+            self._mt5_installs(fresh=True)
+            if self._ea_state == "none":
+                r = self._install(ZONE_NAME)
+                if not r["ok"]:
+                    return refuse(r["error"])
+                added = True
+        with self._lock:
+            ealist.set_in_use(self._settings_conn, kind, group)
+        self._choice_once()
+        return {"ok": True, "error": None, "added": added}
+
+    def _switch_group(self, group: str) -> None:
+        """Read `group` in Live mode, as choosing it in setup does (Telegram is set up)."""
+        update_config_value(self._config_path, "group", json.dumps(group))  # "-1001" or an @username, as setup writes
+        self._read_live()
+
+    def _read_live(self) -> None:
+        self._run(self._setup.close())  # release the Telegram session file for the reader
+        self._open("live")
+
+    def _remove(self, kind: str, group: str | None) -> dict:
+        refuse = lambda error: {"ok": False, "error": error, "removed_from_mt5": False}  # noqa: E731
+        conn = self._settings_conn
+        if kind == "zone":
+            with self._lock:
+                if not any(r.get("kind") == "zone" for r in ealist.rows(conn)):
+                    return refuse(f"{ZONE_NAME} isn't on the list.")
+                if ealist.in_use(conn).kind == "zone":
+                    ealist.set_in_use(conn, "none")
+            self._choice_once()
+            self._mt5_installs(fresh=True)
+            in_mt5 = self._ea_state != "none"
+            if in_mt5:
+                r = self._remove_files(ZONE_NAME)
+                if not r["ok"]:
+                    return refuse(r["error"])  # the row stays: it's the only place to try again
+            with self._lock:
+                ealist.remove(conn, "zone")
+            return {"ok": True, "error": None, "removed_from_mt5": in_mt5}
+        if kind != "group":
+            return refuse(f"Unknown EA: {kind}")
+        with self._lock:
+            if not ealist.remove(conn, "group", group):  # sets none first when it's the EA in use
+                return refuse(f"There's no EA for Group {group} on the list.")
+            left = any(r.get("kind") == "group" for r in ealist.rows(conn))
+        self._choice_once()
+        if left:  # another group's EA still needs the copier
+            return {"ok": True, "error": None, "removed_from_mt5": False}
+        self._mt5_installs(fresh=True)
+        if self._copier_state == "none":
+            return {"ok": True, "error": None, "removed_from_mt5": False}
+        r = self._remove_files(COPIER_NAME)
+        return {"ok": True, "error": r["error"], "removed_from_mt5": bool(r["ok"])}
+
+    def _add(self, kind: str) -> dict:
+        if kind == "zone":
+            with self._lock:
+                added = ealist.add_zone(self._settings_conn, datetime.now(UTC))
+            return {"ok": True, "error": None} if added else {"ok": False, "error": f"{ZONE_NAME} is already on the list."}
+        if kind != "group":
+            return {"ok": False, "error": f"Unknown EA: {kind}"}
+        read = self._group_read()
+        with self._lock:
+            if not read["live"] or self._mode != "live" or self._db_path != read["db_path"]:
+                return {"ok": False, "error": "Switch to Live to add an EA for your group."}
+            row = ealist.find(self._settings_conn, read["group"])
+            if row is not None:
+                return {"ok": False, "error": f"{self._row_name(row, read)} already has an EA."}
+            signals, db_path = count_signals(self._conn), self._db_path
+        if signals < ADD_NEEDS:
+            return {"ok": False, "error": f"Needs {ADD_NEEDS} signals, has {signals}."}
+        r = self._setups.start(read["group"], read["name"], db_path, adding=True)  # under `_ea_installing`: one start
+        return {"ok": bool(r.get("ok")), "error": r.get("error")}
+
+    def _update_setup(self, group: str) -> dict:
+        read = self._group_read()
+        with self._lock:
+            row = ealist.find(self._settings_conn, group)
+        if row is None:
+            return {"ok": False, "error": f"There's no EA for Group {group} on the list."}
+        name = self._row_name(row, read)
+        db_path = db_path_for(self._settings().data_dir, group)
+        if not db_path.exists():  # connecting would make an empty one
+            return {"ok": False, "error": f"No messages from {name} are saved on this PC, so its setup can't be worked out."}
+        r = self._setups.start(group, name, db_path, adding=False)
+        return {"ok": bool(r.get("ok")), "error": r.get("error")}
+
+    def _save_setup(self, result: dict) -> None:
+        """SetupWorker's `save`, on its thread: adding puts the group's row on the list; updating changes a row still on
+        it (removed meanwhile: nothing is saved), keeping its name and when it was added."""
+        group = str(result["group"])
+        name = result.get("name")
+        if name == f"Group {group}":
+            name = None  # no title yet: named by the reader's title once it knows it
+        fields = {k: result.get(k) for k in SETUP_FIELDS}
+        with self._lock:
+            row = ealist.find(self._settings_conn, group)
+            if row is None and result.get("adding"):
+                row = ealist.new_group_row(group, name, datetime.now(UTC))
+            if row is not None:
+                ealist.put_group(self._settings_conn, {**row, **fields})
+
     # --- called by the page ------------------------------------------------------------------
 
     def state(self) -> dict:
@@ -483,8 +721,7 @@ class Bridge:
                   "backup": {"dir": str(folder) if folder else None, "last_at": last_backup, "error": self._backup_error}})
         s["zone_ea"] = self._zone_ea()
         s["copier"] = self._copier()
-        use = self._ea_choice()
-        s["ea_choice"] = {"use": use, "label": CHOICE_LABELS[use], "file_error": self._choice.error}
+        s["ea_choice"], s["eas"] = self._eas()
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None
@@ -653,75 +890,48 @@ class Bridge:
         return {"ok": True}
 
     def install_zone_ea(self):
-        """Add or update: get the newest Gold Signals from GitHub (when this copy is a git clone), then copy the
-        GoldZoneSignals EA into every MT5 data folder on this PC and compile it there (MetaEditor only, hidden: MT5
-        itself is never opened). `fetch` says what GitHub gave."""
-        if not self._ea_installing.acquire(blocking=False):
-            return {"ok": False, "results": [], "error": "The EA is busy being added, updated or removed: wait for it to finish."}
-        try:
-            try:
-                fetch = self._fetch_ea()
-            except Exception as e:  # GitHub is a bonus: the EA this copy has is installed anyway
-                log.exception("getting the newest EA from GitHub failed")
-                fetch = {"pulled": False, "note": f"Couldn't check GitHub for a newer EA ({e}).", "app_changed": False}
-            result = install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea)
-            result["fetch"] = fetch
-            return result
-        except Exception as e:
-            log.exception("installing the EA failed")
-            return {"ok": False, "results": [], "error": f"Couldn't install the EA: {e}"}
-        finally:
-            self._mt5_installs(fresh=True)  # "Installed in MT5" is current when the page asks next
-            self._ea_installing.release()
+        """The setup guide's "Install the EA": add or update GoldZoneSignals in MT5 (GitHub first; see `_install`)."""
+        return self._alone(lambda: self._install(ZONE_NAME), {"ok": False, "results": [], "error": EA_BUSY})
 
     def remove_zone_ea(self):
-        """Delete the GoldZoneSignals EA's files from every MT5 data folder on this PC. A chart it's running on, its
-        log and MT5's global variables stay as they are."""
-        if not self._ea_installing.acquire(blocking=False):
-            return {"ok": False, "results": [], "error": "The EA is busy being added, updated or removed: wait for it to finish."}
-        try:
-            return remove_ea(self._mt5_installs(fresh=True))
-        except Exception as e:
-            log.exception("removing the EA failed")
-            return {"ok": False, "results": [], "error": f"Couldn't remove the EA: {e}"}
-        finally:
-            self._mt5_installs(fresh=True)
-            self._ea_installing.release()
+        """Settings' old Remove (until the EA page replaces it): GoldZoneSignals' files out of MT5."""
+        return self._alone(lambda: self._remove_files(ZONE_NAME), {"ok": False, "results": [], "error": EA_BUSY})
 
     def install_copier_ea(self):
-        """Add or update the GoldGroupCopier EA: like install_zone_ea (the newest version from GitHub first, then
-        copied into every MT5 data folder on this PC and compiled there; MT5 itself is never opened)."""
-        if not self._ea_installing.acquire(blocking=False):
-            return {"ok": False, "results": [], "error": "An EA is busy being added, updated or removed: wait for it to finish."}
-        try:
-            try:
-                fetch = self._fetch_ea()
-            except Exception as e:  # GitHub is a bonus: the copier this copy has is installed anyway
-                log.exception("getting the newest copier from GitHub failed")
-                fetch = {"pulled": False, "note": f"Couldn't check GitHub for a newer copier ({e}).", "app_changed": False}
-            result = install_ea(self._mt5_installs(fresh=True), compile=self._compile_ea, name=COPIER_NAME)
-            result["fetch"] = fetch
-            return result
-        except Exception as e:
-            log.exception("installing the copier failed")
-            return {"ok": False, "results": [], "error": f"Couldn't install the copier: {e}"}
-        finally:
-            self._mt5_installs(fresh=True)
-            self._ea_installing.release()
+        """Settings' old Add / Update (until the EA page replaces it): GoldGroupCopier into MT5, GitHub first."""
+        return self._alone(lambda: self._install(COPIER_NAME), {"ok": False, "results": [], "error": EA_BUSY})
 
     def remove_copier_ea(self):
-        """Delete the GoldGroupCopier EA's files from every MT5 data folder on this PC. A chart it's running on, its
-        files in Common\\Files and MT5's global variables stay as they are; the app stops writing its signals."""
-        if not self._ea_installing.acquire(blocking=False):
-            return {"ok": False, "results": [], "error": "An EA is busy being added, updated or removed: wait for it to finish."}
-        try:
-            return remove_ea(self._mt5_installs(fresh=True), name=COPIER_NAME)
-        except Exception as e:
-            log.exception("removing the copier failed")
-            return {"ok": False, "results": [], "error": f"Couldn't remove the copier: {e}"}
-        finally:
-            self._mt5_installs(fresh=True)
-            self._ea_installing.release()
+        """Settings' old Remove (until the EA page replaces it): GoldGroupCopier's files out of MT5."""
+        return self._alone(lambda: self._remove_files(COPIER_NAME), {"ok": False, "results": [], "error": EA_BUSY})
+
+    def use_ea(self, kind, group=None):
+        """The EA page's Use: make one EA the only one that trades ("none": no EA trades). A group's EA needs Telegram
+        set up; the copier is added to MT5 first when it isn't there or is an older version, then the app reads that
+        group in Live mode. GoldZoneSignals is added to MT5 first when it isn't there. MT5 itself is never opened. An
+        install that fails changes nothing. `added`: the EA was just added to MT5 (it needs attaching to a chart)."""
+        kind, group = str(kind or ""), (str(group) if group not in (None, "") else None)
+        return self._alone(lambda: self._use(kind, group), {"ok": False, "error": EA_BUSY, "added": False})
+
+    def remove_ea(self, kind, group=None):
+        """The EA page's Remove: the row goes, and the EA in use becomes none first. GoldZoneSignals also leaves MT5
+        (its row stays when that fails: it's the place to try again). A group's EA forgets its setup; the copier
+        leaves MT5 with the last group's EA (`error` says so if that fails; the row is gone anyway)."""
+        kind, group = str(kind or ""), (str(group) if group not in (None, "") else None)
+        return self._alone(lambda: self._remove(kind, group), {"ok": False, "error": EA_BUSY, "removed_from_mt5": False})
+
+    def add_ea(self, kind):
+        """The EA page's Add. "zone": GoldZoneSignals back on the list. "group": an EA for the group the app reads in
+        Live mode, once it has 50 signals; its setup is worked out in the background (`state()["eas"]["work"]`), then
+        its row is added."""
+        kind = str(kind or "")
+        return self._alone(lambda: self._add(kind), {"ok": False, "error": EA_BUSY})
+
+    def update_ea_setup(self, group):
+        """The EA page's Update the setup: a listed group's setup worked out again, in the background, from that
+        group's own database (any listed group, not only the one the app reads)."""
+        group = str(group or "")
+        return self._alone(lambda: self._update_setup(group), {"ok": False, "error": EA_BUSY})
 
     def _guide(self, s: dict) -> dict:
         """Which steps of the setup guide are done."""
@@ -829,8 +1039,7 @@ class Bridge:
 
     def setup_choose_group(self, group_id):
         result = self._setup.choose_group(int(group_id))
-        self._run(self._setup.close())  # release the Telegram session file for the reader
-        self._open("live")
+        self._read_live()
         return result
 
     def setup_cancel(self):
