@@ -2,8 +2,9 @@
 //|                                     GoldGroupCopier/Groups.mqh   |
 //|  Which group's signals the copier may trade: the first line of   |
 //|  the app's signals file, the groups' keys, which waiting limits  |
-//|  stay. Pure: no trades, no files, no global variables, so the    |
-//|  checks script GoldGroupCopierChecks.mq5 can test it alone.      |
+//|  stay, the setup's levels and its market window. Pure: no        |
+//|  trades, no files, no global variables, so the checks script     |
+//|  GoldGroupCopierChecks.mq5 can test it alone.                    |
 //+------------------------------------------------------------------+
 // The app reads one Telegram group at a time, and the group whose EA is in use (on the app's EA page) may be another.
 // The first line of group_signals.csv names both (format 2), then the EA's setup:
@@ -15,6 +16,14 @@
 //                                                                         inputs are the setup
 // Telegram numbers messages per group, so two groups can both have a signal 812: the copier keeps each group's apart
 // by its key, GroupKey(group), the same as the app's copier.group_key.
+// The setup is the way the app's EA page replayed the group's old signals best (the app's easetup): the entry is
+// "limit" (a limit at their first price for an hour) or "market" (at the market, within MARKET_WITHIN_SECS of the
+// post); the exits are "half" (half closed and the SL moved to entry at 1x the risk, the rest at 2x) or "all1" (all
+// at 1x the risk). Each uses their SL and closes 24 hours after the post at the latest.
+
+// The setup's market entry only this long after the post (the app's "late"): later, it would be another trade than
+// the one the app replayed
+#define MARKET_WITHIN_SECS 300
 
 // The file's first line
 struct FeedHead
@@ -69,6 +78,44 @@ bool GroupSetupKnown(string entry, string exits)
 {
    return (entry == "limit" || entry == "market") && (exits == "half" || exits == "all1");
 }
+
+// The setup's words, as the app's EA page shows them (easetup.Setup.label): "at the market, all at 1x"
+string SetupWords(string entry, string exits)
+{
+   string e = entry, x = exits;   // one this copier doesn't know is shown as it was sent
+   if(entry == "limit")       e = "at their price";
+   else if(entry == "market") e = "at the market";
+   if(exits == "half")        x = "half at 1x, rest at 2x";
+   else if(exits == "all1")   x = "all at 1x";
+   return e + ", " + x;
+}
+
+// The levels of a trade in at `entry` with the SL `sl` (dir +1 buy, -1 sell), as the app's replay grades the exits:
+// "half" closes half at 1x the risk (`half`) and the rest at 2x (`tp`); "all1" closes all at 1x (`tp`), with no half
+// step (`half` 0). The risk is entry to SL. False when the SL isn't on the losing side or the exits aren't known.
+bool SetupLevels(int dir, double entry, double sl, string exits, double &half, double &tp)
+{
+   half = 0;
+   tp = 0;
+   double risk = (entry - sl) * dir;
+   if(dir == 0 || risk <= 0) return false;
+   if(exits == "half")
+   {
+      half = entry + dir * risk;
+      tp = entry + dir * 2 * risk;
+      return true;
+   }
+   if(exits == "all1")
+   {
+      tp = entry + dir * risk;
+      return true;
+   }
+   return false;
+}
+
+// Whether a signal posted at `postedUtc` is too late, at `nowUtc`, for the setup's market entry: more than
+// MARKET_WITHIN_SECS after the post
+bool MarketTooLate(datetime postedUtc, datetime nowUtc) { return nowUtc - postedUtc > MARKET_WITHIN_SECS; }
 
 // Whether the copier may place the file's signals. Format 1 always may: its inputs are the setup. Format 2 may only
 // when the group the app reads is the group whose EA is in use, with a setup this copier knows; else `why` says why.

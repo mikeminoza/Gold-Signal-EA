@@ -277,6 +277,21 @@ def test_the_copier_keeps_each_groups_signals_apart():
         assert "TERMINAL_CONNECTED" in body[:body.index("\n}")], fn
 
 
+def test_the_copier_trades_the_setup_the_app_sends():
+    from goldsignals.easetup import WAYS
+
+    groups = (MQL / "GoldGroupCopier" / "Groups.mqh").read_text(encoding="utf-8")
+    trade = (MQL / "GoldGroupCopier" / "Trade.mqh").read_text(encoding="utf-8")
+    panel = (MQL / "GoldGroupCopier" / "Panel.mqh").read_text(encoding="utf-8")
+    assert "#define MARKET_WITHIN_SECS 300" in groups
+    for way in WAYS:  # the panel's words are the page's words
+        entry_words, exits_words = way.label.split(", ", 1)
+        assert f'"{entry_words}' in groups and f'{exits_words}"' in groups
+    assert "SetupLevels(" in trade and "MarketTooLate(" in trade
+    assert "Gold Signals: the EA page" in panel and "Settings > Which EA trades" not in panel
+    assert '#property version   "1.10"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
+
+
 def test_the_copier_checks_use_the_apps_group_keys():
     checks = (MQL / "GoldGroupCopierChecks.mq5").read_text(encoding="utf-8")
     pairs = re.findall(r'GroupKey\("([^"]*)"\) == "([0-9A-F]{8})"', checks)

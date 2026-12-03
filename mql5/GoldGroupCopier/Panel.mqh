@@ -5,7 +5,8 @@
 //+------------------------------------------------------------------+
 // Adapted from GoldZoneSignals/Panel.mqh: the same look and button, with the copier's own lines.
 // Uses from the main file: g_tester, InpPush, InpRiskPct, InpMaxLot, InpFillMinutes, InpMaxTradesDay and UtcNow();
-// g_feed, g_feedWrittenUtc and g_feedMissing from Feed.mqh; from Trade.mqh AutoSwitchOn(), AutoSetOn(),
+// g_feed, g_feedHead, g_feedWrittenUtc and g_feedMissing from Feed.mqh; FeedHeadPlaces() and SetupWords() from
+// Groups.mqh; from Trade.mqh AutoSwitchOn(), AutoSetOn(),
 // AutoAlgoAllowed(), AutoToday(), AutoDailyStopHit(), AutoPendingCount(), AutoOpenCount(), AutoMoney(), AutoNum(),
 // g_autoLast and g_autoLastUtc; and AccountIsDemo() and AccountLabel() from Push.mqh.
 //
@@ -136,7 +137,7 @@ void PanelBuild(bool on)
 
    // Auto trade is ON but won't trade: the Gold Signals app chose another EA (or none), or MT5 won't let the EA trade
    if(on && !g_tester && !ChoiceAllows())
-      PanelAdd("Auto trade can't trade: " + ChoiceWhy(), PANEL_WARN, "Gold Signals: Settings > Which EA trades");
+      PanelAdd("Auto trade can't trade: " + ChoiceWhy(), PANEL_WARN, "Gold Signals: the EA page");
    else if(on && !AutoAlgoAllowed())
       PanelAdd(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)
                ? "Auto trade can't trade: \"Allow Algo Trading\" is off in the EA's settings"
@@ -171,6 +172,19 @@ void PanelBuild(bool on)
       else
          PanelAdd("Signals from the app: updated " + PanelAge(age) + " ago" + dot + inHour);
    }
+
+   // Copies: at the market, all at 1x. The setup of the group's EA in use, as the file sends it (format 2), or why
+   // nothing new is placed; under format 1 the inputs are the setup. Nothing before a file is read.
+   if(g_feedHead.format == 2)
+   {
+      string why;
+      if(FeedHeadPlaces(g_feedHead, why))
+         PanelAdd("Copies: " + SetupWords(g_feedHead.entry, g_feedHead.exits), PANEL_TEXT, "Gold Signals: the EA page");
+      else
+         PanelAdd("Paused: " + why, PANEL_WARN);
+   }
+   else if(g_feedHead.format == 1)
+      PanelAdd("Copies the inputs' way (Gold Signals sent no setup)");
 
    // Push to phone: on - risk 1% - max 0.10 lot
    string push = "on";

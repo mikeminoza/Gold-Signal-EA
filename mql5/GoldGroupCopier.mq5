@@ -1,28 +1,31 @@
 //+------------------------------------------------------------------+
 //|                                              GoldGroupCopier.mq5 |
 //|  Trades the Telegram group's own gold signals, as the Gold       |
-//|  Signals app reads them, the way they were tested: a limit at    |
-//|  the first price of the range for an hour, their SL, half closed |
-//|  and the SL moved to entry at 1x the risk, the rest at 2x or 24  |
-//|  hours after the post. Only while the chart's Auto trade is ON.  |
+//|  Signals app reads them, with the setup the app sends for the    |
+//|  group's EA: a limit at their first price for an hour, or at the |
+//|  market within 5 minutes of the post; their SL; half at 1x the   |
+//|  risk and the rest at 2x, or all at 1x; closed 24 hours after    |
+//|  the post at the latest. Only while the chart's Auto trade is ON.|
 //+------------------------------------------------------------------+
 #property copyright "mike"
-#property version   "1.00"
-#property description "Trades the Telegram group's XAUUSD signals as the Gold Signals app reads them, the tested way:"
-#property description "a limit at the first price of their range for an hour, their SL, half closed and the SL moved to"
-#property description "entry at 1x the risk, the rest at 2x the risk or 24 hours after the post. Needs the app running on"
-#property description "this PC. Trades only when the chart's Auto trade button is ON (OFF by default)."
+#property version   "1.10"
+#property description "Trades the Telegram group's XAUUSD signals as the Gold Signals app reads them, with the setup it"
+#property description "sends: a limit at their first price for an hour, or at the market within 5 minutes of the post;"
+#property description "their SL; half at 1x the risk and the rest at 2x, or all at 1x; closed 24 hours after the post at"
+#property description "the latest. Needs the app running on this PC. Trades only when Auto trade is ON (OFF by default)."
 
-// Why these exits: on the group's signals from May to Nov 2026, months the rules weren't fitted on, they won 55% for
-// +2,365 pips; the group's own exits ("TP: open", then "close half" and "close all" messages) lost 648 pips on the
-// same signals. The group's follow-up messages are ignored. The app writes the signals to
-// Common\Files\GoldSignals\group_signals.csv (Feed.mqh), with the group it reads and the group whose EA is in use
-// (Groups.mqh): the copier places only when they match; nothing here decides when to buy or sell.
+// The setup: the app's EA page replays the group's old signals the four ways above (two entries, two exits), ignoring
+// the group's TPs and follow-up messages, and the group's EA uses the way with the most pips. The app writes
+// the signals to Common\Files\GoldSignals\group_signals.csv (Feed.mqh), with the group it reads, the group whose EA is
+// in use and that EA's setup (Groups.mqh): the copier places only when the groups match, and trades each new signal
+// with the setup (Trade.mqh); its waiting limits and open trades keep the setup they were placed with. An app from
+// before the EA page sends no setup (format 1): then these inputs are the setup, as in copier 1.00. Nothing here
+// decides when to buy or sell.
 
 input group "The group's signals (from the Gold Signals app)"
 input int    InpFillMinutes   = 60;       // Delete a limit not filled this many minutes after the post
-input double InpHalfAtR       = 1.0;      // Close half and move the SL to entry at this many times the risk (0 = off)
-input double InpTargetR       = 2.0;      // TP at this many times the risk
+input double InpHalfAtR       = 1.0;      // No setup from the app: close half and the SL to entry at this many times the risk (0 = off)
+input double InpTargetR       = 2.0;      // No setup from the app: TP at this many times the risk
 input int    InpCloseHours    = 24;       // Close what's left this many hours after the post (0 = never)
 
 input group "Limits"
@@ -83,8 +86,9 @@ int OnInit()
    }
    else
       FeedRead();
-   PrintFormat("Gold Group Copier ready on %s: limits for %d min, half at %sx the risk, TP at %sx, close after %d h",
-               _Symbol, InpFillMinutes, AutoNum(InpHalfAtR), AutoNum(InpTargetR), InpCloseHours);
+   PrintFormat("Gold Group Copier ready on %s: limits for %d min, close after %d h, the setup Gold Signals sends (with "
+               "none: half at %sx the risk, TP at %sx)", _Symbol, InpFillMinutes, InpCloseHours, AutoNum(InpHalfAtR),
+               AutoNum(InpTargetR));
 
    if(!EventSetTimer(1))   // reads the app's file, places and manages trades, sends queued pushes
       PrintFormat("Couldn't start the 1-second timer (error %d): signals won't be placed", GetLastError());

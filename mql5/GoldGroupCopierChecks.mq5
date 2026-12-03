@@ -78,6 +78,24 @@ void OnStart()
    Check(GroupLegacyApplies(t, t + 1), "posted before the first format-2 read: 1.00's names count");
    Check(!GroupLegacyApplies(t + 1, t), "posted after the first format-2 read: 1.00's names don't count");
 
+   // SetupLevels: the app's grader's levels. Its signal A, in at 100 with the SL at 96, closes half at 104 and the
+   // rest at 108
+   double half, tp;
+   Check(SetupLevels(+1, 100.0, 96.0, "half", half, tp) && half == 104.0 && tp == 108.0, "half: half at 1x, the rest at 2x");
+   Check(SetupLevels(+1, 100.0, 96.0, "all1", half, tp) && half == 0 && tp == 104.0, "all1: all at 1x, no half step");
+   Check(SetupLevels(-1, 100.0, 104.0, "all1", half, tp) && half == 0 && tp == 96.0, "a sell's all1: all at 1x, below");
+   Check(SetupLevels(-1, 100.0, 104.0, "half", half, tp) && half == 96.0 && tp == 92.0, "a sell's half: half at 96, the rest at 92");
+   Check(!SetupLevels(+1, 100.0, 101.0, "half", half, tp), "a buy's SL above its entry has no levels");
+   Check(!SetupLevels(+1, 100.0, 96.0, "third", half, tp), "exits this copier doesn't know have no levels");
+
+   // MarketTooLate: at the market only within 5 minutes of the post
+   Check(!MarketTooLate(t, t + 300), "read 5 min after the post: at the market");
+   Check(MarketTooLate(t, t + 301), "read 5 min 1 s after the post: too late for the market");
+
+   // SetupWords: the app's words for the setup (easetup.Setup.label)
+   Check(SetupWords("market", "all1") == "at the market, all at 1x", "the words for market, all1");
+   Check(SetupWords("limit", "half") == "at their price, half at 1x, rest at 2x", "the words for limit, half");
+
    PrintFormat("GoldGroupCopier checks: %d passed, %d failed", g_passed, g_failed);
 }
 //+------------------------------------------------------------------+

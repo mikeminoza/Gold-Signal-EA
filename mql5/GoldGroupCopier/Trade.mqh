@@ -1,20 +1,24 @@
 //+------------------------------------------------------------------+
 //|                                      GoldGroupCopier/Trade.mqh   |
 //|  Auto trade: when the chart's Auto trade switch is ON, each      |
-//|  group signal from the app's file is placed the tested way: a    |
-//|  limit at the first price of its range for an hour, their SL, a  |
-//|  TP at 2x the risk, half closed and the SL to entry at 1x, the   |
-//|  rest closed 24 hours after the post. Every trade it opened is   |
-//|  managed to the end, ON or OFF, and across restarts.             |
+//|  group signal from the app's file is placed with the setup the   |
+//|  app sends: a limit at the first price of its range for an hour, |
+//|  or at the market within 5 minutes of the post; their SL; half   |
+//|  closed and the SL to entry at 1x the risk and the rest at 2x,   |
+//|  or all at 1x; what's left closed 24 hours after the post. Every |
+//|  trade it opened is managed to the end, ON or OFF, and across    |
+//|  restarts, with the setup it was placed with.                    |
 //+------------------------------------------------------------------+
 // Adapted from GoldZoneSignals/Trade.mqh: the same switch, limits, locks and restart handling, with GGC_ names. What
-// differs: the entry is a limit at the signal's own price, and each trade keeps its own levels (where half is closed,
-// when the rest is), saved when it's placed.
+// differs: the entry is a limit at the signal's own price (or at the market), and each trade keeps its own levels
+// (where half is closed, when the rest is), saved when it's placed. The setup is the file's (format 2, Groups.mqh's
+// SetupLevels and MarketTooLate); under format 1 the inputs are the setup (InpHalfAtR, InpTargetR), as in copier 1.00.
 //
 // Uses from the main file: the inputs, g_tester, UtcNow(), GmtOffset(), Px() and Pips(); g_feed, g_feedHead and
-// g_feedGroupKey from Feed.mqh; FeedHeadPlaces(), GroupKeepsLimit(), GroupKeyNum(), GroupKeyText() and
-// GroupLegacyApplies() from Groups.mqh; ChoiceRead(), ChoiceAllows(), ChoiceKnown() and ChoiceWhy() from Choice.mqh;
-// PushQueue(), AccountIsDemo() and AccountLabel() from Push.mqh; and RecordAdd() from Status.mqh.
+// g_feedGroupKey from Feed.mqh; FeedHeadPlaces(), GroupKeepsLimit(), GroupKeyNum(), GroupKeyText(),
+// GroupLegacyApplies(), SetupLevels() and MarketTooLate() from Groups.mqh; ChoiceRead(), ChoiceAllows(), ChoiceKnown()
+// and ChoiceWhy() from Choice.mqh; PushQueue(), AccountIsDemo() and AccountLabel() from Push.mqh; and RecordAdd() from
+// Status.mqh.
 //
 // Its state lives in MT5's global variables (F3), shared by every chart in this terminal. <acct> is the login and a
 // short hash of the server, so the same login at another broker never shares them. <ticket> is the ticket of the
@@ -28,7 +32,8 @@
 //   GGC_I_<acct>_<ticket>      the signal of that order
 //   GGC_G_<acct>_<ticket>      the signal's group: GroupKeyNum of its key (missing: not known)
 //   GGC_X_<acct>_<ticket>      when its limit is deleted if not filled, UTC: the post + InpFillMinutes
-//   GGC_L_<acct>_<ticket>      the price where half is closed and the SL moved to entry (0 = never)
+//   GGC_L_<acct>_<ticket>      the price where half is closed and the SL moved to entry (0 = never: the setup's
+//                              "all1", or InpHalfAtR 0; missing: not saved, so worked out from the inputs)
 //   GGC_E_<acct>_<ticket>      when what's left is closed, UTC: the post + InpCloseHours (0 = never)
 //   GGC_H_<acct>_<ticket>      the half step: 4 reached, 1 half closed, 2 not split, 3 done
 //   GGC_C_<acct>_<ticket>      the time close was pushed
@@ -94,14 +99,15 @@ public:
    }
 };
 
-// A signal's levels, the tested way
+// A signal's levels, with the setup (AutoPlanLevels)
 struct CopyPlan
 {
-   double first;   // the limit: the first price of the range (the top of a buy range, the bottom of a sell range)
+   double first;   // the entry: the limit, at the first price of the range (the top of a buy range, the bottom of a
+                   // sell range); or, for the setup's market entry, the price at the market (AutoPlace)
    double sl;      // their SL
    double risk;    // first to SL, $
-   double half;    // first + InpHalfAtR x the risk (0 = no half step)
-   double tp;      // first + InpTargetR x the risk
+   double half;    // where half is closed: first + 1x the risk ("half"), or InpHalfAtR x under format 1 (0 = no half step)
+   double tp;      // the TP: first + 2x the risk ("half"), 1x ("all1"), or InpTargetR x under format 1
 };
 
 // What this chart remembers about each EA trade during this session
@@ -794,7 +800,30 @@ bool AutoDailyStopHit()
 //+------------------------------------------------------------------+
 //| Placing a signal                                                 |
 //+------------------------------------------------------------------+
-// The signal's levels, or false with `why` when it can't be traded as written.
+// The half and TP levels of a trade in at p.first with the SL p.sl (p.risk between them, above 0): the exits of the
+// setup the file sends (format 2: Groups.mqh's SetupLevels, the app's replay); under format 1 the inputs'. False with
+// `why` when the setup's exits aren't known (AutoPlace's step 1 has already refused those).
+bool AutoPlanLevels(int dir, CopyPlan &p, string &why)
+{
+   if(g_feedHead.format != 2)   // the inputs are the setup, as in copier 1.00
+   {
+      p.half = InpHalfAtR > 0 ? AutoNormPrice(p.first + dir * p.risk * InpHalfAtR) : 0;
+      p.tp = AutoNormPrice(p.first + dir * p.risk * InpTargetR);
+      return true;
+   }
+   double half, tp;
+   if(!SetupLevels(dir, p.first, p.sl, g_feedHead.exits, half, tp))
+   {
+      why = "Gold Signals sent a setup this copier doesn't know: update the copier";
+      return false;
+   }
+   p.half = half > 0 ? AutoNormPrice(half) : 0;   // 0: no half step ("all1")
+   p.tp = AutoNormPrice(tp);
+   return true;
+}
+
+// The signal's levels, at its limit (the first price of its range), or false with `why` when it can't be traded as
+// written.
 bool AutoPlan(const FeedSignal &s, CopyPlan &p, string &why)
 {
    if(s.dir == 0) { why = "it isn't a buy or a sell"; return false; }
@@ -806,9 +835,17 @@ bool AutoPlan(const FeedSignal &s, CopyPlan &p, string &why)
       why = s.dir > 0 ? "its SL isn't below its entry" : "its SL isn't above its entry";
       return false;
    }
-   p.half = InpHalfAtR > 0 ? AutoNormPrice(p.first + s.dir * p.risk * InpHalfAtR) : 0;
-   p.tp = AutoNormPrice(p.first + s.dir * p.risk * InpTargetR);
-   return true;
+   return AutoPlanLevels(s.dir, p, why);
+}
+
+// The setup's market entry: the plan moved to `price` (the ask for a buy, the bid for a sell), with its levels and
+// its risk from there. False with `why` when the price is at or past the SL.
+bool AutoPlanAt(int dir, double price, CopyPlan &p, string &why)
+{
+   p.first = AutoNormPrice(price);
+   p.risk = (p.first - p.sl) * dir;
+   if(p.first <= 0 || p.risk <= 0) { why = "the price was already past the SL"; return false; }
+   return AutoPlanLevels(dir, p, why);
 }
 
 // The lot for a signal: InpRiskPct of the balance lost from the limit to the SL, worked out with the symbol's own
@@ -945,6 +982,16 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) { why = "Algo Trading is off in MT5 (the toolbar button)"; return PLACE_WAIT; }
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) { why = "\"Allow Algo Trading\" is off in the EA's settings"; return PLACE_WAIT; }
    if(!g_tester && !TerminalInfoInteger(TERMINAL_CONNECTED)) { why = "MT5 isn't connected to the broker"; return PLACE_WAIT; }
+   // The setup's market entry only within MARKET_WITHIN_SECS of the post: later it would be another trade than the one
+   // the app replayed, so it's skipped
+   bool setupMarket = g_feedHead.format == 2 && g_feedHead.entry == "market";
+   datetime now = UtcNow();
+   if(setupMarket && MarketTooLate(s.postedUtc, now))
+   {
+      long lateSecs = (long)(now - s.postedUtc);
+      why = StringFormat("read %d min after the post: too late to enter at the market (5 min at most)", (int)((lateSecs + 59) / 60));
+      return PLACE_SKIP;
+   }
    // 2. The signal can be traded, and the price isn't past its SL
    CopyPlan p;
    if(!AutoPlan(s, p, why)) return PLACE_SKIP;
@@ -952,9 +999,10 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    if(!SymbolInfoTick(_Symbol, t) || t.bid <= 0 || t.ask <= 0) { why = "no price from the broker"; return PLACE_WAIT; }
    int dir = s.dir;
    if(dir > 0 ? t.bid <= p.sl : t.ask >= p.sl) { why = "the price was already past the SL"; return PLACE_SKIP; }
-   // 3. At the market when the price is already at or past the limit, else the limit
-   bool market = dir > 0 ? t.ask <= p.first : t.bid >= p.first;
-   datetime now = UtcNow();
+   // 3. The setup's market entry: at the market now, its levels and lot from that price. Else (the setup's limit, or
+   // the inputs under format 1) at the market when the price is already at or past the limit, else the limit
+   bool market = setupMarket || (dir > 0 ? t.ask <= p.first : t.bid >= p.first);
+   if(setupMarket && !AutoPlanAt(dir, dir > 0 ? t.ask : t.bid, p, why)) return PLACE_SKIP;
    datetime until = s.postedUtc + InpFillMinutes * 60;
    if(market)
    {
@@ -1033,9 +1081,18 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    if(market)
    {
       double fill = g_trade.ResultPrice() > 0 ? g_trade.ResultPrice() : (dir > 0 ? t.ask : t.bid);
-      RecordAdd(s.id, "placed", ticket, lots, fill, StringFormat("%s at the market: the price was past the limit %s", side, Px(p.first)));
-      AutoPush(StringFormat("Signal %I64d: %s %s @%s at the market (past the limit %s), %s", s.id, side, AutoLots(lots), Px(fill),
-                            Px(p.first), levels));
+      if(setupMarket)
+      {
+         RecordAdd(s.id, "placed", ticket, lots, fill, StringFormat("%s at the market (the setup's entry)", side));
+         AutoPush(StringFormat("Signal %I64d: %s %s @%s at the market (the setup's entry), %s", s.id, side, AutoLots(lots),
+                               Px(fill), levels));
+      }
+      else
+      {
+         RecordAdd(s.id, "placed", ticket, lots, fill, StringFormat("%s at the market: the price was past the limit %s", side, Px(p.first)));
+         AutoPush(StringFormat("Signal %I64d: %s %s @%s at the market (past the limit %s), %s", s.id, side, AutoLots(lots), Px(fill),
+                               Px(p.first), levels));
+      }
       AutoSetLast(StringFormat("signal %I64d %s: filled at the market #%I64u", s.id, side, ticket));
    }
    else
@@ -1195,7 +1252,8 @@ int AutoHalfFlag(ulong pid)
    return h >= HALF_CLOSED && h <= HALF_REACHED ? h : HALF_REACHED;
 }
 
-// Where the selected position closes half: saved when it was placed, else the same share of the way to its TP.
+// Where the selected position closes half: saved when it was placed, with the setup it was placed with (a saved 0 is
+// no half step: "all1"). Only when nothing was saved, the inputs' share of the way to its TP.
 double AutoLevel(ulong pid)
 {
    string key = AutoTicketName("L", pid);
