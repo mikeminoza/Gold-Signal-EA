@@ -87,3 +87,22 @@ def test_fixed_exits_take_half_at_1r_and_the_rest_at_2r():
     msgs = [FollowUpMsg(START + 60, ("close",), 50.0, None)]  # ignored with fixed exits
     g = run(BUY_OPEN, shapes, style="limit", msgs=msgs, depth=1.0, exits="fixed_r")
     assert g.outcome == "TP2 hit" and g.result == pytest.approx(0.5 * 2 + 0.5 * 4)
+
+
+def test_open_fixed_gives_tp_open_signals_targets():
+    shapes = [(101, 101, 99, 99.5), (99.5, 99.6, 89.6, 91), (91, 95, 91, 94.5)]
+    g = run(BUY_OPEN, shapes, style="limit", depth=1.0, exits="open_fixed")
+    assert g.outcome == "TP2 hit" and g.result == pytest.approx(0.5 * 2 + 0.5 * 4)  # half at 1R (92), rest at 2R (94)
+
+
+def test_open_fixed_still_follows_their_close():
+    shapes = [(101, 101, 99, 99.5), (99.5, 99.6, 89.6, 91), (91, 95, 91, 94.5)]
+    close = [FollowUpMsg(START + 90, ("close",), None, None)]  # posted before the targets are reached
+    g = run(BUY_OPEN, shapes, style="limit", msgs=close, depth=1.0, exits="open_fixed")
+    assert g.outcome == "closed by their message" and g.result == pytest.approx(91 - 90)
+
+
+def test_open_fixed_leaves_signals_with_tps_alone():
+    shapes = [(100, 100.2, 99.9, 100.1), (100.1, 111, 100, 110.5), (110.5, 110.6, 99, 99.5)]
+    theirs, fixed = run(BUY_TPS, shapes), run(BUY_TPS, shapes, exits="open_fixed")
+    assert (fixed.outcome, fixed.result) == (theirs.outcome, theirs.result) == ("SL at entry after half", pytest.approx(0.5 * (110 - 100.3)))

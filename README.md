@@ -115,6 +115,20 @@ signal arrives; clicking it opens that signal.
     time.
   - If Gemini can't answer (no key, no internet, limit used up), those messages wait under Messages and are asked again
     every 3 minutes. You get one notice about it at most every 6 hours.
+- **Results:** how the group's signals did, replayed on real one-minute gold prices: the win rate, total pips, what
+  they'd have made at your risk per trade, the worst losing run, pips each month (a chart, or a table), how each signal
+  ended, and a check of the group's "+X pips running" messages against the price. Choose:
+  - the **period:** all, the last 3 months or the last 30 days
+  - the **entry:** at the market when posted (like the one-click order), or at their price (a limit at the near end of
+    their range, skipped if the price doesn't come there within an hour)
+  - **signals with no TP** ("TP: open"):
+    - **fixed targets** (recommended): half closes at 1× the risk (entry to SL) and the SL moves to entry; the rest
+      closes at 2× the risk. The group's "close" messages still count.
+    - **their messages only:** closed when the group says so, or after 24 hours if it never does.
+
+  The first time, it downloads the gold prices since the group's first signal from Dukascopy's free feed, which takes a
+  few minutes; they're kept in `data/prices/`, so after that it's quick. Click a signal to see its message. It uses a
+  $0.30 spread and follows each signal on its own, so your broker's fills will differ.
 - **"I didn't take it":** on a signal you skipped, click it. The signal greys out with a **NOT TAKEN** label and leaves
   your active trades (no live price check, no Place button). It sends no notifications for its updates, and the EA data
   export marks it as not taken. **I took it after all** undoes it. A signal you placed from Gold Signals can't be marked
@@ -130,7 +144,10 @@ logged in, it connects by itself:
 - **Live price check** on each signal: "✓ inside the entry range", "⚠ $3.40 past the entry range (late)", and how
   far price is from the SL.
 - **Place in MT5:** a confirm box shows the exact order and asks you to confirm it:
-  - the symbol, lot, SL and TP (TP1 when the group gives one; none when it only says "TP: Open")
+  - the symbol, lot, SL and TP: TP1 when the group gives one. For "TP: open" it sets a TP at 1× your risk (the
+    distance from your fill to the SL). On the group's history that did as well as the recommended targets under
+    Results, without anything having to move the SL afterwards. Turn it off in Settings › MetaTrader 5 to place these
+    with no TP and follow the group's messages.
   - the group's current SL: if it moved the SL (or to breakeven), the order uses that, and says so
   - your account, with a **DEMO / REAL** label
   - any warnings, such as a late entry, a REAL account, already placed, or over your risk limit

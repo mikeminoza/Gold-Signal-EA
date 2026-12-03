@@ -14,7 +14,7 @@ let api = null;
 let S = null; // last state from Python
 let selected = null; // selected signal id
 const autoSelected = new Set(); // new signals already auto-opened once (never again)
-let sheet = null; // "messages" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
+let sheet = null; // "messages" | "results" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
 let busy = false; // a setup / order call is running
@@ -224,8 +224,9 @@ async function renderDetail(force = false) {
 function openSheet(name) {
   sheet = name;
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", name === "ea-guide" || name === "messages");
+  $("sheet").classList.toggle("wide", name === "ea-guide" || name === "messages" || name === "results");
   if (name === "messages") renderMessages();
+  if (name === "results") renderResults();
   if (name === "settings") renderSettings();
   if (name === "setup") {
     const st = S.setup;
@@ -241,6 +242,8 @@ function closeSheet() {
   if (busy) return;
   if (sheet === "setup" && setupStep !== "done") api.setup_cancel();
   sheet = null;
+  msg.from = null;
+  clearTimeout(res.timer);
   $("overlay").classList.add("hidden");
   $("sheet").classList.remove("wide");
   $("sheet").innerHTML = "";
@@ -254,7 +257,7 @@ const MSG_FILTERS = [["all", "All"], ["signal", "Signals"], ["followup", "Update
 const SOURCE_NAME = { rules: "the rules", ai: "Gemini", manual: "you" };
 const UPDATE_KINDS = [["tp_hit", "TP hit"], ["sl_hit", "SL hit"], ["close", "Close"], ["partial_close", "Close part"],
   ["move_sl", "Move SL"], ["cancel", "Cancel"]];
-const msg = { query: "", kind: "all", items: [], more: false, open: null, draft: null, note: "", busy: "" };
+const msg = { query: "", kind: "all", items: [], more: false, open: null, draft: null, note: "", busy: "", from: null }; // from: "results"
 let msgSearchTimer = null;
 
 function msgPill(m) {
@@ -367,7 +370,9 @@ function renderMessage() {
   const how = m.waiting ? `Waiting for Gemini: ${esc(m.waiting_reason || "")}`
     : m.kind === "unreadable" ? `${m.source === "ai" ? "Gemini's reading doesn't add up" : "The rules couldn't read it"}: ${esc(m.reason)}.`
     : `Read by ${SOURCE_NAME[m.source]} as <b>${esc(m.summary)}</b>${m.in_list ? " (it's in the signal list)" : ""}.`;
-  $("sheet").innerHTML = `<div class="row"><button class="chip" data-action="msg-back">‹ All messages</button><button class="close" data-action="close">✕</button></div>
+  const back = msg.from === "results" ? '<button class="chip" data-action="msg-back-results">‹ Results</button>'
+    : '<button class="chip" data-action="msg-back">‹ All messages</button>';
+  $("sheet").innerHTML = `<div class="row">${back}<button class="close" data-action="close">✕</button></div>
     <div class="scroll">
       <div class="row"><span class="tags">${msgPill(m)}${m.example ? '<span class="pill grey">EXAMPLE</span>' : ""}</span><span class="time num">${fmtTime(m.posted_at)}${m.edited ? " · edited" : ""}</span></div>
       <div class="quote">${esc(m.text)}</div>
@@ -401,6 +406,7 @@ async function messagesClick(t) {
   }
   switch (t.dataset.action) {
     case "msg-back": msg.open = null; msg.note = ""; await loadMessages(); return renderMessages();
+    case "msg-back-results": msg.open = null; msg.note = ""; msg.from = null; return openResults();
     case "msg-more": await loadMessages(true); return renderMessages();
     case "rd-tp-open": readDraft(); d.tp_open = !d.tp_open; return renderMessage();
     case "msg-save": case "msg-ask": {
@@ -441,6 +447,225 @@ async function messagesClick(t) {
   return false;
 }
 
+/* ---------- Results: how the group's signals did, replayed on real gold prices ---------- */
+
+const RES_PERIODS = [["all", "All"], ["90", "Last 3 months"], ["30", "Last 30 days"]];
+const res = { period: "all", entry: "market", no_tp: "fixed", data: null, shown: 50, table: false, timer: null };
+const MINUS = "−";
+const signedNum = (n, digits = 0) => (n == null ? "—"
+  : `${n > 0 ? "+" : n < 0 ? MINUS : ""}${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`);
+const pips = (n) => `${signedNum(n)} pips`;
+const plTone = (n) => (n > 0 ? "pl-up" : n < 0 ? "pl-down" : "");
+const monthName = (m, withYear) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-US",
+  { month: "short", year: withYear ? "2-digit" : undefined, timeZone: "UTC" }).replace(" ", " ’");
+const dayText = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+const RES_ENTRY_HINT = {
+  market: "In at the market price the minute it's posted, like the app's one-click order.",
+  limit: "A limit order at the near end of their range. Skipped if the price doesn't come there within an hour.",
+};
+const RES_NOTP_HINT = {
+  fixed: "Half closes at 1× the risk (entry to SL) and the SL moves to entry; the rest closes at 2× the risk. The group's \"close\" messages still count.",
+  theirs: "Only the group's messages (\"TP1 hit\", \"close\"). If none comes, it's closed after 24 hours.",
+};
+
+async function openResults() {
+  res.shown = 50;
+  openSheet("results");
+  await api.refresh_results();
+  return loadResults();
+}
+
+async function loadResults() {
+  clearTimeout(res.timer);
+  if (sheet !== "results") return;
+  res.data = await api.results(res.period, res.entry, res.no_tp);
+  renderResults();
+  if (res.data.running && sheet === "results") res.timer = setTimeout(loadResults, 700);
+}
+
+function resControls() {
+  const seg = (attr, value, options) => `<span class="seg">${options.map(([v, label]) => `<button class="${value === v ? "on" : ""}" ${attr}="${v}">${label}</button>`).join("")}</span>`;
+  return `<div class="res-controls">
+    <div class="filters">${RES_PERIODS.map(([k, label]) => `<button class="chip ${res.period === k ? "on" : ""}" data-res-period="${k}">${label}</button>`).join("")}</div>
+    <div class="res-choice"><span class="label">Entry</span>${seg("data-res-entry", res.entry, [["market", "At the market when posted"], ["limit", "At their price"]])}
+      <span class="hint">${RES_ENTRY_HINT[res.entry]}</span></div>
+    <div class="res-choice"><span class="label">Signals with no TP</span>${seg("data-res-notp", res.no_tp, [["fixed", "Fixed targets (recommended)"], ["theirs", "Their messages only"]])}
+      <span class="hint">${RES_NOTP_HINT[res.no_tp]}</span></div>
+  </div>`;
+}
+
+function resTiles(d) {
+  const t = d.totals;
+  const risk = S.settings.risk_pct;
+  const skipped = t.signals - t.traded;
+  return `<div class="tiles">
+    <div class="tile"><div class="label">Won</div><div class="big num">${t.win_rate == null ? "—" : `${t.win_rate}%`}</div>
+      <div class="sub num">${t.won} of ${plural(t.traded, "trade")}${skipped ? ` · ${skipped} not traded or not finished` : ""}</div></div>
+    <div class="tile"><div class="label">Result</div><div class="big num">${signedNum(t.pips)} <small>pips</small></div>
+      <div class="sub num">${signedNum(t.avg_pips, 1)} a trade on average</div></div>
+    <div class="tile"><div class="label">At your ${pct(risk)} risk</div><div class="big num">${signedNum(t.r * risk, 1)}%</div>
+      <div class="sub">of your balance, not compounded</div></div>
+    <div class="tile"><div class="label">Worst run</div><div class="big num">${t.streak} <small>${t.streak === 1 ? "loss" : "losses"} in a row</small></div>
+      <div class="sub num">deepest drop ${t.drawdown.toLocaleString("en-US")} pips</div></div>
+  </div>`;
+}
+
+function resSplit(d) {
+  const line = (x) => (x.signals ? `${x.win_rate == null ? "—" : `${x.win_rate}%`} won · ${pips(x.pips)}` : "none");
+  const other = res.no_tp === "fixed" ? "their messages only" : "fixed targets";
+  return `<div class="setlist">
+    <div class="it"><span>With TP1 and TP2<span class="sub">${plural(d.with_tps.signals, "signal")}</span></span><span class="v num">${line(d.with_tps)}</span></div>
+    <div class="it"><span>TP open (no TP given)<span class="sub">${plural(d.tp_open.signals, "signal")}${d.tp_open.signals
+      ? `. With ${other} instead: ${line(d.tp_open_other)}` : ""}</span></span><span class="v num">${line(d.tp_open)}</span></div>
+  </div>`;
+}
+
+function niceStep(span) {
+  for (const step of [50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000]) if (span / step <= 4) return step;
+  return 50000;
+}
+
+function monthsChart(months) {
+  const W = 680, H = 200, L = 54, R = 6, T = 20, B = 26;
+  const hi = Math.max(0, ...months.map((m) => m.pips));
+  const lo = Math.min(0, ...months.map((m) => m.pips));
+  const step = niceStep(Math.max(1, hi - lo));
+  const top = Math.max(step, Math.ceil(hi / step) * step);
+  const bottom = lo < 0 ? Math.floor(lo / step) * step : 0;
+  const y = (v) => T + ((top - v) / (top - bottom)) * (H - T - B);
+  const slot = (W - L - R) / months.length;
+  const bw = Math.max(4, Math.min(24, slot - 8));
+  const y0 = y(0);
+  const best = months.reduce((a, m) => (m.pips > a.pips ? m : a), months[0]);
+  const worst = months.reduce((a, m) => (m.pips < a.pips ? m : a), months[0]);
+  const every = months.length > 16 ? 2 : 1;
+  let grid = "";
+  for (let v = bottom; v <= top + 0.001; v += step) {
+    grid += `<line class="${v === 0 ? "zero" : "grid"}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>
+      <text class="axis" x="${L - 8}" y="${y(v) + 3.5}" text-anchor="end">${signedNum(v)}</text>`;
+  }
+  const bars = months.map((m, i) => {
+    const cx = L + slot * (i + 0.5);
+    const x0 = cx - bw / 2, x1 = cx + bw / 2;
+    const y1 = y(m.pips);
+    const h = Math.abs(y0 - y1);
+    const r = Math.min(4, h, bw / 2);
+    const up = m.pips >= 0;
+    // rounded at the data end, square at the zero line
+    const path = h < 0.5 ? "" : up
+      ? `M${x0},${y0}V${y1 + r}Q${x0},${y1} ${x0 + r},${y1}H${x1 - r}Q${x1},${y1} ${x1},${y1 + r}V${y0}Z`
+      : `M${x0},${y0}V${y1 - r}Q${x0},${y1} ${x0 + r},${y1}H${x1 - r}Q${x1},${y1} ${x1},${y1 - r}V${y0}Z`;
+    const label = months.length <= 2 || m === best || m === worst
+      ? `<text class="val" x="${cx}" y="${up ? y1 - 6 : y1 + 13}" text-anchor="middle">${signedNum(m.pips)}</text>` : "";
+    const tick = i % every === 0
+      ? `<text class="axis" x="${cx}" y="${H - 8}" text-anchor="middle">${monthName(m.month, i === 0 || m.month.endsWith("-01"))}</text>` : "";
+    return `<path class="bar ${up ? "up" : "down"}" data-mi="${i}" d="${path}"/>${label}${tick}
+      <rect class="hit" data-mi="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}"/>`;
+  }).join("");
+  return `<div class="chart" data-chart="months"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Pips each month">${grid}${bars}</svg><div class="tip hidden"></div></div>`;
+}
+
+function monthsTable(months) {
+  return `<table class="res-table num"><thead><tr><th>Month</th><th>Trades</th><th>Won</th><th>Pips</th></tr></thead><tbody>
+    ${months.map((m) => `<tr><td>${monthName(m.month, true)}</td><td>${m.traded}</td><td>${m.win_rate == null ? "—" : `${m.win_rate}%`}</td>
+      <td class="${plTone(m.pips)}">${signedNum(m.pips)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function resSignals(d) {
+  const rows = d.signals.slice(0, res.shown).map((s) => `<button class="res-row" data-action="open-message" data-mid="${s.id}">
+      <span class="when num">${dayText(s.at)}</span><span><span class="pill ${s.direction}">${s.direction.toUpperCase()}</span></span>
+      <span class="what num" title="${entryText(s)} · SL ${price(s.sl)} · ${s.tps.length ? `TP ${s.tps.map(price).join(", ")}` : "TP open"}">${entryText(s)} · SL ${price(s.sl)} · ${s.tps.length ? `TP ${s.tps.map(price).join(", ")}` : "TP open"}</span>
+      <span class="out">${esc(s.outcome)}</span><span class="pips num ${plTone(s.pips)}">${s.pips == null ? "—" : signedNum(s.pips)}</span></button>`).join("");
+  const more = d.signals.length > res.shown
+    ? `<button class="btn" data-action="res-more">Show ${Math.min(100, d.signals.length - res.shown)} more</button>` : "";
+  return `<div class="setlist res-list">${rows}</div>${more}`;
+}
+
+function renderResults() {
+  if (sheet !== "results") return;
+  const d = res.data || { state: "loading", progress: "Starting…" };
+  const box = $("sheet").querySelector(".scroll");
+  const scrollTop = box ? box.scrollTop : 0;
+  let body;
+  if (d.state === "no_group") {
+    body = `<div class="empty">Connect your signal group first: Results replays its signals.<br><a data-action="open-settings">Open Settings ›</a></div>`;
+  } else if (d.state === "loading" || d.state === "none") {
+    body = `<div class="empty"><span class="dot green pulse" style="display:inline-block"></span> ${esc(d.progress || "Starting…")}<br>
+      The first time, it downloads the gold prices since the group's first signal, which takes a few minutes. After that it's quick.</div>`;
+  } else if (d.state === "error") {
+    body = `<div class="warn">${esc(d.error)}</div><div class="btns"><button class="btn" data-action="res-refresh">Try again</button></div>`;
+  } else if (d.state === "empty") {
+    body = `${resControls()}<div class="empty">No signals in this period.</div>`;
+  } else {
+    const c = d.claims;
+    body = `${resControls()}
+      ${d.running ? `<div class="state-note">Updating: ${esc(d.progress || "")}</div>` : ""}
+      ${d.warning ? `<div class="warn">${esc(d.warning)}</div>` : ""}
+      ${d.error ? `<div class="warn">${esc(d.error)}</div>` : ""}
+      ${resTiles(d)}
+      ${resSplit(d)}
+      ${d.months.length ? `<div class="row"><div class="sect">Pips each month</div>
+        <button class="link" data-action="res-table">${res.table ? "Show the chart" : "Show as a table"}</button></div>
+        ${res.table ? monthsTable(d.months) : monthsChart(d.months)}` : ""}
+      <div class="sect">How they ended</div>
+      <div class="setlist">${d.outcomes.map(([what, n]) => `<div class="it"><span>${esc(what)}</span><span class="v num">${n}</span></div>`).join("")}</div>
+      ${c ? `<p class="hint">Their "+X pips running" messages (${c.count}): typically +${c.typical_claim} pips, while the price had
+        moved about ${signedNum(c.typical_real)} from the first price in their range. ${c.too_big} (${c.too_big_pct}%) claimed more than
+        the price ever moved, even from the best end of their range.</p>` : ""}
+      <div class="sect">Every signal, newest first</div>
+      ${resSignals(d)}
+      <p class="hint">Replayed on real one-minute gold prices (Dukascopy, up to ${esc(d.prices_to)}) with a $0.30 spread, each
+        signal on its own. Your broker's prices, fills and slippage differ, and past results don't promise future ones.
+        1 pip = $0.10. <a data-action="res-refresh">Refresh</a></p>`;
+  }
+  $("sheet").innerHTML = `${head("Results")}
+    <p>How the group's signals did, replayed on real gold prices: each one followed with its SL, TP1 and TP2 (half at
+      TP1, then the SL moves to entry) and the group's "TP hit" and "close" messages. Click a signal to see its message.</p>
+    <div class="scroll res">${body}</div>`;
+  const again = $("sheet").querySelector(".scroll");
+  if (again) again.scrollTop = scrollTop;
+}
+
+async function resultsClick(t) {
+  if (t.dataset.resPeriod) { res.period = t.dataset.resPeriod; res.shown = 50; return loadResults(); }
+  if (t.dataset.resEntry) { res.entry = t.dataset.resEntry; res.shown = 50; return loadResults(); }
+  if (t.dataset.resNotp) { res.no_tp = t.dataset.resNotp; res.shown = 50; return loadResults(); }
+  switch (t.dataset.action) {
+    case "res-refresh": await api.refresh_results(); return loadResults();
+    case "res-more": res.shown += 100; return renderResults();
+    case "res-table": res.table = !res.table; return renderResults();
+  }
+  return false;
+}
+
+// The month chart's hover: the bar under the pointer stays bright, with its numbers above it.
+document.addEventListener("mouseover", (e) => {
+  const chart = e.target.closest && e.target.closest(".chart[data-chart=months]");
+  if (!chart || !res.data || !res.data.months) return;
+  const hit = e.target.closest(".hit");
+  const tip = chart.querySelector(".tip");
+  chart.querySelectorAll(".bar.hot").forEach((b) => b.classList.remove("hot"));
+  if (!hit) { chart.classList.remove("hovering"); tip.classList.add("hidden"); return; }
+  const i = Number(hit.dataset.mi);
+  const m = res.data.months[i];
+  chart.classList.add("hovering");
+  const bar = chart.querySelector(`.bar[data-mi="${i}"]`);
+  if (bar) bar.classList.add("hot");
+  tip.innerHTML = `<b>${monthName(m.month, true)}</b> · ${pips(m.pips)}<br><span class="sub">${plural(m.traded, "trade")} · ${m.win_rate == null ? "—" : `${m.win_rate}%`} won</span>`;
+  const box = chart.getBoundingClientRect();
+  const r = hit.getBoundingClientRect();
+  tip.style.left = `${Math.min(box.width - 70, Math.max(70, r.left - box.left + r.width / 2))}px`;
+  tip.style.top = `${Math.max(34, (bar ? bar.getBoundingClientRect().top : r.top) - box.top - 6)}px`;
+  tip.classList.remove("hidden");
+});
+document.addEventListener("mouseout", (e) => {
+  const chart = e.target.closest && e.target.closest(".chart[data-chart=months]");
+  if (!chart || (e.relatedTarget && chart.contains(e.relatedTarget))) return;
+  chart.classList.remove("hovering");
+  chart.querySelectorAll(".bar.hot").forEach((b) => b.classList.remove("hot"));
+  chart.querySelector(".tip").classList.add("hidden");
+});
+
 function renderSettings(error = "") {
   const st = S.settings;
   const ready = S.setup.ready;
@@ -468,6 +693,8 @@ function renderSettings(error = "") {
         <div class="it"><span>Status</span><span class="v">${mt5Text}</span></div>
         <div class="it"><span>Gold symbol</span><span class="v">${esc(m.symbol || "—")}</span></div>
         <div class="it"><span>Max lot per order</span><span class="inline-input"><input id="max-lot" value="${st.max_lot}"><button class="chip" data-action="save-max-lot">Save</button></span></div>
+        <div class="it"><span>A TP for "TP: open" signals<span class="sub">At 1× your risk (the distance from your fill to the SL). Off: no TP, follow the group's messages. On the group's history, 1× did as well as the recommended targets under Results.</span></span>
+          <button class="toggle ${st.open_tp_target ? "on" : ""}" data-action="toggle-open-tp"></button></div>
       </div>
       <p class="hint">Gold Signals never opens MT5 by itself and never trades without your confirmation. Open MT5 and log in to see live prices and place orders.</p>
       <div class="sect">GoldZoneSignals EA</div>
@@ -548,7 +775,9 @@ function renderOrder(error = "", success = null) {
       <div class="it"><span>Order</span><b>${o.direction.toUpperCase()} at market · now ${price(o.price)}</b></div>
       <div class="it"><span>Lot</span><span class="inline-input"><input id="order-lots" value="${esc(orderLots ?? o.lots.toFixed(2))}"><span class="hint">suggested ${o.lots.toFixed(2)} · max ${p.max_lot}</span></span></div>
       <div class="it"><span>Stop loss</span><b>${price(o.sl)}</b></div>
-      <div class="it"><span>Take profit</span><b>${o.tp != null ? price(o.tp) : "none (TP open: follow the group)"}</b></div>
+      <div class="it"><span>Take profit</span>${p.tp_from_risk
+        ? `<span><b>${price(o.tp)}</b> <span class="hint">1× your risk: the group gave no TP</span></span>`
+        : `<b>${o.tp != null ? price(o.tp) : "none (TP open: follow the group)"}</b>`}</div>
       <div class="it"><span>Risk at this price</span><span class="v">${money(p.risk.amount)} (${pct(p.risk.pct)}) at ${o.lots.toFixed(2)} lots</span></div>
       <div class="it"><span>Entry check</span><span class="v">${checkText}</span></div>
     </div>
@@ -1207,6 +1436,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (sheet === "messages" && (await messagesClick(t)) !== false) return;
+  if (sheet === "results" && (await resultsClick(t)) !== false) return;
   if (t.dataset.url) return api.open_url(t.dataset.url);
   if (t.dataset.guide) return guideAction(t.dataset.guide);
   if (t.dataset.setup) return runSetupStep(t.dataset.setup);
@@ -1237,8 +1467,9 @@ document.addEventListener("click", async (e) => {
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
     case "open-messages": return openMessages();
+    case "open-results": return openResults();
     case "messages-banner": return openMessages(S.gemini && S.gemini.to_check ? "check" : "waiting");
-    case "open-message": return openMessages(null, Number(t.dataset.mid));
+    case "open-message": msg.from = sheet === "results" ? "results" : null; return openMessages(null, Number(t.dataset.mid));
     case "save-gemini-key": {
       if (geminiBusy) return;
       const key = $("gemini-key").value.trim();
@@ -1328,6 +1559,11 @@ document.addEventListener("click", async (e) => {
     }
     case "toggle-front": {
       await api.set_bring_to_front(!S.settings.bring_to_front);
+      await refresh();
+      return renderSettings();
+    }
+    case "toggle-open-tp": {
+      await api.set_open_tp_target(!S.settings.open_tp_target);
       await refresh();
       return renderSettings();
     }
@@ -1456,6 +1692,7 @@ async function start() {
   await refresh();
   setInterval(refresh, 1500);
   if (window.__openSheet === "messages") return openMessages(); // dev previews
+  if (window.__openSheet === "results") return openResults();
   if (window.__openSheet) return openSheet(window.__openSheet);
   const g = S.guide;
   if (g && !g.dismissed && (!g.balance_set || !g.telegram_ready)) openSheet("guide"); // first steps not done yet

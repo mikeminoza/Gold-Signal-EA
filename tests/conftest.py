@@ -67,3 +67,14 @@ def no_real_gemini(monkeypatch):
     monkeypatch.setattr(gemini, "_http_post", refuse)
     monkeypatch.setattr(gemini.GeminiReader.__init__, "__defaults__",
                         (gemini.DEFAULT_MODEL, refuse, gemini.TIMEOUT))
+
+
+@pytest.fixture(autouse=True)
+def no_real_prices(monkeypatch):
+    """Tests never download gold prices: Results and the Bridge get a stand-in, or this refuses."""
+    import goldsignals.prices as prices
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to download gold prices: pass `download=` (or `price_download=`)")
+
+    monkeypatch.setattr(prices, "_download", refuse)

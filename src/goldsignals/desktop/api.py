@@ -344,7 +344,13 @@ class DesktopApi:
             "bring_to_front": get_setting(self.settings_conn, "bring_to_front") == "1",
             "max_lot": self._max_lot(),
             "late_after_minutes": self.settings.late_after_minutes,
+            "open_tp_target": self._open_tp_target(),
         }
+
+    def _open_tp_target(self) -> bool:
+        """A "TP: open" signal's order gets a TP at 1x the risk (on unless turned off in Settings). On the group's
+        history this did as well as half at 1x and half at 2x with the SL moved to entry, which needs managing."""
+        return get_setting(self.settings_conn, "open_tp_target") != "0"
 
     def _max_lot(self) -> float:
         value = get_setting(self.settings_conn, "max_lot")
@@ -373,6 +379,11 @@ class DesktopApi:
         with self._lock:
             set_setting(self.settings_conn, "balance", str(amount))
         return {"ok": True, "balance": amount}
+
+    def set_open_tp_target(self, on: bool) -> dict:
+        with self._lock:
+            set_setting(self.settings_conn, "open_tp_target", "1" if on else "0")
+        return {"ok": True}
 
     def set_bring_to_front(self, on: bool) -> dict:
         with self._lock:
@@ -425,6 +436,7 @@ class DesktopApi:
             sl, sl_note = self._current_sl(stored)
             placed = orders_for(self.conn, stored.message_id)
             max_lot = self._max_lot()
+            open_target = self._open_tp_target()
         if self.mt5 is None:
             return {"ok": False, "error": "MT5 isn't connected."}
         status = self.mt5.status()
@@ -469,13 +481,14 @@ class DesktopApi:
             warnings.append("Your account is a netting account: this merges with any open gold position.")
         if placed:
             warnings.append(f"You already placed this signal (ticket #{placed[-1]['ticket']}).")
+        tp_from_risk = not s.tps and open_target  # the group gave no TP: 1x the risk, from this price to the SL
         order = {
             "signal_id": stored.message_id,
             "direction": s.direction.value,
             "symbol": status["symbol"],
             "lots": lots,
             "sl": sl,
-            "tp": s.tps[0] if s.tps else None,
+            "tp": round(fill + distance if buy else fill - distance, 2) if tp_from_risk else (s.tps[0] if s.tps else None),
             "price": fill,
         }
         confirm = {k: order[k] for k in ("signal_id", "direction", "symbol", "sl", "tp", "price")}
@@ -489,6 +502,7 @@ class DesktopApi:
             "account": account,
             "warnings": warnings,
             "max_lot": max_lot,
+            "tp_from_risk": tp_from_risk,
             "confirm": confirm,
         }
 
@@ -508,9 +522,14 @@ class DesktopApi:
         if not prepared["ok"]:
             return prepared
         now = prepared["confirm"]
+        from_risk = prepared["tp_from_risk"]
         try:
             age = (self.now() - datetime.fromisoformat(confirm["at"])).total_seconds()
-            same = all(now[k] == confirm.get(k) for k in ("signal_id", "direction", "symbol", "sl", "tp", "account"))
+            same = all(now[k] == confirm.get(k) for k in ("signal_id", "direction", "symbol", "sl", "account"))
+            # A TP at 1x the risk follows the price (twice as far as the price moves): within that, the TP the user
+            # saw is the one sent. Any other TP must be exactly the same.
+            same = same and (abs(now["tp"] - float(confirm["tp"])) <= 2 * PRICE_TOLERANCE if from_risk and confirm.get("tp") is not None
+                             else now["tp"] == confirm.get("tp"))
             moved = abs(now["price"] - float(confirm["price"]))
         except (KeyError, TypeError, ValueError):
             same, age, moved = False, 0, 0
@@ -518,12 +537,13 @@ class DesktopApi:
             return {"ok": False, "changed": True, "prepared": prepared,
                     "error": "Things changed since you looked (the signal, your MT5 account or the price). Please review the order again."}
         o = prepared["order"]
-        result = self.mt5.place_order(o["direction"], lots, o["sl"], o["tp"], comment=f"Gold Signals #{o['signal_id']}")
+        tp = float(confirm["tp"]) if from_risk else o["tp"]
+        result = self.mt5.place_order(o["direction"], lots, o["sl"], tp, comment=f"Gold Signals #{o['signal_id']}")
         if result.get("ok"):
             try:
                 with self._lock:
                     record_order(self.conn, o["signal_id"], result["ticket"], result.get("volume", lots), result["price"],
-                                 o["sl"], o["tp"], self.now())
+                                 o["sl"], tp, self.now())
             except Exception:  # the order IS placed: never report it as failed
                 log.exception("order %s placed but not recorded", result.get("ticket"))
         return result

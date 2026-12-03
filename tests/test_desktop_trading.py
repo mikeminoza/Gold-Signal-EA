@@ -214,3 +214,49 @@ async def test_two_exports_in_one_minute_both_survive(conn, settings, pipe, tmp_
     api = make(conn, settings, FakeMt5())
     first, second = api.export_ea(tmp_path)["path"], api.export_ea(tmp_path)["path"]
     assert first != second and len(list(tmp_path.glob("*.csv"))) == 2
+
+
+OPEN = "Gold buy now @ 2645-2650\nSL: 2640\nTP: Open"
+
+
+async def test_tp_open_signal_gets_a_tp_at_1x_the_risk(conn, settings, pipe):
+    await add(pipe, 1, OPEN)
+    r = make(conn, settings, FakeMt5()).prepare_order(1)  # ask 2647.0, SL 2640: $7 of risk
+    assert r["tp_from_risk"] is True and r["order"]["tp"] == 2654.0 and r["confirm"]["tp"] == 2654.0
+
+
+async def test_signals_with_a_tp_keep_tp1(conn, settings, pipe):
+    await add(pipe, 1, SIG)
+    r = make(conn, settings, FakeMt5()).prepare_order(1)
+    assert r["tp_from_risk"] is False and r["order"]["tp"] == 2660.0
+
+
+async def test_the_1x_tp_can_be_turned_off(conn, settings, pipe):
+    await add(pipe, 1, OPEN)
+    api = make(conn, settings, FakeMt5())
+    assert api.state()["settings"]["open_tp_target"] is True
+    api.set_open_tp_target(False)
+    r = api.prepare_order(1)
+    assert api.state()["settings"]["open_tp_target"] is False
+    assert r["tp_from_risk"] is False and r["order"]["tp"] is None
+
+
+async def test_the_confirmed_1x_tp_is_sent_after_a_small_price_move(conn, settings, pipe):
+    await add(pipe, 1, OPEN)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    confirm = api.prepare_order(1)["confirm"]
+    mt5.ask, mt5.bid = 2648.0, 2647.8  # $1 later: the fresh 1x TP would be 2656
+    r = api.place_order(1, 0.01, confirm)
+    assert r["ok"] is True and mt5.orders[-1][3] == 2654.0  # the TP the user saw
+    assert api.state()["signals"][0]["orders"][-1]["tp"] == 2654.0
+
+
+async def test_turning_the_1x_tp_off_after_confirming_needs_a_new_look(conn, settings, pipe):
+    await add(pipe, 1, OPEN)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    confirm = api.prepare_order(1)["confirm"]
+    api.set_open_tp_target(False)
+    r = api.place_order(1, 0.01, confirm)
+    assert r["ok"] is False and r["changed"] is True and mt5.orders == []

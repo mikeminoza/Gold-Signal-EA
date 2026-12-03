@@ -21,7 +21,7 @@
     2: { updates: [], group_text: "Gold sell now @ 4210-4205\nSL: 4225\nTP1: 4190\nTP2: 4180\nTP3: Open", edited: false, current_sl: { value: 4225, breakeven: false } },
     1: { updates: [{ text: "TP1 hit (+50 pips)", at: at(60 * 19) }, { text: "Close the trade", at: at(60 * 18) }], group_text: "Gold buy now @ 4150-4155\nSL: 4145\nTP: Open", edited: false, current_sl: { value: 4145, breakeven: false } },
   };
-  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, max_lot: 0.1, late_after_minutes: 5 };
+  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, max_lot: 0.1, late_after_minutes: 5, open_tp_target: true };
   // Messages: the group's messages and how each was read (#messages opens them; #nogemini: Gemini isn't set up).
   const blank = { kind: "not_trade", direction: "none", order: "none", entry_low: null, entry_high: null, sl: null, tps: [],
     tp_open: false, update_kinds: [], new_sl: null, to_breakeven: false, tp_index: null, pips: null };
@@ -67,6 +67,61 @@
     demo: true, account: "87654321", symbol: "XAUUSD", installed: true, install_state: "old",
     problem: eaStale ? "The EA isn't on a chart (last seen 12 min ago)." : null };
   const eaFolder = String.raw`C:\Users\you\AppData\Roaming\MetaQuotes\Terminal\FAD0FCCA9AC8F69D35CA12142C718BEA`;
+  // Results (#results; #results-none: the group isn't connected): 60 made-up signals over five months, graded four ways.
+  let seed = 7;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const OUTCOMES = { tps: [["TP2 hit", 2.2], ["Half at TP1, rest at entry", 0.45], ["SL hit", -1], ["Closed by the group", 0.6]],
+    fixed: [["Hit the 2× target", 1.5], ["Half at the 1× target, rest at entry", 0.5], ["SL hit", -1], ["Closed by the group", 0.6]],
+    theirs: [["Closed by the group", 0.4], ["Half closed when they said, rest at entry", 0.3], ["SL hit", -1], ["No exit after 24 h", -0.4]] };
+  const resultSignals = Array.from({ length: 60 }, (_, i) => {
+    const open = rand() < 0.3, dir = rand() < 0.5 ? "buy" : "sell", lo = Math.round(4000 + rand() * 600), risk = 6 + Math.round(rand() * 8);
+    const pick = (list, wins) => { const k = rand() < wins ? (rand() < 0.5 ? 0 : 1) : rand() < 0.85 ? 2 : 3; return list[k]; };
+    const grade = (list, wins) => { const [outcome, rr] = pick(list, wins); return { outcome, pips: Math.round(rr * risk * 10 * 10) / 10, r: rr }; };
+    const tpsSig = !open ? [dir === "buy" ? lo + 15 : lo - 10, dir === "buy" ? lo + 25 : lo - 20] : [];
+    const base = { id: i === 59 ? 3 : i === 58 ? 2 : 1000 + i,  // the newest two open real sample messages
+      at: new Date(now.getTime() - (150 - i * 2.4) * 86400000).toISOString(), direction: dir,
+      entry_low: lo, entry_high: lo + 5, sl: dir === "buy" ? lo - risk : lo + 5 + risk, tps: tpsSig, kind: open ? "open" : "tps" };
+    const unfilled = rand() < 0.12;
+    const g = { fixed: open ? grade(OUTCOMES.fixed, 0.6) : grade(OUTCOMES.tps, 0.45) };
+    g.theirs = open ? grade(OUTCOMES.theirs, 0.45) : g.fixed;
+    return { base, g, unfilled };
+  });
+  const tallyRows = (rows) => {
+    const done = rows.filter((r) => r.counted), p = done.map((r) => r.pips), won = p.filter((x) => x > 0).length;
+    let run = 0, streak = 0, eq = 0, peak = 0, dd = 0;
+    for (const x of p) { run = x < 0 ? run + 1 : 0; streak = Math.max(streak, run); eq += x; peak = Math.max(peak, eq); dd = Math.max(dd, peak - eq); }
+    const sum = p.reduce((a, b) => a + b, 0);
+    return { signals: rows.length, traded: done.length, won, lost: p.filter((x) => x < 0).length, win_rate: done.length ? Math.round(100 * won / done.length) : null,
+      pips: Math.round(sum), avg_pips: done.length ? Math.round(10 * sum / done.length) / 10 : null,
+      r: Math.round(10 * done.reduce((a, r) => a + r.r, 0)) / 10, streak, drawdown: Math.round(dd) };
+  };
+  const resultRows = (period, entry, noTp) => resultSignals
+    .filter(({ base }) => period === "all" || new Date(base.at) >= new Date(now.getTime() - Number(period) * 86400000))
+    .map(({ base, g, unfilled }) => {
+      const x = g[noTp];
+      if (entry === "limit" && unfilled) return { ...base, outcome: "Price never came to their entry", counted: false, pips: null, r: null };
+      return { ...base, ...x, counted: true };
+    });
+  let resultsReady = view === "results-none" ? -1 : 0;
+  const results = (period, entry, noTp) => {
+    const choice = { period, entry, no_tp: noTp, error: null };
+    if (resultsReady < 0) return { ...choice, state: "no_group", running: false, progress: null };
+    if (resultsReady < 3) { resultsReady += 1; return { ...choice, state: "loading", running: true, progress: `Downloading gold prices: day ${resultsReady * 40} of 120 (${at(60 * 24 * (120 - resultsReady * 40)).slice(0, 10)})` }; }
+    const rows = resultRows(period, entry, noTp);
+    const other = resultRows(period, entry, noTp === "fixed" ? "theirs" : "fixed");
+    const months = {};
+    rows.filter((r) => r.counted).forEach((r) => { (months[r.at.slice(0, 7)] = months[r.at.slice(0, 7)] || []).push(r); });
+    const counts = {};
+    rows.forEach((r) => { counts[r.outcome] = (counts[r.outcome] || 0) + 1; });
+    return { ...choice, state: rows.length ? "ready" : "empty", running: false, progress: null, warning: null,
+      updated_at: now.toISOString(), prices_to: at(60 * 24).slice(0, 10), first: rows.length ? rows[0].at : null, last: rows.length ? rows[rows.length - 1].at : null,
+      totals: tallyRows(rows), with_tps: tallyRows(rows.filter((r) => r.kind === "tps")), tp_open: tallyRows(rows.filter((r) => r.kind === "open")),
+      tp_open_other: tallyRows(other.filter((r) => r.kind === "open")),
+      outcomes: Object.entries(counts).sort((a, b) => b[1] - a[1]),
+      months: Object.keys(months).sort().map((m) => { const t = tallyRows(months[m]); return { month: m, traded: t.traded, won: t.won, win_rate: t.win_rate, pips: t.pips }; }),
+      claims: { count: 31, too_big: 4, too_big_pct: 13, typical_claim: 180, typical_real: 131 },
+      signals: rows.slice().reverse().map((r) => ({ ...r, pips: r.pips == null ? null : Math.round(r.pips * 10) / 10 })) };
+  };
   const ok = (x = {}) => Promise.resolve({ ok: true, ...x });
   const later = (x, ms) => new Promise((resolve) => setTimeout(() => resolve(x), ms));
   window.pywebview = {
@@ -110,6 +165,8 @@
       save_gemini_key: () => later({ ok: true, note: "Saved. Gemini works: it read a sample signal correctly." }, 900)
         .then((r) => { Object.assign(gemini, { configured: true, waiting: 0, problem: null }); return r; }),
       remove_gemini_key: () => { gemini.configured = false; return ok(); },
+      results: (period, entry, noTp) => Promise.resolve(results(period, entry, noTp)),
+      refresh_results: () => ok(),
       set_risk: (v) => ok({ risk_pct: v }), set_balance: (v) => ok({ balance: v }),
       set_bring_to_front: () => ok(), mark_seen: () => ok(), copy: () => ok(), open_url: () => ok(),
       set_signal_taken: (id, taken) => {
@@ -119,8 +176,10 @@
         return ok({ not_taken: !taken });
       },
       practice_post: () => ok({ kind: "signal" }), set_mode: () => ok(),
+      set_open_tp_target: (on) => { settings.open_tp_target = on; return ok(); },
       prepare_order: () => ok({
-        order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: null, price: 4188.4 },
+        order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: settings.open_tp_target ? 4194.3 : null, price: 4188.4 },
+        tp_from_risk: settings.open_tp_target,
         check: { state: "late", price: 4188.4, distance: 3.4, to_sl: 13.4 }, account,
         warnings: ["The group moved the SL to breakeven: using the middle of the entry range, 4182.50.", "Price is $3.40 past the entry range: a late entry."],
         max_lot: 0.1, signal: { entry_low: 4180, entry_high: 4185, posted_at: at(9) }, risk: { amount: 5.9, pct: 0.59, fits: true },
@@ -142,5 +201,6 @@
       setup_choose_group: () => ok(),
     },
   };
-  if (["messages", "settings", "setup", "order", "guide", "ea-guide"].includes(view)) window.__openSheet = view;
+  if (["messages", "settings", "setup", "order", "guide", "ea-guide", "results"].includes(view)) window.__openSheet = view;
+  if (view === "results-none") window.__openSheet = "results";
 })();

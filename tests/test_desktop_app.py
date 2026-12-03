@@ -272,7 +272,10 @@ def test_place_order_through_the_bridge(tmp_path):
     b.practice_post(GOLD)
     assert b.prepare_order(1)["order"]["lots"] == 0.01
     assert b.place_order(1, 0.01, b.prepare_order(1)["confirm"]) == {"ok": True, "ticket": 9001, "price": 2647.0}
-    assert link.placed == [("buy", 0.01, 2640.0, None)]
+    assert link.placed == [("buy", 0.01, 2640.0, 2654.0)]  # "TP: open": a TP at 1x the risk (ask 2647, SL 2640)
+    b.set_open_tp_target(False)
+    b.place_order(1, 0.01, b.prepare_order(1)["confirm"])
+    assert link.placed[-1] == ("buy", 0.01, 2640.0, None)
 
 
 def test_export_ea_writes_into_data_exports(tmp_path):
@@ -490,3 +493,11 @@ def test_install_zone_ea_survives_github_failing(tmp_path):
     r = b.install_zone_ea()  # no MT5 under tmp_path: the install's own error, plus what happened with GitHub
     assert r["ok"] is False and "MetaTrader 5 isn't installed" in r["error"]
     assert "no network" in r["fetch"]["note"]
+
+
+def test_results_wait_for_the_group_to_be_connected(tmp_path):
+    b, _ = bridge(tmp_path, price_download=lambda url: b"")
+    b._results._spawn = lambda job: job()  # work them out now, not on a thread
+    assert b.refresh_results() == {"ok": True}
+    out = b.results("all", "market", "fixed")
+    assert out["state"] == "no_group" and (out["period"], out["entry"], out["no_tp"]) == ("all", "market", "fixed")

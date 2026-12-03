@@ -110,8 +110,11 @@ def _path(bar: Bar) -> list[float]:
 def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: list[int], style: str,
               depth: float = 0.0, exits: str = "theirs") -> Graded:
     """`depth` (limit style): where in the range the limit sits, 0 the first price to 1 the far end.
-    `exits`: "theirs" (TP1/TP2 and their messages), or "fixed_r": close half at 1x the risk and move the SL to
-    entry, the rest at 2x the risk, ignoring their messages."""
+    `exits`:
+    - "theirs": TP1/TP2 and their messages
+    - "fixed_r": close half at 1x the risk and move the SL to entry, the rest at 2x the risk, ignoring their messages
+    - "open_fixed": "theirs", except a signal with no TP ("TP: open") gets the fixed_r targets; their messages
+      still count"""
     i = bisect.bisect_left(times, s.at)
     if i >= len(m1) or m1[i][0] - s.at > 300:
         return Graded(s, False, outcome="no price")
@@ -142,8 +145,9 @@ def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: lis
     pending = [m for m in msgs if m.at >= (s.at if style == "market" else m1[start][0])]
     tp1 = s.tps[0] if s.tps else None
     tp2 = s.tps[1] if len(s.tps) > 1 else None
-    if exits == "fixed_r":
-        pending = []
+    if exits == "fixed_r" or (exits == "open_fixed" and not s.tps):
+        if exits == "fixed_r":
+            pending = []
         tp1, tp2 = entry + s.dir * g.risk, entry + s.dir * 2 * g.risk
 
     def close(part: float, price: float) -> None:

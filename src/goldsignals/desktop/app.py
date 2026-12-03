@@ -24,6 +24,7 @@ from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
+from goldsignals.desktop.results import Results
 from goldsignals.desktop import single
 from goldsignals.desktop.setup import SetupFlow, update_env_file
 from goldsignals.desktop.startup import Startup
@@ -60,6 +61,7 @@ class Bridge:
         compile_ea=None,
         fetch_ea=None,
         gemini_post=None,
+        price_download=None,
     ):
         self._config_path = Path(config_path)
         self._gemini_post = gemini_post  # tests pass a stand-in, so nothing reaches Google
@@ -105,6 +107,9 @@ class Bridge:
         self._mode = "practice"
         self._select: int | None = None
         self._show_message: int | None = None  # a "needs a look" notification was clicked: open Messages at it
+        # Results: the group's signals replayed on real gold prices (tests pass a stand-in for the price feed)
+        self._results = Results(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
+                                download=price_download)
         self._loop = asyncio.new_event_loop()  # Telegram setup keeps one client across calls, on one loop
         threading.Thread(target=self._loop.run_forever, daemon=True, name="gold-signals-setup").start()
         self._open(None)
@@ -129,6 +134,11 @@ class Bridge:
         except ConfigError:  # not set up yet: practice mode still works
             return Settings(api_id=0, api_hash="", bot_token="", group=None, data_dir=self._config_path.parent / "data",
                             env_path=self._config_path.parent / ".env")
+
+    def _results_db(self) -> Path | None:
+        """The group's own database (Results grades its signals in every mode), if the group was ever connected."""
+        path = live_db_path(self._settings())
+        return path if path.exists() else None
 
     def _gemini(self, settings: Settings) -> GeminiReader:
         """Reads the messages the rules can't, with the key saved in .env (Settings › Gemini)."""
@@ -363,6 +373,17 @@ class Bridge:
 
     def message_detail(self, message_id):
         return self._api.message_detail(message_id)
+
+    def set_open_tp_target(self, on):
+        """Settings: give a "TP: open" signal's order a TP at 1x the risk (or none)."""
+        return self._api.set_open_tp_target(bool(on))
+
+    def results(self, period="all", entry="market", no_tp="fixed"):
+        """How the group's signals did on real prices (Results). `refresh_results` works them out again."""
+        return self._results.get(str(period), str(entry), str(no_tp))
+
+    def refresh_results(self):
+        return self._results.refresh()
 
     def save_reading(self, message_id, answer):
         """Fix a message's reading by hand (Messages)."""

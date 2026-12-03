@@ -8,11 +8,13 @@ nothing about the user is sent.
 from __future__ import annotations
 
 import lzma
+import os
 import struct
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -60,6 +62,72 @@ def _download(url: str, waits: tuple[float, ...] = (3, 10, 30, 60, 120)) -> byte
     raise AssertionError("unreachable")
 
 
+def trading_days(start: date, end: date) -> Iterator[date]:
+    """`start` to `end` (inclusive) without Saturdays: gold doesn't trade then."""
+    day = start
+    while day <= end:
+        if day.weekday() != 5:
+            yield day
+        day += timedelta(days=1)
+
+
+def day_path(cache: Path, day: date) -> Path:
+    return cache / f"{day:%Y-%m-%d}.bi5"
+
+
+def missing_days(start: date, end: date, cache: Path) -> list[date]:
+    """The days from `start` to `end` not saved yet."""
+    return [d for d in trading_days(start, end) if not day_path(cache, d).exists()]
+
+
+def fetch_day(day: date, cache: Path, download: Callable[[str], bytes] = _download) -> None:
+    """Download one finished day and save it. An empty file marks a day with no data."""
+    raw = download(day_url(day))
+    cache.mkdir(parents=True, exist_ok=True)
+    part = day_path(cache, day).with_suffix(".part")
+    part.write_bytes(raw)
+    os.replace(part, day_path(cache, day))  # never a half-written day if the app stops mid-way
+
+
+def read_day(day: date, cache: Path) -> list[Bar]:
+    """One saved day's bars; none if it isn't saved. A damaged file is removed, so it's downloaded again."""
+    path = day_path(cache, day)
+    try:
+        return decode(path.read_bytes(), day)
+    except FileNotFoundError:
+        return []
+    except lzma.LZMAError:
+        path.unlink(missing_ok=True)
+        return []
+
+
+class SavedPrices:
+    """Bars read from the saved days a few at a time. A year of one-minute bars is about 90 MB as Python objects, so
+    the app never holds them all at once (`load_m1` does, for the command line)."""
+
+    def __init__(self, cache: Path, keep: int = 10):
+        self.cache = cache
+        self.keep = keep
+        self._days: OrderedDict[date, list[Bar]] = OrderedDict()
+
+    def day(self, d: date) -> list[Bar]:
+        if d in self._days:
+            self._days.move_to_end(d)
+            return self._days[d]
+        bars = self._days[d] = read_day(d, self.cache)
+        if len(self._days) > self.keep:
+            self._days.popitem(last=False)
+        return bars
+
+    def around(self, at: int, days_after: int) -> list[Bar]:
+        """The bars from the start of `at`'s day (UTC) to the end of the day `days_after` days later."""
+        first = datetime.fromtimestamp(at, UTC).date()
+        bars: list[Bar] = []
+        for d in trading_days(first, first + timedelta(days=days_after)):
+            bars.extend(self.day(d))
+        return bars
+
+
 def load_m1(
     start: date,
     end: date,
@@ -75,19 +143,16 @@ def load_m1(
     cache.mkdir(parents=True, exist_ok=True)
     today = datetime.now(UTC).date()
     bars: list[Bar] = []
-    day = start
-    while day <= end:
-        if day.weekday() != 5:
-            path = cache / f"{day:%Y-%m-%d}.bi5"
-            if path.exists():
-                raw = path.read_bytes()
-            else:
-                if progress:
-                    progress(day)
-                raw = download(day_url(day))
-                if day < today:
-                    path.write_bytes(raw)  # an empty file marks a day with no data
-                time.sleep(pause)  # be gentle with the free feed
-            bars.extend(decode(raw, day))
-        day += timedelta(days=1)
+    for day in trading_days(start, end):
+        path = day_path(cache, day)
+        if path.exists():
+            raw = path.read_bytes()
+        else:
+            if progress:
+                progress(day)
+            raw = download(day_url(day))
+            if day < today:
+                path.write_bytes(raw)  # an empty file marks a day with no data
+            time.sleep(pause)  # be gentle with the free feed
+        bars.extend(decode(raw, day))
     return bars
