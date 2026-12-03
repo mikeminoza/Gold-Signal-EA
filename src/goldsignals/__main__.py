@@ -222,7 +222,8 @@ def _copier_feed(settings: Settings) -> None:
     if not count:
         raise SystemExit("No group signals saved yet.")
     print(f"Wrote {count} signals to {path}.")
-    print("Now run GoldGroupCopier in MT5's Strategy Tester (XAUUSD, every tick) over the same months.")
+    print("Now close MT5 and run GoldGroupCopier in its Strategy Tester with mql5/backtest-copier.ini "
+          "(the steps are at the top of that file).")
 
 
 def main(argv: list[str] | None = None) -> None:
