@@ -947,6 +947,40 @@ void AutoRemember(const FeedSignal &s, const CopyPlan &p, ulong ticket, datetime
    GlobalVariablesFlush();
 }
 
+// The setup's market entry already in MT5 but not remembered: the reply to the order was lost (a timeout) and this is
+// the next try, perhaps past the 5 minutes, or MT5 stopped before the EA saved its ticket. When AutoFindByTag finds
+// it, it's remembered with its levels from where it filled (its trade's open price, as AutoPlanAt works them out when
+// it places one; the signal's own levels while it's still an order) and recorded as placed, so it's managed to the end
+// and the app never places it a second time. False when it isn't there, or the signal gives no levels.
+bool AutoRememberFound(const FeedSignal &s, datetime untilUtc)
+{
+   ulong found = AutoFindByTag(s);
+   if(found == 0) return false;
+   CopyPlan p;
+   string why;
+   if(!AutoPlan(s, p, why)) return false;
+   double lots = 0, fill = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0 || (ulong)PositionGetInteger(POSITION_IDENTIFIER) != found) continue;
+      fill = PositionGetDouble(POSITION_PRICE_OPEN);
+      lots = PositionGetDouble(POSITION_VOLUME);
+      CopyPlan at = p;
+      if(fill > 0 && AutoPlanAt(s.dir, fill, at, why)) p = at;
+      break;
+   }
+   if(lots <= 0 && OrderSelect(found)) lots = OrderGetDouble(ORDER_VOLUME_CURRENT);   // still an order
+   AutoRemember(s, p, found, untilUtc);
+   string side = s.dir > 0 ? "BUY" : "SELL";
+   RecordAdd(s.id, "placed", found, lots, fill > 0 ? fill : p.first,
+             StringFormat("%s at the market (the setup's entry): it was already in MT5", side));
+   AutoPush(StringFormat("Signal %I64d: %s %s @%s at the market (the setup's entry): it was already in MT5", s.id, side,
+                         AutoLots(lots), Px(fill > 0 ? fill : p.first)));
+   AutoSetLast(StringFormat("signal %I64d %s: found in MT5 #%I64u", s.id, side, found));
+   PrintFormat("Auto trade: signal %I64d already has order #%I64u", s.id, found);
+   return true;
+}
+
 // Sends the limit. The expiry is the end of the signal's hour when the broker takes expiry times, else none (the EA
 // deletes it then). Asked again without the expiry, or with the "return" filling, when the broker refuses those.
 bool AutoSendLimit(int dir, double lots, const CopyPlan &p, datetime untilUtc, string tag)
@@ -983,13 +1017,14 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) { why = "\"Allow Algo Trading\" is off in the EA's settings"; return PLACE_WAIT; }
    if(!g_tester && !TerminalInfoInteger(TERMINAL_CONNECTED)) { why = "MT5 isn't connected to the broker"; return PLACE_WAIT; }
    // The setup's market entry only within MARKET_WITHIN_SECS of the post: later it would be another trade than the one
-   // the app replayed, so it's skipped
+   // the app replayed, so it's skipped. But first, one that went through although its reply was lost is found (MT5 is
+   // connected by now, so its lists of orders and trades are loaded): it's placed, not too late
    bool setupMarket = g_feedHead.format == 2 && g_feedHead.entry == "market";
    datetime now = UtcNow();
+   if(setupMarket && AutoRememberFound(s, s.postedUtc + InpFillMinutes * 60)) return PLACE_DONE;
    if(setupMarket && MarketTooLate(s.postedUtc, now))
    {
-      long lateSecs = (long)(now - s.postedUtc);
-      why = StringFormat("read %d min after the post: too late to enter at the market (5 min at most)", (int)((lateSecs + 59) / 60));
+      why = "not placed within 5 min of the post: too late to enter at the market";
       return PLACE_SKIP;
    }
    // 2. The signal can be traded, and the price isn't past its SL

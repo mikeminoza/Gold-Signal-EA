@@ -295,6 +295,24 @@ def test_the_copier_trades_the_setup_the_app_sends():
     assert '#property version   "1.10"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
 
 
+def test_a_market_entry_whose_reply_was_lost_is_found_before_it_is_called_too_late():  # final review I1
+    """A market order whose reply was lost is tried again 10-60 s later: if that's past the 5 minutes, the trade that
+    went through must be found and managed with its levels from the fill, never recorded "skipped"."""
+    trade = (MQL / "GoldGroupCopier" / "Trade.mqh").read_text(encoding="utf-8")
+    place = trade[trade.index("int AutoPlace("):]
+    place = place[:place.index("\n}\n")]
+    assert "AutoRememberFound(s, " in place
+    assert place.index("AutoRememberFound(s, ") < place.index("MarketTooLate(")  # found first, then too late
+    found = trade[trade.index("bool AutoRememberFound("):]
+    found = found[:found.index("\n}\n")]
+    for call in ("AutoFindByTag(s)", "POSITION_PRICE_OPEN", "AutoPlanAt(", "AutoRemember(s, ", 'RecordAdd(s.id, "placed"'):
+        assert call in found, call
+    assert trade.index("bool AutoRememberFound(") < trade.index("int AutoPlace(")  # declared before it's used
+    # the reason the phone gets says what happened, not when the copier read it
+    assert '"not placed within 5 min of the post: too late to enter at the market"' in place
+    assert "min after the post" not in trade
+
+
 def test_the_copier_checks_use_the_apps_group_keys():
     checks = (MQL / "GoldGroupCopierChecks.mq5").read_text(encoding="utf-8")
     pairs = re.findall(r'GroupKey\("([^"]*)"\) == "([0-9A-F]{8})"', checks)

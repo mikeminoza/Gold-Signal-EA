@@ -37,7 +37,7 @@
 // Lines from copier 1.00 have no group field. The states:
 //   not_placed  not placed yet: detail says why (Auto trade off, spread, ...); tried again until the signal's hour is over
 //   skipped     never placed: the price was past the SL, the signal can't be traded as written, or (the setup's market
-//               entry) it was read more than 5 minutes after the post
+//               entry) it wasn't placed within 5 minutes of the post
 //   placed      a limit placed, or a trade opened at the market
 //   filled      the trade opened
 //   half        half closed and the SL moved to entry, or just the SL moved
