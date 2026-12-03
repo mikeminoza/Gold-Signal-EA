@@ -639,11 +639,12 @@ bool AutoIsGgc(long magic, string comment) { return magic == InpMagic || AutoTag
 
 // The first time a file names the groups (GGC_V2_<acct> not set yet): that time is saved, and every EA order and trade
 // without a group (copier 1.00's, or placed under format 1) is given the file's group, the group the app was reading
-// when they were placed. From then on 1.00's names count only for signals posted before that time.
+// when they were placed. From then on 1.00's names count only for signals posted before that time. Only while MT5 is
+// connected: before that its list of the account's orders and trades may not have loaded yet.
 void AutoGroupAdopt()
 {
    string v2 = AutoName("V2");
-   if(g_feedGroupKey == "" || GlobalVariableCheck(v2)) return;
+   if(g_feedGroupKey == "" || !TerminalInfoInteger(TERMINAL_CONNECTED) || GlobalVariableCheck(v2)) return;
    double key = GroupKeyNum(g_feedGroupKey);
    int adopted = 0;
    for(int i = OrdersTotal() - 1; i >= 0; i--)
@@ -668,13 +669,30 @@ void AutoGroupAdopt()
                adopted, g_feedGroupKey);
 }
 
+// The backstop for AutoGroupAdopt, for the selected limit when it has no group: copier 1.00's ("GGC <id>", no key),
+// placed before the first format-2 read, that MT5 hadn't listed yet when the adoption ran. It's given the file's
+// group now, as the adoption would have. Returns its group: the file's if adopted, else "" (not known).
+string AutoAdoptLate(ulong ticket, string comment)
+{
+   datetime v2 = AutoV2();
+   if(v2 == 0 || g_feedGroupKey == "" || AutoTagId(comment) <= 0 || AutoTagGroup(comment) != "") return "";
+   datetime placedUtc = (datetime)OrderGetInteger(ORDER_TIME_SETUP) - GmtOffset();
+   if(placedUtc >= v2) return "";
+   AutoSetFlag(AutoTicketName("G", ticket), GroupKeyNum(g_feedGroupKey));
+   PrintFormat("Auto trade: limit #%I64u from before Gold Signals named the groups given the group it reads (%s)", ticket,
+               g_feedGroupKey);
+   return g_feedGroupKey;
+}
+
 // Every second, live, once a file that names the groups (format 2) has been read: the EA's waiting limits on this
 // symbol that aren't the group in use's are deleted. All of them while the file doesn't place (no group's EA in use,
 // the app reading another group, a setup this copier doesn't know); else those of another group (the app switched).
-// Open trades are left alone: they finish with their own levels.
+// Open trades are left alone: they finish with their own levels. Nothing until MT5 is connected: before that its
+// list of the account's orders may not have loaded, and deleting fails anyway.
 void AutoGroupPending()
 {
    if(g_tester || g_feedHead.format != 2 || InpMagic <= 0 || !AutoLoggedIn()) return;
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return;
    AutoGroupAdopt();
    string why;
    if(FeedHeadPlaces(g_feedHead, why)) why = "Gold Signals switched to another group";
@@ -683,7 +701,10 @@ void AutoGroupPending()
       ulong ticket = OrderGetTicket(i);
       if(ticket == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
       if(!AutoPendingType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE))) continue;
-      if(GroupKeepsLimit(g_feedHead, GroupKeyNum(AutoOrderGroup(ticket, OrderGetString(ORDER_COMMENT))))) continue;
+      string comment = OrderGetString(ORDER_COMMENT);
+      string key = AutoOrderGroup(ticket, comment);
+      if(key == "") key = AutoAdoptLate(ticket, comment);   // 1.00's limit, listed after the adoption ran
+      if(GroupKeepsLimit(g_feedHead, GroupKeyNum(key))) continue;
       if(AutoDeleteOrder(ticket, "cancelled", why)) AutoForgetOrder(ticket);   // a refused delete is tried again next second
    }
 }

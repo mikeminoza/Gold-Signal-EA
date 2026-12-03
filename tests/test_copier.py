@@ -272,6 +272,9 @@ def test_the_copier_keeps_each_groups_signals_apart():
                  "FeedHeadPlaces(", "void AutoGroupPending()"):
         assert call in trade, call
     assert "AutoGroupPending();" in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
+    for fn in ("void AutoGroupPending()", "void AutoGroupAdopt()"):  # MT5 has the account's orders only once connected
+        body = trade[trade.index(fn):]
+        assert "TERMINAL_CONNECTED" in body[:body.index("\n}")], fn
 
 
 def test_the_copier_checks_use_the_apps_group_keys():
