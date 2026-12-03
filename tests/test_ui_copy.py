@@ -62,12 +62,13 @@ def test_ea_guide_lists_the_real_ea_inputs():
 def test_page_calls_only_what_the_bridge_and_the_preview_offer():  # updated
     js, fake = read("app.js"), read("fake-api.js")
     called = set(re.findall(r"\bapi\.(\w+)\(", js))
-    assert {"install_zone_ea", "use_ea", "remove_ea", "add_ea", "update_ea_setup", "set_ea_push_arrived"} <= called
+    assert {"install_zone_ea", "use_ea", "remove_ea", "add_ea", "update_ea_setup", "set_ea_push_arrived",
+            "update_in_mt5"} <= called
     bridge = {name for name in vars(Bridge) if not name.startswith("_") and callable(getattr(Bridge, name))}
     assert called - bridge == set()
     assert [name for name in sorted(called) if f"{name}:" not in fake] == []
     for action in ("ea-guide", "ea-install", "ea-arrived", "open-eas", "ea-use", "ea-remove", "ea-add",
-                   "ea-update-setup", "ea-details", "ea-switch-back"):
+                   "ea-update-setup", "ea-details", "ea-switch-back", "ea-update-mt5"):
         assert f'"{action}"' in js, action
     assert '"ea-guide"' in fake and "ea_attached:" in fake and "zone_ea," in fake and "eas:" in fake
 
@@ -88,6 +89,23 @@ def test_the_ea_page_says_what_the_design_says():
                  "Add GoldZoneSignals", "Add an EA for ", "Update the setup", "Copies its signals: ",
                  "Zone strategy, not from a group"):
         assert text in js, text
+
+
+def test_an_ea_in_mt5_thats_not_this_apps_version_has_update_in_mt5_on_its_row():  # final review C2
+    js = read("app.js")
+    start = js.index("function easRowHtml(")
+    row = js[start:js.index("\n}\n", start)]
+    assert 'data-action="ea-update-mt5"' in row and ">Update in MT5</button>" in row
+    assert '"old"' in row  # only while MT5's copy is old
+    for text in ("Yes, but not this app's version: click Update in MT5",
+                 'check that its panel on the chart shows "Copies: …" (or "Paused: …"); if it shows neither, '
+                 "remove it from the chart and attach it again."):
+        assert text in js, text
+    assert "version: click Update\"" not in js  # the button Settings used to have
+    assert js.count("not this app's version: click Update in MT5") == 2  # GoldZoneSignals and the copier
+    for name in ("easUse", "easUpdateInMt5"):  # an update in place says how to check MT5 reloaded the copier
+        start = js.index(f"async function {name}(")
+        assert "EAS_COPIER_RELOADED" in js[start:js.index("\n}\n", start)], name
 
 
 def test_push_examples_use_the_eas_own_words():

@@ -875,6 +875,45 @@ def test_a_switch_that_fails_inside_use_puts_the_group_back_and_says_so(tmp_path
     assert s["mode"] == "live" and s["eas"]["in_use"]["kind"] == "none" and b._engine is not None  # reading -1001 again
 
 
+def test_update_in_mt5_replaces_an_old_copy_one_ea_action_at_a_time(tmp_path):  # final review C2
+    from goldsignals.desktop.app import EA_BUSY
+
+    b, experts = live_bridge(tmp_path)
+    assert b._install("GoldGroupCopier")["ok"] and b._install("GoldZoneSignals")["ok"]
+    (experts / "GoldGroupCopier.mq5").write_text("// copier 1.00: it can't read the app's setup")
+    (experts / "GoldZoneSignals.mq5").write_text("// an older GoldZoneSignals")
+    b._mt5_installs(fresh=True)
+    s = b.state()
+    assert s["copier"]["install_state"] == "old" and s["zone_ea"]["install_state"] == "old"
+    b._ea_installing.acquire()  # another EA action is running (a double click)
+    assert b.update_in_mt5("group") == {"ok": False, "results": [], "error": EA_BUSY}
+    b._ea_installing.release()
+    r = b.update_in_mt5("group")
+    assert r["ok"] is True and r["error"] is None and r["fetch"] == no_github() and len(r["results"]) == 1
+    s = b.state()
+    assert s["copier"]["install_state"] == "current" and s["zone_ea"]["install_state"] == "old"
+    assert b.update_in_mt5("zone")["ok"] is True and b.state()["zone_ea"]["install_state"] == "current"
+    assert b.update_in_mt5("both") == {"ok": False, "results": [], "error": "Unknown EA: both"}
+
+
+def test_an_old_copier_that_isnt_reading_says_update_in_mt5(tmp_path):  # final review C2
+    from datetime import UTC, datetime, timedelta
+
+    b, experts = live_bridge(tmp_path)
+    assert b._install("GoldGroupCopier")["ok"]
+    listed(b, "-1001", "Gold VIP Signals")
+    assert b.use_ea("group", "-1001")["ok"]
+    b._feed_once()
+    now, read = datetime.now(UTC), datetime.now(UTC) - timedelta(minutes=10)  # running, but not reading the file
+    (status_dir(tmp_path) / "copier.txt").write_bytes((EA_STATUS.format(now=now.strftime("%Y-%m-%d %H:%M:%S"))
+                                                       + f"feed_utc={read:%Y-%m-%d %H:%M:%S}\r\n").encode())
+    assert b.state()["copier"]["problem"] == "The copier isn't reading the app's signals yet (it reads them every second)."
+    (experts / "GoldGroupCopier.mq5").write_text("// copier 1.00: it can't read the app's setup")
+    b._mt5_installs(fresh=True)
+    assert b.state()["copier"]["problem"] == ("GoldGroupCopier in MT5 is too old to read the app's signals: "
+                                              "click Update in MT5")
+
+
 def test_use_a_groups_ea_needs_telegram_and_changes_nothing(tmp_path):
     fake_mt5(tmp_path)
     b, _ = bridge(tmp_path, compile_ea=fake_compile)

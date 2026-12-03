@@ -466,13 +466,13 @@ class Bridge:
         """The GoldGroupCopier EA as Settings shows it: copier_summary(), whether it's installed and this app's
         version, and the signals file the app writes for it."""
         feed = self._feed.summary()
+        self._mt5_installs()
         try:
             self._copier_status = read_status(self._ea_appdata, previous=self._copier_status, file=COPIER_STATUS_FILE)
-            summary = copier_summary(self._copier_status, datetime.now(UTC), feed)
+            summary = copier_summary(self._copier_status, datetime.now(UTC), feed, self._copier_state)
         except Exception:  # the copier's part must never break the window's state
             log.exception("couldn't read the copier's status")
             summary = copier_summary(None, datetime.now(UTC), feed)
-        self._mt5_installs()
         summary.update({"install_state": self._copier_state, "installed": self._copier_state != "none",
                         "live": self._mode == "live", "feed": feed})
         summary.update(self._choice_fields("copier", self._copier_status, summary))
@@ -945,6 +945,16 @@ class Bridge:
         its row is added."""
         kind = str(kind or "")
         return self._alone(lambda: self._add(kind), {"ok": False, "error": EA_BUSY})
+
+    def update_in_mt5(self, kind):
+        """The EA page's Update in MT5, on a row whose EA in MT5 isn't this app's version: "zone" puts this app's
+        GoldZoneSignals in MT5, "group" this app's GoldGroupCopier (the newest from GitHub first; see `_install`). MT5
+        itself is never opened. Returns what `install_zone_ea` returns: ok, results (one per MT5 folder), error, fetch."""
+        kind = str(kind or "")
+        names = {"zone": ZONE_NAME, "group": COPIER_NAME}
+        if kind not in names:
+            return {"ok": False, "results": [], "error": f"Unknown EA: {kind}"}
+        return self._alone(lambda: self._install(names[kind]), {"ok": False, "results": [], "error": EA_BUSY})
 
     def update_ea_setup(self, group):
         """The EA page's Update the setup: a listed group's setup worked out again, in the background, from that

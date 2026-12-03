@@ -361,6 +361,9 @@
         setTimeout(() => { easRows.push(groupRow(group, readGroup.name, WAYS)); easWork = { group: null, running: false, progress: null, error: null }; }, 3000);
         return ok({ error: null });
       },
+      update_in_mt5: (kind) => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
+        results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
+        .then((r) => { Object.assign(kind === "zone" ? zone_ea : copier, { installed: true, install_state: "current" }); return r; }),
       update_ea_setup: (group) => {
         easWork = { group, running: true, progress: "Grading the four ways on the group's old signals", error: null };
         setTimeout(() => { const r = easRows.find((x) => x.group === group); if (r) Object.assign(r, groupRow(group, r.name, WAYS)); easWork = { group: null, running: false, progress: null, error: null }; }, 2500);

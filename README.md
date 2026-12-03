@@ -331,7 +331,10 @@ from that group's own signals.
 **The copier's setup comes from the app,** not from MT5's inputs: it enters at the market only **within 5 minutes of
 the post** (a limit way waits an hour), and it trades that EA's way. **Upgrading:** if you had GoldGroupCopier chosen
 before, the group the app reads gets its EA in use, with **today's setup** (the limit entry and half-and-rest exits
-below), until you press Update the setup.
+below), until you press Update the setup. After updating the app, click **Update in MT5** on that EA's row: **until
+then the copier places nothing new**, because the copier in MT5 is too old to read what the app now sends (its row
+says so). Then check that the copier's panel on the chart shows "Copies: …"; if it doesn't, remove it from the chart
+and attach it again. An EA whose copy in MT5 isn't this app's version always shows **Update in MT5** on its row.
 
 ## Trading the group's own signals: the GoldGroupCopier EA
 

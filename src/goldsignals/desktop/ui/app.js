@@ -903,6 +903,10 @@ function easCopierLines() {
     <span class="sub">Signals sent to it: ${copierFeedText()}</span>`;
 }
 
+// The EA a row runs in MT5, when the row shows its install: GoldZoneSignals, or the copier on the row of the group's EA
+// in use or paused (the rows that show the copier's lines)
+const easInMt5 = (r) => (r.kind === "zone" ? S.zone_ea : r.kind === "group" && r.state !== "off" ? S.copier : null);
+
 function easRowHtml(r, i) {
   const key = easKey(r);
   const data = `data-kind="${r.kind}" ${r.kind === "group" ? `data-group="${esc(r.group)}"` : ""}`;
@@ -911,13 +915,16 @@ function easRowHtml(r, i) {
   const use = r.state === "paused" ? `<button class="btn" data-action="ea-switch-back" ${data} ${off}>Switch back</button>`
     : r.state === "in_use" ? '<button class="btn" disabled>In use</button>'
     : `<button class="btn" data-action="ea-use" ${data} ${off}>Use</button>`;
+  const mt5 = easInMt5(r);
+  const update = mt5 && mt5.install_state === "old" // MT5 has an older copy: it can't run what the app sends
+    ? `<button class="btn primary" data-action="ea-update-mt5" data-kind="${r.kind}" ${off}>Update in MT5</button>` : "";
   const armed = eas.armed === key;
   const tag = r.state === "in_use" ? ' <span class="pill grey">IN USE</span>' : r.state === "paused" ? ' <span class="pill grey">PAUSED</span>' : "";
   return `<div class="it ea-it"><span><b>${i + 1}. ${esc(r.name)}</b>${tag}
       <span class="sub">${desc}</span><span class="sub">${easSecondLine(r)}</span>
       ${r.kind === "group" && r.state !== "off" ? easCopierLines() : ""}
       ${r.state === "paused" ? `<span class="sub bad">${esc(r.why)}</span>` : ""}</span>
-    <span class="btns">${use}<button class="btn" data-action="ea-details" ${data}>Details</button>
+    <span class="btns">${update}${use}<button class="btn" data-action="ea-details" ${data}>Details</button>
       <button class="btn ${armed ? "danger" : ""}" data-action="ea-remove" ${data} ${off}>${armed ? "Yes, remove it" : "Remove"}</button></span></div>`;
 }
 
@@ -1039,13 +1046,36 @@ function easShow(text, bad = false) {
   if (sheet === "ea-group") renderEaGroup(true);
 }
 
+// After the copier is updated in place: MT5 normally reloads it on its chart, and its panel says whether it did
+const EAS_COPIER_RELOADED =
+  'If GoldGroupCopier is on a chart, check that its panel on the chart shows "Copies: …" (or "Paused: …"); if it shows neither, remove it from the chart and attach it again.';
+
 async function easUse(kind, group) {
   const r = await easDo(() => api.use_ea(kind, group || null), "That EA couldn't be used.");
   if (!r) return;
   const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
   const added = r.ok && r.added
-    ? `Added ${kind === "zone" ? "GoldZoneSignals" : "GoldGroupCopier"} to MT5: attach it to an XAUUSD chart (Navigator › Expert Advisors), then turn on its Auto trade.` : "";
+    ? `Added ${kind === "zone" ? "GoldZoneSignals" : "GoldGroupCopier"} to MT5: attach it to an XAUUSD chart (Navigator › Expert Advisors), then turn on its Auto trade.`
+    : r.ok && kind === "group" && r.fetch ? `Updated GoldGroupCopier in MT5 (it was an older version). ${EAS_COPIER_RELOADED}` : "";
   easShow(r.ok ? `${fetched}${added}`.trim() : `${fetched}${r.error}`, !r.ok);
+}
+
+// Update in MT5: this app's version of the row's EA replaces MT5's older copy (GitHub first, as Add does)
+async function easUpdateInMt5(kind) {
+  const zone = kind === "zone";
+  const name = zone ? "GoldZoneSignals" : "GoldGroupCopier";
+  const r = await easDo(() => api.update_in_mt5(kind), `${name} couldn't be updated in MT5.`);
+  if (!r) return;
+  const results = r.results || [];
+  const installed = results.filter((x) => x.ok).length;
+  const skipped = results.filter((x) => x.skipped).length;
+  const fetched = r.fetch && r.fetch.note ? `${r.fetch.note} ` : "";
+  const reloaded = zone
+    ? 'If it\'s on a chart, check that MT5\'s Experts tab says "Gold Zone Signals ready" again; if not, remove it from the chart and attach it again.'
+    : EAS_COPIER_RELOADED;
+  easShow(r.ok
+    ? `${fetched}Updated ${name} in ${plural(installed, "MT5 folder")}.${skipped ? ` Skipped ${plural(skipped, "folder")} without MetaEditor64.exe.` : ""} ${reloaded}`
+    : `${fetched}${r.error}`, !r.ok);
 }
 
 // Remove asks first: the first click explains, the second removes.
@@ -1089,6 +1119,7 @@ async function easClick(t) {
     case "ea-remove": return easRemove(d.kind, d.group);
     case "ea-add": return easAdd(d.kind);
     case "ea-update-setup": return easUpdateSetup(d.group);
+    case "ea-update-mt5": return easUpdateInMt5(d.kind);
     case "ea-details":
       if (d.kind === "zone") return openEa();
       eas.group = d.group;
@@ -1464,7 +1495,7 @@ function eaStatusText() {
 const eaInstalledText = () => {
   const z = S.zone_ea;
   if (!z || !z.installed) return "Not yet";
-  return z.install_state === "old" ? "Yes, but not this app's version: click Update" : "Yes, up to date";
+  return z.install_state === "old" ? "Yes, but not this app's version: click Update in MT5" : "Yes, up to date";
 };
 
 function geminiStatusText() {
@@ -1497,7 +1528,7 @@ function copierStatusText() {
 const copierInstalledText = () => {
   const c = S.copier;
   if (!c || !c.installed) return "Not yet";
-  return c.install_state === "old" ? "Yes, but not this app's version: click Update" : "Yes, up to date";
+  return c.install_state === "old" ? "Yes, but not this app's version: click Update in MT5" : "Yes, up to date";
 };
 function copierFeedText() {
   const c = S.copier;

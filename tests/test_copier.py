@@ -240,8 +240,11 @@ def test_the_copiers_status_says_what_to_fix_first(tmp_path):
     assert "switch to Live" in copier_summary(st, NOW, {"written_at": None, "mt5_here": True})["problem"]
     stale = write_status(tmp_path, NOW, "2026-12-03 09:40:00")
     assert "isn't reading" in copier_summary(stale, NOW, live)["problem"]
+    assert copier_summary(stale, NOW, live, install_state="old")["problem"] == (  # copier 1.00 refuses format 2
+        "GoldGroupCopier in MT5 is too old to read the app's signals: click Update in MT5")
     gone = write_status(tmp_path, NOW - timedelta(minutes=5), "2026-12-03 09:40:00")
     assert "isn't on a chart" in copier_summary(gone, NOW, live)["problem"]
+    assert "isn't on a chart" in copier_summary(gone, NOW, live, install_state="old")["problem"]
 
 
 MQL = Path(__file__).resolve().parents[1] / "mql5"

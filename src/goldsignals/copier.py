@@ -59,6 +59,7 @@ FEED_STALE = timedelta(minutes=2)  # the EA last read a file older than this: it
 FILL_MINUTES = 60  # the EA's default InpFillMinutes: a signal older than this isn't placed any more
 ACTIVE = ("placed", "filled", "half")  # the copier has the signal's trade waiting or open in MT5
 NOT_SEEN = f"The copier hasn't run yet: attach {EA_NAME} to an XAUUSD chart."
+TOO_OLD = f"{EA_NAME} in MT5 is too old to read the app's signals: click Update in MT5"
 STATES = ("ok", "deleted", "skip", "app")
 _HEADER = "id,rev,posted_utc,direction,entry_low,entry_high,sl,state"
 _NL = "\r\n"  # MT5 reads a text file's lines up to \r\n
@@ -247,9 +248,11 @@ def _count(st: EaStatus, key: str) -> int:
         return 0
 
 
-def copier_summary(st: EaStatus | None, now: datetime, feed: dict) -> dict:
-    """What Settings shows about the copier: the zone EA's summary (seen, fresh, auto, algo, account...) plus whether
-    it reads the app's signals. `problem` is the first thing to fix, in plain words, or None."""
+def copier_summary(st: EaStatus | None, now: datetime, feed: dict, install_state: str = "current") -> dict:
+    """What the EA page shows about the copier: the zone EA's summary (seen, fresh, auto, algo, account...) plus
+    whether it reads the app's signals. `problem` is the first thing to fix, in plain words, or None. `install_state`
+    is ea_state() for the copier: an "old" one that isn't reading is too old for the app's file (copier 1.00 refuses
+    format 2), and the EA page's Update in MT5 fixes that."""
     out = status_summary(st, now)
     out["feed_at"] = None
     out["waiting"] = out["open"] = 0
@@ -266,7 +269,8 @@ def copier_summary(st: EaStatus | None, now: datetime, feed: dict) -> dict:
             out["problem"] = ("The app isn't sending signals to the copier: switch to Live in Settings."
                               if feed.get("mt5_here") else "MT5's shared folder isn't on this PC.")
         elif read is None or now - read > FEED_STALE:
-            out["problem"] = "The copier isn't reading the app's signals yet (it reads them every second)."
+            out["problem"] = (TOO_OLD if install_state == "old"
+                              else "The copier isn't reading the app's signals yet (it reads them every second).")
         else:
             out["problem"] = None  # pushes are a bonus for the copier: its job is the trades
     return out
