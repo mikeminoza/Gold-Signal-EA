@@ -479,6 +479,7 @@ const RES_NOTP_HINT = {
 async function openResults() {
   res.shown = 50;
   openSheet("results");
+  refreshGroupCheck();
   await api.refresh_results();
   return loadResults();
 }
@@ -486,9 +487,56 @@ async function openResults() {
 async function loadResults() {
   clearTimeout(res.timer);
   if (sheet !== "results") return;
+  const was = res.data && res.data.running;
   res.data = await api.results(res.period, res.entry, res.no_tp);
   renderResults();
   if (res.data.running && sheet === "results") res.timer = setTimeout(loadResults, 700);
+  else if (was) refreshGroupCheck(); // Results may have just saved the gold prices the check needs
+}
+
+/* Results' "Can this group's strategy be copied?" (groupcheck.py): hints from the group's history, not proof */
+
+const gc = { data: null, open: true, timer: null };
+const GC_MARK = { true: ["sys", "✓", "Looks like a program"], false: ["per", "✗", "Looks like a person"], null: ["", "–", "Not checked"] };
+
+async function refreshGroupCheck() {
+  await api.refresh_group_check();
+  return loadGroupCheck();
+}
+
+async function loadGroupCheck() {
+  clearTimeout(gc.timer);
+  if (sheet !== "results") return;
+  gc.data = await api.group_check();
+  renderResults();
+  if (gc.data.running && sheet === "results") gc.timer = setTimeout(loadGroupCheck, 700);
+}
+
+function groupCheckBox() {
+  const g = gc.data;
+  if (!g || g.state === "no_group") return "";
+  const ready = g.state === "ready" && g.enough;
+  let body;
+  if (g.state === "loading" || g.state === "none") body = `<div class="state-note">${esc(g.progress || "Checking…")}</div>`;
+  else if (g.state === "error") body = `<div class="warn">${esc(g.error)}</div>`;
+  else if (!g.enough) body = `<div class="state-note">${esc(g.verdict_text)}</div>`;
+  else {
+    const signs = g.signs.map((s) => {
+      const [cls, mark, tip] = GC_MARK[s.system];
+      return `<div class="it"><span><span class="gc-mark ${cls}" title="${tip}">${mark}</span>${esc(s.title)}<span class="sub">${esc(s.text)}</span></span>
+        <span class="v num">${plural(s.weight, "point")}</span></div>`;
+    }).join("");
+    body = `${g.error ? `<div class="warn">${esc(g.error)}</div>` : ""}
+      <div class="gc-verdict ${g.verdict}"><b>${esc(g.verdict_text)}</b>
+        <span class="sub num">${g.score} of ${g.checked} points look like a system, from all ${g.signals} signals. Hints
+          from the group's history, not proof.${g.running ? " Checking again…" : ""}</span></div>
+      ${gc.open ? `<div class="setlist">${signs}</div>
+        <p class="hint">✓ looks like a program posting, ✗ like a person deciding, – not checked. A system's rules might be
+          found and traded by an EA on its own; a person's judgement can only be copied signal by signal, with the
+          copier.</p>` : ""}`;
+  }
+  return `<div class="gc"><div class="row"><div class="sect">Can this group's strategy be copied?</div>
+      ${ready ? `<button class="link" data-action="gc-toggle">${gc.open ? "Hide why" : "Show why"}</button>` : ""}</div>${body}</div>`;
 }
 
 function resControls() {
@@ -598,15 +646,15 @@ function renderResults() {
   if (d.state === "no_group") {
     body = `<div class="empty">Connect your signal group first: Results replays its signals.<br><a data-action="open-settings">Open Settings ›</a></div>`;
   } else if (d.state === "loading" || d.state === "none") {
-    body = `<div class="empty"><span class="dot green pulse" style="display:inline-block"></span> ${esc(d.progress || "Starting…")}<br>
+    body = `${groupCheckBox()}<div class="empty"><span class="dot green pulse" style="display:inline-block"></span> ${esc(d.progress || "Starting…")}<br>
       The first time, it downloads the gold prices since the group's first signal, which takes a few minutes. After that it's quick.</div>`;
   } else if (d.state === "error") {
-    body = `<div class="warn">${esc(d.error)}</div><div class="btns"><button class="btn" data-action="res-refresh">Try again</button></div>`;
+    body = `${groupCheckBox()}<div class="warn">${esc(d.error)}</div><div class="btns"><button class="btn" data-action="res-refresh">Try again</button></div>`;
   } else if (d.state === "empty") {
-    body = `${resControls()}<div class="empty">No signals in this period.</div>`;
+    body = `${groupCheckBox()}${resControls()}<div class="empty">No signals in this period.</div>`;
   } else {
     const c = d.claims;
-    body = `${resControls()}
+    body = `${groupCheckBox()}${resControls()}
       ${d.running ? `<div class="state-note">Updating: ${esc(d.progress || "")}</div>` : ""}
       ${d.warning ? `<div class="warn">${esc(d.warning)}</div>` : ""}
       ${d.error ? `<div class="warn">${esc(d.error)}</div>` : ""}
@@ -640,6 +688,7 @@ async function resultsClick(t) {
   if (t.dataset.resNotp) { res.no_tp = t.dataset.resNotp; res.shown = 50; return loadResults(); }
   switch (t.dataset.action) {
     case "res-refresh": await api.refresh_results(); return loadResults();
+    case "gc-toggle": gc.open = !gc.open; return renderResults();
     case "res-more": res.shown += 100; return renderResults();
     case "res-table": res.table = !res.table; return renderResults();
   }

@@ -512,6 +512,48 @@ def test_the_ea_page_replays_without_the_group(tmp_path):
     assert out["state"] == "empty" and out["period"] == "90" and out["group"] is None  # no prices, so no signals
 
 
+def test_group_check_before_the_group_is_connected(tmp_path):
+    b, _ = bridge(tmp_path)
+    b._group_check._spawn = lambda job: job()  # work it out now, not on a thread
+    assert b.refresh_group_check() == {"ok": True}
+    out = b.group_check()
+    assert out["state"] == "no_group" and out["enough"] is False and out["signals"] == 0 and out["running"] is False
+
+
+def test_group_check_reads_the_groups_history_and_saved_prices(tmp_path):
+    import lzma
+    import struct
+    from datetime import timedelta
+
+    from goldsignals.db import connect, save_message, save_parse
+    from goldsignals.models import Direction, RawMessage, Signal
+    from goldsignals.prices import day_path
+    from test_groupcheck import bot_history
+
+    make_ready(tmp_path)
+    signals, day_bars = bot_history()
+    conn = connect(tmp_path / "data" / "gold-1001.db")
+    for i, s in enumerate(signals, 1):
+        save_message(conn, RawMessage(i, s.at, s.text))
+        save_parse(conn, i, 0, Signal(Direction(s.direction), s.entry_low, s.entry_high, s.sl, (s.tp1,)))
+    conn.commit()
+    conn.close()
+    cache = tmp_path / "data" / "prices" / "XAUUSD"  # the prices Results saved: the check downloads nothing
+    cache.mkdir(parents=True)
+    for d in {s.at.date() - timedelta(days=k) for s in signals for k in (0, 1)}:
+        rows = [(o - day_bars(d)[0][0], round(op * 1000), round(c * 1000), round(lo * 1000), round(h * 1000), 1.0)
+                for o, op, h, lo, c in day_bars(d)]
+        day_path(cache, d).write_bytes(lzma.compress(b"".join(struct.pack(">5if", *r) for r in rows),
+                                                     format=lzma.FORMAT_ALONE))
+    b, _ = bridge(tmp_path, price_download=lambda url: (_ for _ in ()).throw(AssertionError("no downloads")))
+    b._group_check._spawn = lambda job: job()
+    b.refresh_group_check()
+    out = b.group_check()
+    assert out["state"] == "ready" and out["enough"] is True and out["signals"] == 60
+    assert (out["verdict"], out["score"], out["checked"]) == ("system", 9, 9)
+    assert [s["key"] for s in out["signs"]] == ["candle", "price", "chatter", "template", "sl", "tp", "quiet"]
+
+
 def fake_mt5(tmp_path):
     """An MT5 install under tmp_path (with a MetaEditor that's never run) and its data folder's Experts."""
     program = tmp_path / "MT5"

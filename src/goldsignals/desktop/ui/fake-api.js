@@ -125,6 +125,25 @@
       if (entry === "limit" && unfilled) return { ...base, outcome: "Price never came to their entry", counted: false, pips: null, r: null };
       return { ...base, ...x, counted: true };
     });
+  // Results' "Can this group's strategy be copied?" (#results: a person's judgement, like the group the app reads)
+  let checkReady = view === "results-none" ? -1 : 0;
+  const groupCheck = () => {
+    const none = { enough: false, signals: 0, needed: 50, verdict: null, signs: [], error: null };
+    if (checkReady < 0) return { ...none, state: "no_group", running: false, progress: null };
+    if (checkReady < 1) { checkReady += 1; return { ...none, state: "loading", running: true, progress: "Reading the group's history…" }; }
+    const sign = (key, title, weight, system, text) => ({ key, title, weight, system, text });
+    return { state: "ready", running: false, progress: null, error: null, enough: true, signals: 427, needed: 50,
+      score: 2, checked: 8, verdict: "person", verdict_text: "Looks like a person's judgement: copy its signals with the copier.",
+      updated_at: now.toISOString(), signs: [
+        sign("candle", "Posted as a candle closes", 2, false, "21% of signals were posted in the first minute after a 5-minute candle closed (by chance: 20%)."),
+        sign("price", "A simple price rule", 2, false, "Fading gold's last 15-minute move matches their direction 83% of the time, and they take 9% of the 2,140 moments it fires in their hours."),
+        sign("chatter", "Few human touches", 1, false, "10.2 messages per signal that are neither signals nor updates (chatter, comments, promotions)."),
+        sign("template", "One message layout", 1, true, "78% of signals share one layout (numbers and buy/sell aside)."),
+        sign("sl", "A fixed SL distance", 1, true, "64% of signals put the SL $5.00 from the entry."),
+        sign("tp", "Fixed TP multiples", 1, null, "Not checked: no signal has both an SL and a TP."),
+        sign("quiet", "No quiet hours", 1, false, "Quiet from 17:00 to 06:00 UTC (13 hours in a row with under 2% of signals), like someone who sleeps."),
+      ] };
+  };
   let resultsReady = view === "results-none" ? -1 : 0;
   const results = (period, entry, noTp) => {
     const choice = { period, entry, no_tp: noTp, error: null };
@@ -256,6 +275,8 @@
       remove_gemini_key: () => { gemini.configured = false; return ok(); },
       results: (period, entry, noTp) => Promise.resolve(results(period, entry, noTp)),
       refresh_results: () => ok(),
+      group_check: () => Promise.resolve(groupCheck()),
+      refresh_group_check: () => ok(),
       ea_results: (period) => Promise.resolve(eaPage(period)),
       refresh_ea_results: () => ok(),
       set_risk: (v) => ok({ risk_pct: v }), set_balance: (v) => ok({ balance: v }),

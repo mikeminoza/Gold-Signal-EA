@@ -285,3 +285,10 @@ div.res-row:hover { background: none; }
 .res-row .what .sub { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
 .res-row .out .sub { display: block; font-size: 11px; color: var(--dim); margin-top: 1px; }
 .res-row .out .sub.same { color: var(--gain); }
+.gc { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.gc-verdict { background: var(--raised); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; }
+.gc-verdict.system { background: var(--gain-soft); }
+.gc-verdict .sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.gc-mark { display: inline-block; width: 18px; font-weight: 700; color: var(--dim); }
+.gc-mark.sys { color: var(--gain); }
+.gc-mark.per { color: var(--loss); }

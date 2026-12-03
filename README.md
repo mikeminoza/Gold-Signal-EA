@@ -129,6 +129,22 @@ signal arrives; clicking it opens that signal.
   The first time, it downloads the gold prices since the group's first signal from Dukascopy's free feed, which takes a
   few minutes; they're kept in `data/prices/`, so after that it's quick. Click a signal to see its message. It uses a
   $0.30 spread and follows each signal on its own, so your broker's fills will differ.
+
+  At the top, **Can this group's strategy be copied?** looks at the group's history (at least 50 signals) for signs of
+  a program posting rather than a person deciding, and gives a verdict out of 9 points:
+  - posted in the first minute after a 5-minute candle closes, for 60% or more of signals (2 points)
+  - a simple gold price rule (fade or follow the last 15-minute move, or trade a break of the last hour's high or
+    low) matches their direction 76% of the time or more, **and** they take at least half the moments it fires in
+    their usual hours (2 points)
+  - under 1 message per signal that's neither a signal nor an update (1 point)
+  - 70% or more of signals in one layout, numbers aside (1 point)
+  - 60% or more with the same SL distance, to $0.50 (1 point), and the same TP1 as a multiple of the risk (1 point)
+  - no 6 hours in a row (UTC) with under 2% of signals (1 point)
+
+  6 or more: "looks like a system", so its rules might be found and an EA could trade them on its own. 3 or less:
+  "looks like a person's judgement", so copy its signals with the copier. A sign with nothing to check (no saved gold
+  prices yet, no TPs) is left out of the total. These are hints from the group's history, not proof. To check another
+  group, choose it in setup: each group keeps its own database, so switching back loses nothing.
 - **EA:** everything the GoldZoneSignals EA (below) would have done, replayed on the same gold prices, no MT5 needed.
   It shows:
   - a plain verdict: whether it made or lost money, its win rate, and the win rate its exits need to break even

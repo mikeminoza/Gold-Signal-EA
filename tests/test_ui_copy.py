@@ -85,3 +85,14 @@ def test_push_examples_use_the_eas_own_words():
                 "the max lot must be above 0", "the smallest lot, %s, is over the max lot %s"]:
         assert why in trade, why
         assert why.replace("%s", "{}").format("0.10", "0.05") in js, why
+
+
+def test_group_check_says_hints_not_proof_when_hidden_and_shows_a_failed_recheck():
+    js = read("app.js")
+    start = js.index("function groupCheckBox()")
+    box = js[start:js.index("\n}\n", start)]
+    ready = box[box.index("else {"):]  # the verdict, after the loading, error and not-enough states
+    always = ready[:ready.index("gc.open ?")]  # shown even with "Hide why"
+    assert "not proof" in always
+    assert "g.error" in always  # a re-check that failed after an earlier verdict says so
+    assert "all " in always and "g.signals" in always  # it covers every signal, not the period chosen below it

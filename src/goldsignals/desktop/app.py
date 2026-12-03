@@ -28,6 +28,7 @@ from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
+from goldsignals.desktop.groupcheck import GroupCheck
 from goldsignals.desktop.results import Results
 from goldsignals.eachoice import CHOICES, ChoiceWriter
 from goldsignals.eachoice import DEFAULT as CHOICE_DEFAULT
@@ -126,6 +127,8 @@ class Bridge:
         # The EA page: the GoldZoneSignals EA replayed on the same prices, next to the group's signals
         self._ea_results = EaResults(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
                                      download=price_download)
+        # Results' "Can this group's strategy be copied?": hints from the group's history and the saved gold prices
+        self._group_check = GroupCheck(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD")
         self._loop = asyncio.new_event_loop()  # Telegram setup keeps one client across calls, on one loop
         threading.Thread(target=self._loop.run_forever, daemon=True, name="gold-signals-setup").start()
         self._open(None)
@@ -489,6 +492,14 @@ class Bridge:
 
     def refresh_results(self):
         return self._results.refresh()
+
+    def group_check(self):
+        """Can the group's strategy be copied? The signs and the verdict (Results). `refresh_group_check` works them
+        out again, from the prices Results saved."""
+        return self._group_check.get()
+
+    def refresh_group_check(self):
+        return self._group_check.refresh()
 
     def ea_results(self, period="all"):
         """The EA page: every signal the GoldZoneSignals EA would have given, replayed on real prices.
