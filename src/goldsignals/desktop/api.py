@@ -20,6 +20,7 @@ from goldsignals.db import (
     count_since,
     current_text,
     get_setting,
+    is_not_taken,
     label_review,
     linked_updates,
     next_review,
@@ -27,6 +28,7 @@ from goldsignals.db import (
     pending_review_count,
     record_order,
     recent_signal_ids,
+    set_not_taken,
     set_setting,
     signal_at,
     signal_state,
@@ -84,6 +86,7 @@ class DesktopApi:
         lot = current_lot(self.settings_conn, self.settings, s)
         updates = linked_updates(self.conn, stored.message_id)
         latest = updates[-1] if updates else None
+        not_taken = is_not_taken(self.conn, stored.message_id)
         return {
             "id": stored.message_id,
             "direction": s.direction.value,
@@ -101,8 +104,9 @@ class DesktopApi:
             "is_new": stored.message_id in self._new,
             "latest_update": None if latest is None else {"text": describe_followup(latest[2]), "at": _iso(latest[1])},
             "check": self._check(s, sl=self._current_sl(stored)[0])
-            if s.market and signal_state(self.conn, stored.message_id) == "open" else None,
+            if s.market and not not_taken and signal_state(self.conn, stored.message_id) == "open" else None,
             "orders": orders_for(self.conn, stored.message_id),
+            "not_taken": not_taken,  # the user said they didn't place it: no live check, no alerts for it
         }
 
     def _check(self, s, price: dict | None = None, sl: float | None = None) -> dict | None:
@@ -231,6 +235,21 @@ class DesktopApi:
             set_setting(self.settings_conn, "bring_to_front", "1" if on else "0")
         return {"ok": True}
 
+    def set_taken(self, message_id: int, taken: bool) -> dict:
+        """"I didn't take it" (taken False) or "I took it after all" (True). A signal not taken loses its live price
+        check, its updates, edits and deletion aren't alerted, and the EA data export says so. One placed from Gold
+        Signals can't be marked not taken: the order is in MT5."""
+        with self._lock:
+            stored = signal_at(self.conn, int(message_id))
+            if stored is None:
+                return {"ok": False, "error": "That signal isn't here any more."}
+            placed = orders_for(self.conn, stored.message_id)
+            if not taken and placed:
+                return {"ok": False, "error": f"You placed this signal from Gold Signals (ticket #{placed[-1]['ticket']}), "
+                        "so it was taken. Close the trade in MT5 if you don't want it."}
+            set_not_taken(self.conn, stored.message_id, not taken, self.now())
+            return {"ok": True, "not_taken": not taken}
+
     # --- the NEW badge -----------------------------------------------------------------------
 
     def note_new_signal(self, message_id: int) -> None:
@@ -254,6 +273,8 @@ class DesktopApi:
             state = signal_state(self.conn, stored.message_id)
             if state != "open":
                 return {"ok": False, "error": f"This signal is {state}: the group has ended it."}
+            if is_not_taken(self.conn, stored.message_id):
+                return {"ok": False, "error": "You marked this signal \"not taken\". Click \"I took it after all\" first."}
             if not stored.signal.market:
                 return {"ok": False, "error": "This is a LIMIT/STOP signal: the group's order waits for a price. "
                         "Place it as a pending order in MT5 yourself (copy the entry prices)."}

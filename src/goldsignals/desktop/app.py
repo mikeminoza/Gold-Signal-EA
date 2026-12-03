@@ -354,6 +354,10 @@ class Bridge:
         self._api.mark_seen(message_id)
         return {"ok": True}
 
+    def set_signal_taken(self, message_id, taken):
+        """"I didn't take it" (taken false) or "I took it after all" (true) for one of the group's signals."""
+        return self._api.set_taken(message_id, bool(taken))
+
     def copy(self, text):
         try:
             self._clipboard(str(text))

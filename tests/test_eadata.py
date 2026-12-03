@@ -76,3 +76,17 @@ async def test_export_has_coverage_columns_bom_and_no_formulas(conn, pipe, tmp_p
     row = next(csv.DictReader(path.open(encoding="utf-8-sig")))
     assert row["snapshot_delay_s"] == "60" and row["tracked_from"].startswith("2026-11-30T07:57") and row["tracked_to"].startswith("2026-11-30T08:00")
     assert row["group_text"].startswith("'=")  # never runs as a formula
+
+
+async def test_export_says_which_signals_were_taken(conn, pipe, tmp_path):
+    from goldsignals.db import set_not_taken
+
+    await add(pipe, 1, BUY, minutes_ago=30)
+    await add(pipe, 2, SELL, minutes_ago=20)
+    await add(pipe, 3, BUY, minutes_ago=10)
+    record_order(conn, 1, 777001, 0.01, 2647.5, 2640.0, None, T0)
+    set_not_taken(conn, 2, True, T0)
+    path = tmp_path / "ea.csv"
+    export_ea_csv(conn, path)
+    taken = {row["message_id"]: row["taken"] for row in csv.DictReader(path.open(encoding="utf-8-sig"))}
+    assert taken == {"1": "yes", "2": "no", "3": ""}

@@ -106,3 +106,32 @@ def test_status_comes_from_source(conn, settings):
     status = {"state": "reading", "detail": "Gold VIP", "group": "Gold VIP"}
     assert api_for(conn, settings, status=status).state()["status"] == status
     assert api_for(conn, settings).state()["status"]["state"] == "not_set_up"
+
+
+async def test_i_didnt_take_it_and_undo(conn, settings, pipe):
+    await add(pipe, 1, SIG, minutes_ago=5)
+    api = api_for(conn, settings)
+    assert api.state()["signals"][0]["not_taken"] is False
+    assert api.set_taken(1, False) == {"ok": True, "not_taken": True}
+    row = api.signal_detail(1)
+    assert row["not_taken"] is True and row["check"] is None  # no live price check for it
+    assert api.set_taken(1, True) == {"ok": True, "not_taken": False}
+    assert api.state()["signals"][0]["not_taken"] is False
+    assert api.set_taken(99, False)["ok"] is False
+
+
+async def test_a_signal_placed_from_the_app_was_taken(conn, settings, pipe):
+    from goldsignals.db import record_order
+
+    await add(pipe, 1, SIG, minutes_ago=5)
+    record_order(conn, 1, 777001, 0.01, 2647.5, 2640.0, None, T0)
+    r = api_for(conn, settings).set_taken(1, False)
+    assert r["ok"] is False and "#777001" in r["error"]
+
+
+async def test_no_order_for_a_signal_not_taken(conn, settings, pipe):
+    await add(pipe, 1, SIG, minutes_ago=1)
+    api = api_for(conn, settings)
+    api.set_taken(1, False)
+    r = api.prepare_order(1)
+    assert r["ok"] is False and "not taken" in r["error"]

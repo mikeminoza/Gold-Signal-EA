@@ -96,6 +96,10 @@ signal arrives; clicking it opens that signal.
   was closed (saved silently if older than 12 hours) and re-checks every 3 minutes.
 - **Review:** messages it couldn't read wait under **Review**. Answer Signal / Update / Not a trade, and the reader
   learns the group's style.
+- **"I didn't take it":** on a signal you skipped, click it. The signal greys out with a **NOT TAKEN** label and leaves
+  your active trades (no live price check, no Place button). It sends no notifications for its updates, and the EA data
+  export marks it as not taken. **I took it after all** undoes it. A signal you placed from Gold Signals can't be marked
+  this way.
 - **Runs in the background.** Closing the window hides it to the **tray icon** by the clock, and the reader keeps
   going. Quit from the tray icon's menu. Settings › **Start Gold Signals with Windows** starts it at sign-in.
 
@@ -119,7 +123,8 @@ logged in, it connects by itself:
 - **"Filled at a different price?"** Type your actual fill price to see your real risk.
 - **Data for your future EA:** for every live signal it keeps the market price when the signal arrived, and how the
   trade played out: best and worst price, and when the SL or first TP was hit, over up to 48 hours. Settings ›
-  **Export EA data** saves it all as a CSV in `data/exports/`.
+  **Export EA data** saves it all as a CSV in `data/exports/`. Its `taken` column says `yes` (placed from Gold
+  Signals), `no` (you clicked "I didn't take it") or is empty.
 
 ### Backups
 

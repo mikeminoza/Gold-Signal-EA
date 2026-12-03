@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from goldsignals.alerts import describe_followup
-from goldsignals.db import linked_updates, current_text, signal_at, signal_state, to_iso
+from goldsignals.db import current_text, is_not_taken, linked_updates, orders_for, signal_at, signal_state, to_iso
 from goldsignals.models import Direction
 
 TRACK_FOR = timedelta(hours=48)
@@ -79,7 +79,7 @@ def outcome(conn: sqlite3.Connection, message_id: int) -> dict | None:
 
 COLUMNS = [
     "message_id", "posted_at", "direction", "entry_low", "entry_high", "sl", "tps", "tp_open", "market", "status",
-    "updates", "snap_at", "snap_bid", "snap_ask", "spread", "snapshot_delay_s", "best", "worst", "mfe", "mae",
+    "taken", "updates", "snap_at", "snap_bid", "snap_ask", "spread", "snapshot_delay_s", "best", "worst", "mfe", "mae",
     "sl_hit_at", "tp_hit_at", "tracked_from", "tracked_to", "group_text",
 ]
 
@@ -125,6 +125,8 @@ def export_ea_csv(conn: sqlite3.Connection, path: Path) -> int:
                 "tp_open": int(s.tp_open),
                 "market": int(s.market),
                 "status": signal_state(conn, mid),
+                # yes: placed from Gold Signals; no: you said you didn't take it; empty: not said
+                "taken": "yes" if orders_for(conn, mid) else "no" if is_not_taken(conn, mid) else "",
                 "updates": _cell(" | ".join(describe_followup(f) for _, _, f in linked_updates(conn, mid))),
                 "snap_at": snap[0] if snap else "",
                 "snap_bid": snap[1] if snap else "",

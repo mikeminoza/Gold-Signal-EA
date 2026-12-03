@@ -27,6 +27,7 @@ from goldsignals.db import (
     add_review,
     current_text,
     get_setting,
+    is_not_taken,
     latest_parse,
     mark_alert_sent,
     mark_deleted,
@@ -117,6 +118,14 @@ class Pipeline:
             log.warning("alert %s not delivered (%s); will retry", key, e)
             add_pending_alert(self.conn, key, text, buttons, repr(e))
 
+    def _muted(self, key: str, signal_id: int | None) -> bool:
+        """The user said they didn't take this signal: its updates, edits and deletion aren't alerted. The key is
+        marked sent anyway, so saying "I took it after all" later never replays old alerts."""
+        if signal_id is None or not is_not_taken(self.conn, signal_id):
+            return False
+        mark_alert_sent(self.conn, key)
+        return True
+
     async def retry_pending(self) -> int:
         """Try every undelivered alert again. Returns how many went through."""
         delivered = 0
@@ -151,6 +160,10 @@ class Pipeline:
         if not ok:
             return
         kind = {Signal: "signal", FollowUp: "update", Unreadable: "review"}.get(type(result))
+        if isinstance(result, FollowUp):
+            linked = linked if linked is not None else link_followup(self.conn, msg)
+            if self._muted(f"fu:{msg.id}", linked.message_id if linked else None):
+                return  # nor counted in "while you were away"
         if kind and self._batching and late_by is not None:
             key = {"signal": f"sig:{msg.id}", "update": f"fu:{msg.id}", "review": f"rv:{msg.id}"}[kind]
             if mark_alert_sent(self.conn, key):  # counted once, never re-sent later
@@ -159,7 +172,6 @@ class Pipeline:
         if isinstance(result, Signal):
             await self._send(f"sig:{msg.id}", format_signal_alert(result, self._lot(result), late_by))
         elif isinstance(result, FollowUp):
-            linked = linked if linked is not None else link_followup(self.conn, msg)
             await self._send(f"fu:{msg.id}", format_followup_alert(result, linked, late_by, group_text=msg.text))
         elif isinstance(result, Unreadable):
             await self._send(f"rv:{msg.id}", format_review_prompt(msg.text), review_buttons(msg.id))
@@ -203,6 +215,8 @@ class Pipeline:
             linked = link_followup(self.conn, msg)
             save_link(self.conn, msg.id, linked.message_id if linked else None)
             if not isinstance(old, Signal):
+                if self._muted(f"edit:{msg.id}:{version}", linked.message_id if linked else None):
+                    return
                 ok, late_by = self._alert_timing(msg)
                 if ok:
                     await self._send(f"edit:{msg.id}:{version}",
@@ -212,6 +226,8 @@ class Pipeline:
         # Compare with the last time this message read as a signal, not just the previous version,
         # so signal -> unreadable -> corrected signal still relays the correction.
         before = previous_signal(self.conn, msg.id, version)
+        if before is not None and self._muted(f"edit:{msg.id}:{version}", msg.id):
+            return  # a signal the user didn't take was edited, cancelled or made unreadable
         if isinstance(new, Signal):
             if before is None:
                 ok, late_by = self._alert_timing(msg)
@@ -230,5 +246,5 @@ class Pipeline:
         known = mark_deleted(self.conn, message_ids, self.now())
         for mid in known:
             stored = signal_at(self.conn, mid)
-            if stored is not None:
+            if stored is not None and not self._muted(f"del:{mid}", mid):
                 await self._send(f"del:{mid}", format_deleted_alert(stored))

@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS orders (
     tp        REAL,
     PRIMARY KEY (signal_id, ticket)
 );
+CREATE TABLE IF NOT EXISTS not_taken (
+    signal_id INTEGER PRIMARY KEY,
+    at        TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS photo_retry (
     message_id INTEGER PRIMARY KEY,
     attempts   INTEGER NOT NULL DEFAULT 1
@@ -527,6 +531,18 @@ def record_order(conn: sqlite3.Connection, signal_id: int, ticket: int, lots: fl
         "INSERT OR IGNORE INTO orders (signal_id, ticket, at, lots, price, sl, tp) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (signal_id, ticket, _iso(at), lots, price, sl, tp),
     )
+
+
+def set_not_taken(conn: sqlite3.Connection, signal_id: int, not_taken: bool, at: datetime) -> None:
+    """The user says they didn't place this signal (or, with False, that they did after all)."""
+    if not_taken:
+        conn.execute("INSERT OR IGNORE INTO not_taken (signal_id, at) VALUES (?, ?)", (signal_id, _iso(at)))
+    else:
+        conn.execute("DELETE FROM not_taken WHERE signal_id = ?", (signal_id,))
+
+
+def is_not_taken(conn: sqlite3.Connection, signal_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM not_taken WHERE signal_id = ?", (signal_id,)).fetchone() is not None
 
 
 def orders_for(conn: sqlite3.Connection, signal_id: int) -> list[dict]:

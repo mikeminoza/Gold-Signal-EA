@@ -22,6 +22,7 @@ let lastListKey = "";
 let lastDetailKey = "";
 let lastReviewKey = "";
 let fillResult = "";
+let takenNote = ""; // why "I didn't take it" / "I took it after all" was refused, for the selected signal
 let exportResult = null;
 let backupResult = "";
 let eaInstalling = ""; // the GoldZoneSignals EA is being added, updated or removed: "Adding…", "Updating…", "Removing…"
@@ -73,10 +74,10 @@ function statusPill() {
 }
 
 function itemHtml(s) {
-  const cls = ["item", s.id === selected ? "sel" : "", s.status !== "open" ? "done" : ""].join(" ");
+  const cls = ["item", s.id === selected ? "sel" : "", s.status !== "open" || s.not_taken ? "done" : ""].join(" ");
   const lot = s.lot ? `<span><b>${s.lot.lots.toFixed(2)}</b> lots</span>` : "";
   const note = STATE_NOTE[s.status] ? `<div class="fu" style="color:var(--muted)">${STATE_NOTE[s.status]}</div>` : "";
-  const placed = s.orders && s.orders.length ? '<span class="pill grey">PLACED</span>' : "";
+  const placed = s.orders && s.orders.length ? '<span class="pill grey">PLACED</span>' : s.not_taken ? '<span class="pill grey">NOT TAKEN</span>' : "";
   return `<button class="${cls}" data-id="${s.id}">
     <div class="row"><div><span class="pill ${s.direction}">${s.direction.toUpperCase()}</span><span class="sym">XAUUSD</span>
       ${s.is_new ? '<span class="pill new">NEW</span>' : ""} ${placed}</div><span class="time num">${fmtTime(s.posted_at)}</span></div>
@@ -95,7 +96,7 @@ function renderLeft() {
   const t = S.today;
   $("today").innerHTML = `<div class="label">Today</div><div class="big num">${plural(t.signals, "signal")}</div>
     <div class="sub num">${plural(t.updates, "update")}${t.last_message_at ? ` · last message ${fmtTime(t.last_message_at)}` : ""}</div>`;
-  const key = JSON.stringify([S.signals.map((s) => [s.id, s.is_new, s.status, s.lot, s.latest_update, s.orders.length]), selected]);
+  const key = JSON.stringify([S.signals.map((s) => [s.id, s.is_new, s.status, s.lot, s.latest_update, s.orders.length, s.not_taken]), selected]);
   if (key !== lastListKey) {
     lastListKey = key;
     $("list").innerHTML = S.signals.length
@@ -123,7 +124,7 @@ function copyButton(key, value, label = "Copy") {
 
 function priceBar(d) {
   const m = S.mt5 || {};
-  if (d.status !== "open") return "";
+  if (d.status !== "open" || d.not_taken) return "";
   if (m.state !== "ready") return `<div class="pricebar"><span class="muted">Live price: ${esc(m.detail || "open MetaTrader 5 and log in to see it")}</span></div>`;
   const c = d.check;
   if (!c) return '<div class="pricebar"><span class="muted">Waiting for gold\'s price from MT5…</span></div>';
@@ -138,12 +139,20 @@ function priceBar(d) {
 }
 
 function actions(d) {
+  const takenError = takenNote ? `<span class="hint bad">${esc(takenNote)}</span>` : "";
+  if (d.not_taken) {
+    return `<div class="actions"><span class="pill grey">NOT TAKEN</span>
+      <span class="hint">You didn't take this one: no notifications for its updates, and the EA data export marks it "not taken".</span>
+      <button class="btn" data-action="took-it">I took it after all</button>${takenError}</div>`;
+  }
   const m = S.mt5 || {};
   const label = `Place ${d.direction.toUpperCase()} in MT5`;
   const why = d.status !== "open" ? "This signal has ended." : m.state !== "ready" ? (m.detail || "MT5 isn't ready.") : !d.lot ? "Set your balance in Settings first." : "";
   const placed = (d.orders || []).map((o) => `<span class="placed num">✓ Placed #${o.ticket} · ${o.lots.toFixed(2)} lots at ${price(o.price)}</span>`).join("");
+  // Only for a signal not placed from here: one placed from Gold Signals was taken.
+  const skip = (d.orders || []).length ? "" : `<button class="btn" data-action="not-taken" title="Mutes this signal's updates and marks it &quot;not taken&quot; in the EA data export">I didn't take it</button>`;
   return `<div class="actions"><button class="btn ${d.direction === "buy" ? "buy-btn" : "sell-btn"}" data-action="order" ${why ? `disabled title="${esc(why)}"` : ""}>${label}</button>
-    ${why && d.status === "open" ? `<span class="hint">${esc(why)}</span>` : ""}${placed}</div>`;
+    ${skip}${why && d.status === "open" ? `<span class="hint">${esc(why)}</span>` : ""}${placed}${takenError}</div>`;
 }
 
 function detailHtml(d) {
@@ -153,7 +162,7 @@ function detailHtml(d) {
   const lot = d.lot;
   const firstTp = d.tps.length ? d.tps[0] : null;
   const moreTps = d.tps.slice(1).map((tp, i) => copyButton(`tp${i + 1}`, price(tp), price(tp))).join("");
-  const late = d.status === "open" && (Date.now() - new Date(d.posted_at).getTime()) / 60000 > (S.settings.late_after_minutes ?? 5);
+  const late = d.status === "open" && !d.not_taken && (Date.now() - new Date(d.posted_at).getTime()) / 60000 > (S.settings.late_after_minutes ?? 5);
   return `
     <div class="dhead"><span class="pill ${d.direction}" style="font-size:12px;padding:3px 10px">${d.direction.toUpperCase()} · XAUUSD</span>
       ${late ? `<span class="pill grey">LATE · ${ago(d.posted_at)}</span>` : ""}
@@ -177,7 +186,7 @@ function detailHtml(d) {
     </div>
     ${lot && !lot.fits ? `<div class="warn">⚠ Even ${lot.lots.toFixed(2)} lots risks ${money(lot.risk_amount)} (${pct(lot.risk_pct)}), over your ${pct(S.settings.risk_pct)} limit.</div>` : ""}
     ${actions(d)}
-    <div class="fillcalc num">Filled at a different price?<input id="fill-price" placeholder="e.g. ${price(d.entry_high)}"><button class="chip" data-action="fill">Check risk</button><span id="fill-result">${esc(fillResult)}</span></div>
+    ${d.not_taken ? "" : `<div class="fillcalc num">Filled at a different price?<input id="fill-price" placeholder="e.g. ${price(d.entry_high)}"><button class="chip" data-action="fill">Check risk</button><span id="fill-result">${esc(fillResult)}</span></div>`}
     <div class="twocol">
       <div><div class="sect" style="margin-bottom:8px">Updates from the group</div>
         <div class="tl num"><div><span>Signal posted</span><span>${fmtTime(d.posted_at)}</span></div>
@@ -990,6 +999,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.id && t.classList.contains("item")) {
     selected = Number(t.dataset.id);
     fillResult = "";
+    takenNote = "";
     await api.mark_seen(selected);
     lastListKey = "";
     return refresh();
@@ -1070,6 +1080,12 @@ document.addEventListener("click", async (e) => {
       if (r.changed && r.prepared) orderPrep = r.prepared; // show the fresh order to review again
       else if (r.changed) orderPrep = { ok: false, error: r.error };
       return renderOrder(r.error);
+    }
+    case "not-taken": case "took-it": {
+      const r = await api.set_signal_taken(selected, t.dataset.action === "took-it");
+      takenNote = r.ok ? "" : r.error;
+      await refresh();
+      return renderDetail(true);
     }
     case "fill": {
       const r = await api.lot_for_fill(selected, $("fill-price").value);

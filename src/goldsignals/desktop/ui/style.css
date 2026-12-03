@@ -146,6 +146,7 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .pricebar .bad { color: var(--loss); }
 .pricebar .muted { color: var(--muted); }
 .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.actions .hint.bad { color: var(--loss); }
 .btn.buy-btn { background: var(--accent); color: #fff; }
 .btn.sell-btn { background: var(--loss); color: #fff; }
 .btn.danger { background: var(--loss); color: #fff; } /* a second click that deletes (Remove the EA from MT5) */

@@ -55,6 +55,12 @@
       reviews: () => Promise.resolve(reviews),
       answer_review: () => ok({ left: 0 }), set_risk: (v) => ok({ risk_pct: v }), set_balance: (v) => ok({ balance: v }),
       set_bring_to_front: () => ok(), mark_seen: () => ok(), copy: () => ok(), open_url: () => ok(),
+      set_signal_taken: (id, taken) => {
+        const s = signals.find((x) => x.id === id);
+        if (!taken && s.orders.length) return ok({ ok: false, error: `You placed this signal from Gold Signals (ticket #${s.orders[0].ticket}), so it was taken. Close the trade in MT5 if you don't want it.` });
+        s.not_taken = !taken;
+        return ok({ not_taken: !taken });
+      },
       practice_post: () => ok({ kind: "signal" }), set_mode: () => ok(),
       prepare_order: () => ok({
         order: { signal_id: 3, direction: "buy", symbol: "XAUUSD", lots: 0.01, sl: 4182.5, tp: null, price: 4188.4 },

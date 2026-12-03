@@ -201,3 +201,46 @@ async def test_update_alert_quotes_the_group(pipe, sent):  # M2
     await pipe.on_message(RawMessage(1, T0, SIG))
     await pipe.on_message(RawMessage(2, T0, "Close now and re-enter buy @ 2640", reply_to=1))
     assert "Close now and re-enter buy @ 2640" in sent[1][0]
+
+
+# --- signals the user didn't take ----------------------------------------------------------------
+
+async def test_not_taken_signal_mutes_its_updates_edits_and_deletion(pipe, sent, conn):
+    from goldsignals.db import set_not_taken
+
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    await pipe.on_message(RawMessage(2, T0, SIG.replace("2645-2650", "2655-2660")))  # another signal, taken
+    set_not_taken(conn, 1, True, T0)
+    await pipe.on_message(RawMessage(3, T0, "Move SL to BE", reply_to=1))
+    await pipe.on_edit(RawMessage(1, T0, SIG.replace("SL: 2640", "SL: 2638"), edit_date=T0))
+    await pipe.on_deleted([1])
+    assert len(sent) == 2  # only the two signals themselves
+    assert conn.execute("SELECT signal_id FROM links WHERE followup_id = 3").fetchone() == (1,)  # still linked
+
+    await pipe.on_message(RawMessage(4, T0, "Move SL to BE", reply_to=2))  # the taken one still alerts
+    assert len(sent) == 3 and "breakeven" in sent[-1][0]
+
+
+async def test_took_it_after_all_alerts_new_updates_but_never_old_ones(pipe, sent, conn):
+    from goldsignals.db import set_not_taken
+
+    await pipe.on_message(RawMessage(1, T0, SIG))
+    set_not_taken(conn, 1, True, T0)
+    await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))
+    set_not_taken(conn, 1, False, T0)
+    await pipe.on_message(RawMessage(2, T0, "Move SL to BE", reply_to=1))  # a repeat of the muted one
+    await pipe.retry_pending()
+    assert len(sent) == 1
+    await pipe.on_message(RawMessage(3, T0, "Close half now", reply_to=1))
+    assert len(sent) == 2
+
+
+async def test_not_taken_updates_are_left_out_of_the_away_summary(pipe, sent, conn):
+    from goldsignals.db import set_not_taken
+
+    await pipe.on_message(RawMessage(1, T0 - timedelta(minutes=50), SIG), alert=False)
+    set_not_taken(conn, 1, True, T0)
+    pipe.begin_catch_up()
+    await pipe.on_message(RawMessage(2, T0 - timedelta(minutes=30), "Move SL to BE", reply_to=1))
+    await pipe.end_catch_up()
+    assert sent == []
