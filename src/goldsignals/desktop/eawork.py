@@ -17,10 +17,14 @@ from goldsignals import prices
 from goldsignals.desktop.results import DAYS_AFTER, Worker, download_missing
 from goldsignals.easetup import best, compare
 from goldsignals.grader import load_group
-from goldsignals.groupcheck import MIN_SIGNALS, check, read_history
+from goldsignals.groupcheck import check, read_history
 from goldsignals.prices import SavedPrices
 
 log = logging.getLogger(__name__)
+
+# Signals a group needs before an EA can be added for it. Lower than the group check's own minimum (groupcheck's
+# MIN_SIGNALS, 50): between the two the setup is worked out, and the row's check says nothing yet.
+ADD_NEEDS = 40
 
 
 class _TooFew(Exception):
@@ -39,7 +43,7 @@ class SetupWorker(Worker):
         pause: float = 0.5,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         spawn: Callable[[Callable[[], None]], None] | None = None,
-        min_signals: int = MIN_SIGNALS,
+        min_signals: int = ADD_NEEDS,
     ):
         super().__init__(spawn)
         self._price_dir = price_dir

@@ -313,8 +313,9 @@ signals: …** for a group's EA, with its setup.
   its Auto trade. **Use none** stops every EA trading. Nothing opens MT5.
 - **Remove** (click it twice) takes the row off the list. GoldZoneSignals is also deleted from MT5; a group's EA forgets
   its setup, and GoldGroupCopier leaves MT5 with the last group's EA.
-- **Add:** **+ Add an EA for** the group the app reads in Live mode, once it has at least 50 signals. The app works
-  out the EA's setup in the background (with a progress line). **Add GoldZoneSignals** puts it back on the list.
+- **Add:** **+ Add an EA for** the group the app reads in Live mode, once it has at least 40 signals. The app works
+  out the EA's setup in the background (with a progress line); under 50 signals the row has no "check:" of the
+  group's strategy yet. **Add GoldZoneSignals** puts it back on the list.
 - **Auto trade (the switch at the top):** turns the Auto trade of the EA in use on or off from the app. It's the same
   switch as the button on the EA's chart in MT5: either one changes it, and the app shows what MT5 says. It works
   once that EA is running on a chart in MT5 (and is this app's version: **Update in MT5** if not). On a **live**

@@ -1040,10 +1040,10 @@ def test_remove_goldzonesignals_takes_it_out_of_mt5_and_add_brings_the_row_back(
     assert b.add_ea("zone")["ok"] and b.state()["eas"]["rows"][-1]["kind"] == "zone"
 
 
-def test_add_for_the_read_group_needs_50_signals(tmp_path):
+def test_add_for_the_read_group_needs_40_signals(tmp_path):
     b, _ = live_bridge(tmp_path)
-    assert b.add_ea("group") == {"ok": False, "error": "Needs 50 signals, has 0."}
-    assert b.state()["eas"]["add"]["group"] == {"group": "-1001", "name": "Group -1001", "signals": 0, "needed": 50, "ok": False}
+    assert b.add_ea("group") == {"ok": False, "error": "Needs 40 signals, has 0."}
+    assert b.state()["eas"]["add"]["group"] == {"group": "-1001", "name": "Group -1001", "signals": 0, "needed": 40, "ok": False}
 
 
 def test_add_and_update_save_what_was_worked_out(tmp_path):

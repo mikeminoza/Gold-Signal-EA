@@ -30,7 +30,7 @@ from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
-from goldsignals.desktop.eawork import SetupWorker
+from goldsignals.desktop.eawork import ADD_NEEDS, SetupWorker
 from goldsignals.desktop.groupcheck import GroupCheck
 from goldsignals.desktop.results import Results
 from goldsignals.eachoice import CHOICES, AutoRequest, ChoiceWriter
@@ -43,7 +43,6 @@ from goldsignals.easetup import Setup
 from goldsignals.eadata import record_snapshot, update_outcomes
 from goldsignals.gemini import AiUnavailable, GeminiReader
 from goldsignals.grader import count_signals
-from goldsignals.groupcheck import MIN_SIGNALS as ADD_NEEDS  # the setup worker's minimum too
 from goldsignals.models import Signal
 from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
@@ -1022,7 +1021,7 @@ class Bridge:
 
     def add_ea(self, kind):
         """The EA page's Add. "zone": GoldZoneSignals back on the list. "group": an EA for the group the app reads in
-        Live mode, once it has 50 signals; its setup is worked out in the background (`state()["eas"]["work"]`), then
+        Live mode, once it has 40 signals; its setup is worked out in the background (`state()["eas"]["work"]`), then
         its row is added."""
         kind = str(kind or "")
         return self._alone(lambda: self._add(kind), {"ok": False, "error": EA_BUSY})
