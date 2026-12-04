@@ -158,7 +158,29 @@ class Pipeline:
             read += 1
         if read:
             log.info("read %d stored messages again with the current rules", read)
-        return read + learned.apply_to_history(self.conn)
+        return read + self._reread_signals() + learned.apply_to_history(self.conn)
+
+    def _reread_signals(self) -> int:
+        """Signals the rules read before, read again with the rules as they are now: an update may read more of the
+        same message (a "Target Level" it didn't know as a TP). Only a signal that is still a signal is changed;
+        Gemini's and the user's own readings are left alone. Returns how many changed."""
+        rows = self.conn.execute(
+            "SELECT p.message_id, p.version FROM parses p JOIN messages m ON m.id = p.message_id"
+            " WHERE p.kind = 'signal' AND m.deleted_at IS NULL"
+            " AND p.version = (SELECT MAX(version) FROM versions v WHERE v.message_id = p.message_id)"
+            " AND NOT EXISTS (SELECT 1 FROM parse_sources s WHERE s.message_id = p.message_id AND s.version = p.version)"
+            " ORDER BY p.message_id"
+        ).fetchall()
+        changed = 0
+        for mid, version in rows:
+            msg, old = stored_message(self.conn, mid), latest_parse(self.conn, mid)
+            new = parse_message(msg.text) if msg is not None else None
+            if isinstance(new, Signal) and isinstance(old, Signal) and new != old:
+                save_parse(self.conn, mid, version, new, "rules")
+                changed += 1
+        if changed:
+            log.info("%d stored signals read differently with the current rules", changed)
+        return changed
 
     async def learn_format(self) -> int:
         """Adapt to a group whose layout no rule knows: ask Gemini about a few stored messages of its commonest

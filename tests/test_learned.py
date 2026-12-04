@@ -12,8 +12,8 @@ from tests.conftest import T0
 
 
 def zone(direction: str, lo: float, hi: float, sl: float, tp1: float, tp2: float) -> str:
-    """A layout no rule in reader.py knows."""
-    return f"🔥 XAUUSD\n{direction.upper()} ZONE {lo:g} - {hi:g}\nStop {sl:g}\nTarget 1: {tp1:g}\nTarget 2: {tp2:g}\nGood luck!"
+    """A layout with no labels the rules know: no "SL", no "TP"."""
+    return f"🔥 XAUUSD\n{direction.upper()} {lo:g} - {hi:g}\nRisk {sl:g}\nFirst: {tp1:g}\nSecond: {tp2:g}\nGood luck!"
 
 
 def reading(direction: str, lo: float, hi: float, sl: float, tp1: float, tp2: float) -> Signal:
@@ -33,7 +33,7 @@ def test_the_rules_dont_know_this_layout():
 def test_three_messages_read_the_same_way_make_a_template_that_reads_the_next():
     templates = learned.learn([(zone(*x), reading(*x)) for x in (A, B, C)])
     assert len(templates) == 1
-    assert templates[0].roles == ("entry", "entry", "sl", "-", "tp0", "-", "tp1")  # the 1 and 2 of "Target 1:" are no prices
+    assert templates[0].roles == ("entry", "entry", "sl", "tp0", "tp1")
     known = {t.skeleton: t for t in templates}
     assert learned.read(zone(*D), known) == reading(*D)
     assert learned.read("Gold buy now @ 4180-4185\nSL: 4175", known) is None  # another layout: not this template's

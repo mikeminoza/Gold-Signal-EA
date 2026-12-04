@@ -4,6 +4,10 @@ Rules are deliberately strict. A message that looks like trading but doesn't mat
 fails a sanity check, or mixes a signal with an update, or negates an instruction) becomes
 Unreadable and goes to Gemini (see gemini.py), rather than being guessed. A wrong confident
 reading about real money is worse than a second opinion.
+
+After the fixed layouts comes the dynamic one (_parse_dynamic): a group's own way of writing a
+signal, read by its labels (entry, stop loss, take profit) wherever they stand. It's as strict
+about what it accepts: one direction, one entry, one stop, gold prices, every sanity check.
 """
 
 from __future__ import annotations
@@ -77,6 +81,27 @@ _TRADING_WORD_RE = re.compile(
 _GOLD_WORD_RE = re.compile(rf"\b{_SYMBOL}\w*\b")
 _PRICE_LIKE_RE = re.compile(r"\d{3,}")
 
+# The dynamic layout: any group's own way of writing a signal, as long as its prices are labelled. A buy/sell or
+# long/short, an "entry" (or a price right after the direction), a "stop loss" and "take profit"/"target" lines, in
+# any order and with any words between them: "TRADE: LONG / ENTRY: 3,609.921 / STOP LOSS: 3,596.715 / TAKE PROFIT: …".
+MIN_GOLD_PRICE = 500.0  # gold hasn't been under this since 2009: a smaller "entry" is another market's price
+_DYN_TAIL = 40  # characters after the last price that still belong to the signal (an "✅ hit" there is a result)
+_DYN_DIRECTIONS = {"buy": Direction.BUY, "long": Direction.BUY, "sell": Direction.SELL, "short": Direction.SELL}
+_DYN_DIR_RE = re.compile(r"\b(buy|sell|long|short)\b")
+_DYN_ENTRY_RE = re.compile(
+    rf"\b(?:entry(?:\s+(?:price|zone|point|level))?|enter(?:\s+at)?|open(?:\s+price)?)\s*[:=@-]?\s*({_PRICE})(?:\s*[-/]\s*({_PRICE}))?"
+    rf"|\b(?:buy|sell|long|short)(?:\s+(?:now|limit|stop|zone))?\s*(?:@|at|:)?\s*({_PRICE})(?:\s*[-/]\s*({_PRICE}))?"
+)
+_DYN_SL_RE = re.compile(rf"(?<!buy )(?<!sell )\b(?:sl|stop ?loss|stoploss|stop)(?:\s+(?:level|price|point))?\s*[:=@-]?\s*({_N})")
+_DYN_TP_RE = re.compile(
+    r"\b(?:tp|take ?profit|target|tgt)(?:\s+(?:level|price|point))?"
+    r"(?:\s*[1-9](?=\s*[:=.)@-]|\s+\d{2}|\s+open))?"
+    rf"\s*[:=.)@-]?\s*(open|{_N})"
+)
+_DYN_PENDING_RE = re.compile(r"\b(?:buy|sell|long|short)\s+(?:limit|stop)\b|\bpending\b")
+_DYN_HEADER_RE = re.compile(r"^#\s*([a-z0-9/]+)")
+_DYN_ODD_NUMBER_RE = re.compile(r"[.,]\d")  # right after a price: "3.761.743" isn't a price anyone can trade
+
 _KEEP = {"✅"}
 _DROP = {"️", "︎", "‍"}  # emoji variation selectors and joiner
 
@@ -131,6 +156,50 @@ def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
             tps.extend(float(p) for p in re.split(r"\s*[,/]\s*", tp.group("val")))
 
     signal = Signal(direction, low, high, sl, tuple(tps), tp_open, market=groups.get("pending") is None)
+    problem = check_signal(signal)
+    return Unreadable(problem) if problem else signal
+
+
+def _parse_dynamic(text: str) -> ParseResult | None:
+    """A signal in a layout no fixed rule knows, read by its labels; None when the message has no labelled entry
+    and stop loss (it's something else). Another market's signal (a "#EURUSD" heading) is Ignored. Anything that
+    doesn't add up is Unreadable, never guessed: two entries, two stops, a buy and a sell, an odd price."""
+    entries = list(_DYN_ENTRY_RE.finditer(text))
+    stops = list(_DYN_SL_RE.finditer(text))
+    if not entries or not stops:
+        return None
+    header = _DYN_HEADER_RE.match(text)
+    if header is not None and header.group(1).replace("/", "") not in ("gold", "xauusd", "xau"):
+        return Ignored()  # the group's signal for another market
+    targets = list(_DYN_TP_RE.finditer(text))
+    fields = entries + stops + targets
+    end = max(m.end() for m in fields)
+    block = text[:end + _DYN_TAIL]
+    if header is None and not _GOLD_WORD_RE.search(block):
+        return None  # it doesn't say gold: left to the other rules and Gemini
+    if _UPDATE_WORDS_RE.search(block):
+        return Unreadable("signal mixed with an update or result")
+    if any(_DYN_ODD_NUMBER_RE.match(text, m.end()) for m in fields):
+        return Unreadable("a price is written oddly")
+    directions = {_DYN_DIRECTIONS[w] for w in _DYN_DIR_RE.findall(block)}
+    if len(directions) != 1:
+        return Unreadable("says both buy and sell" if directions else "no buy or sell")
+    ranges = {tuple(sorted(float(g) for g in m.groups() if g)) for m in entries}
+    sls = {float(m.group(1)) for m in stops}
+    if len(ranges) != 1 or len(sls) != 1:
+        return Unreadable("more than one entry or stop loss")
+    prices = ranges.pop()
+    if prices[0] < MIN_GOLD_PRICE:
+        return Unreadable("the entry isn't a gold price")
+    tps: list[float] = []
+    tp_open = False
+    for m in targets:
+        if m.group(1) == "open":
+            tp_open = True
+        elif float(m.group(1)) not in tps:
+            tps.append(float(m.group(1)))
+    signal = Signal(directions.pop(), prices[0], prices[-1], sls.pop(), tuple(tps), tp_open,
+                    market=_DYN_PENDING_RE.search(block) is None)
     problem = check_signal(signal)
     return Unreadable(problem) if problem else signal
 
@@ -201,6 +270,9 @@ def parse_message(text: str) -> ParseResult:
     signal_match = _SIGNAL_RE.search(norm) or _PAIR_SIGNAL_RE.match(norm)
     if signal_match is not None:
         return _parse_signal(norm, signal_match)
+    dynamic = _parse_dynamic(norm)
+    if dynamic is not None:
+        return dynamic
     followup = _parse_followup(norm)
     if followup is not None:
         return followup
