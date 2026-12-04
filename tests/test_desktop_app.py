@@ -797,11 +797,23 @@ def test_use_a_groups_ea_reads_that_group_and_adds_the_copier(tmp_path):
     assert head(tmp_path).endswith(",-1002,-1002,market,all1")
 
 
-def test_reading_another_group_pauses_the_ea_in_use_until_switch_back(tmp_path):
+def test_the_ea_in_use_keeps_its_groups_signals_while_another_group_is_on_screen(tmp_path):
+    b, _ = live_bridge(tmp_path)
+    listed(b, "-1001", "Gold VIP Signals")
+    b.use_ea("group", "-1001")
+    b.setup_choose_group(-1002)  # one more group: both are read, the new one is on screen
+    assert [(g["group"], g["viewing"]) for g in b.state()["groups"]] == [("-1001", False), ("-1002", True)]
+    assert row(b, "-1001")["state"] == "in_use"
+    b._feed_once()
+    assert head(tmp_path).endswith(",-1001,-1001,limit,half")
+
+
+def test_no_longer_reading_its_group_pauses_the_ea_in_use_until_switch_back(tmp_path):
     b, _ = live_bridge(tmp_path)
     listed(b, "-1001", "Gold VIP Signals")
     b.use_ea("group", "-1001")
     b.setup_choose_group(-1002)
+    assert b.stop_group("-1001") == {"ok": True}
     assert row(b, "-1001")["state"] == "paused" and row(b, "-1001")["why"] == "Paused: the app is reading Group -1002"
     b._feed_once()
     assert head(tmp_path).endswith(",-1002,-1001,limit,half")

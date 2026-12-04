@@ -198,6 +198,42 @@ def test_the_risk_warning_only_shows_on_a_signal_you_could_still_take():
     assert "${lot && !lot.fits && fresh ? `<div class=\"warn\">⚠ Even" in js
 
 
+def test_groups_and_trades_are_one_click_away_and_say_what_they_do():
+    js, fake, readme = read("app.js"), read("fake-api.js"), (UI.parents[3] / "README.md").read_text(encoding="utf-8")
+    for text in ("+ Add another group", "The app reads all of these at the same time.", "Stop reading", "+ Add a group",
+                 "When two groups post the same trade within 30 minutes, only the first is placed.",
+                 "marked with the group it came from", "Use it on a demo account to see which group does better.",
+                 "<th>Group</th><th>Orders</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Open now</th><th>Profit</th>"):
+        assert text in js, text
+    for action in ("open-groups", "view-group", "add-group-open", "add-group-cancel", "add-group", "stop-group",
+                   "open-trades", "trades-only"):
+        assert f'case "{action}"' in js, action
+    for call in ("view_group", "add_group", "stop_group", "set_group_auto", "trades"):
+        assert f"api.{call}(" in js and f"{call}:" in fake, call
+    for page in ("index.html", "dev.html"):
+        assert '<div id="group-tabs" class="group-tabs hidden"></div>' in read(page), page
+        assert '<button id="open-trades" class="chip">Trades</button>' in read(page), page
+    for text in ("## Several groups at the same time", "**six groups at once**", "**only the first is placed**",
+                 "## Trades: every order, marked with its group", "**which group it came from**", "**each group's score**"):
+        assert text in readme, text
+
+
+def test_a_new_signals_alert_has_a_card_a_sound_switch_and_a_test_button():
+    js, fake, readme = read("app.js"), read("fake-api.js"), (UI.parents[3] / "README.md").read_text(encoding="utf-8")
+    for text in ("NEW SIGNAL", "TEST ALERT", "This is how a new signal looks and sounds.", "Play a sound and show an alert card",
+                 'data-action="test-alert">Test</button>', "(S.alerts || []).forEach(showAlert);"):
+        assert text in js, text
+    for action in ("alert-open", "alert-close", "test-alert", "toggle-alert-sound"):
+        assert f'case "{action}"' in js, action
+    for call in ("test_alert", "set_alert_sound"):
+        assert f"api.{call}(" in js and f"{call}:" in fake, call
+    for page in ("index.html", "dev.html"):
+        assert '<div id="alerts" class="alerts"></div>' in read(page), page
+    for text in ("## The alert for a new signal", "**rises for a buy and falls for a sell**", "**shows an alert card**",
+                 "**Settings › New signals** has the sound's switch and a **Test** button"):
+        assert text in readme, text
+
+
 def test_the_ask_page_says_what_it_answers_from_and_what_it_wont_do():
     js, fake, readme = read("app.js"), read("fake-api.js"), (UI.parents[3] / "README.md").read_text(encoding="utf-8")
     start = js.index("function renderAsk(")
@@ -218,5 +254,6 @@ def test_the_ask_page_says_what_it_answers_from_and_what_it_wont_do():
 def test_the_readme_says_how_another_groups_layout_is_learned():
     readme = (UI.parents[3] / "README.md").read_text(encoding="utf-8")
     for text in ("## Another group, another layout: the app learns it", "**three messages with the same layout**",
-                 "A layout Gemini\n  can't read is asked about once.", "It needs your Gemini key to learn."):
+                 "**The dynamic layout** needs no AI and no setup.", "**buy/sell or long/short**", "It never guesses.",
+                 "A layout Gemini\n  can't read is asked about once.", "your Gemini key to learn."):
         assert text in readme, text

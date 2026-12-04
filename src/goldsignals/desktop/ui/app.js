@@ -17,6 +17,10 @@ const autoSelected = new Set(); // new signals already auto-opened once (never a
 let sheet = null; // "messages" | "results" | "ea" | "eas" | "ea-group" | "settings" | "setup" | "order" | "guide" | "ea-guide" | null
 let setupStep = "keys";
 let groups = [];
+const ALERT_SECONDS = 15; // how long a new signal's alert card stays
+let alertSeq = 0;
+const trd = { data: null, timer: null, only: "all" }; // the Trades page: every order, marked with its group
+const gr = { adding: false, loading: false, list: [], error: "", busy: false }; // the Groups page and its picker
 let busy = false; // a setup / order call is running
 let lastListKey = "";
 let lastDetailKey = "";
@@ -87,8 +91,203 @@ function itemHtml(s) {
   </button>`;
 }
 
+const groupDot = (g) => g.state === "reading" ? "green" : g.state === "catching_up" ? "green pulse" : g.state === "error" ? "red" : "pulse";
+const groupWord = (g) => g.state === "reading" ? "Reading" : g.state === "catching_up" ? (g.detail || "Catching up…")
+  : g.state === "error" ? (g.detail || "Can't open this group") : S.mode === "practice" ? "Not read in Practice mode" : "Connecting…";
+
+// One tab per group the app reads, and a button to add another. Only in Live mode, once Telegram is set up.
+function groupTabsHtml() {
+  const list = S.groups || [];
+  if (S.mode !== "live" || !list.length) return "";
+  const tabs = list.map((g) => `<button class="gtab ${g.viewing ? "on" : ""}" data-action="view-group" data-gid="${esc(g.group)}" title="${esc(g.name)} · ${esc(groupWord(g))}">
+    <span class="dot ${groupDot(g)}"></span><span class="name">${esc(g.name)}</span>${!g.viewing && g.new ? `<span class="count">${g.new}</span>` : ""}</button>`).join("");
+  return `${list.length > 1 ? tabs : ""}<button class="gtab add" data-action="open-groups" title="Read more than one group at the same time">${list.length > 1 ? "Groups" : "+ Add another group"}</button>`;
+}
+
+const signedMoney = (n) => (n == null ? "—" : `${n > 0 ? "+" : n < 0 ? "−" : ""}${money(Math.abs(n))}`);
+const tone = (n) => (n == null || n === 0 ? "" : n > 0 ? "gain" : "loss");
+
+function tradeResult(t) {
+  if (t.state === "closed") return `${t.exit === "tp" ? "TP hit" : t.exit === "sl" ? "SL hit" : "Closed"}`;
+  if (t.state === "open") return "Open now";
+  if (t.state === "waiting") return "Limit waiting";
+  if (t.state === "none") return "Not filled";
+  return "Open MT5 to see";
+}
+
+// Every order placed from the groups' signals, each marked with the group (the strategy) it came from, and each
+// group's score above them: the page to compare groups on a demo account.
+function renderTrades() {
+  if (sheet !== "trades") return;
+  const d = trd.data;
+  if (!d) { $("sheet").innerHTML = `${head("Trades")}<p class="hint">Loading…</p>`; return; }
+  const scores = d.groups.map((g) => `<tr><td>${esc(g.name)}</td><td>${g.orders}</td><td>${g.won}</td><td>${g.lost}</td>
+      <td>${g.win_pct == null ? "—" : `${g.win_pct}%`}</td><td>${g.open}${g.open && g.floating ? ` <span class="${tone(g.floating)}">(${signedMoney(g.floating)})</span>` : ""}</td>
+      <td class="${tone(g.profit)}"><b>${g.won + g.lost ? signedMoney(g.profit) : "—"}</b></td></tr>`).join("");
+  const many = d.groups.length > 1;
+  const pick = many ? `<div class="btns"><button class="chip ${trd.only === "all" ? "on" : ""}" data-action="trades-only" data-gid="all">All groups</button>${
+    d.groups.map((g) => `<button class="chip ${trd.only === g.group ? "on" : ""}" data-action="trades-only" data-gid="${esc(g.group)}">${esc(g.name)}</button>`).join("")}</div>` : "";
+  const shown = d.trades.filter((t) => trd.only === "all" || t.group === trd.only);
+  const when = (iso) => new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const rows = shown.map((t) => `<tr><td>${when(t.at)}</td><td class="strategy" title="${esc(t.group_name)}">${esc(t.group_name)}</td>
+      <td>#${t.signal_id} ${t.direction ? `<span class="pill ${t.direction}">${t.direction.toUpperCase()}</span>` : ""}</td>
+      <td>${Number(t.lots).toFixed(2)}</td><td>${price(t.price)}</td><td>${price(t.sl)}</td><td>${t.tp == null ? "Open" : price(t.tp)}</td>
+      <td title="${t.auto ? "Placed by the app's Auto trade" : "Placed by you"}">${t.auto ? "Auto" : "You"}</td><td>${tradeResult(t)}</td>
+      <td class="${tone(t.profit)}">${t.state === "closed" || t.state === "open" ? signedMoney(t.profit) : "—"}</td></tr>`).join("");
+  const scroll = $("trade-scroll") ? $("trade-scroll").scrollTop : 0;
+  $("sheet").innerHTML = `${head("Trades")}
+    <p class="hint">Every order placed from a signal, by the app's Auto trade or by you, marked with the group it came from. Use it on a demo account to see which group does better. Profit is what MT5 paid, in ${esc(d.currency || "your account's money")}, after swap and commission.</p>
+    ${d.mt5_ready ? "" : '<p class="hint bad">MT5 isn\'t open: results that already came in are shown, the rest appear when MT5 is open and logged in.</p>'}
+    <table class="res-table trade-table num"><thead><tr><th>Group</th><th>Orders</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Open now</th><th>Profit</th></tr></thead>
+      <tbody>${scores || '<tr><td colspan="7">No group yet.</td></tr>'}</tbody></table>
+    ${pick}
+    ${shown.length ? `<div id="trade-scroll" class="trade-scroll"><table class="res-table trade-table num"><thead><tr><th>Placed</th><th>Group</th><th>Signal</th><th>Lot</th><th>Entry</th><th>SL</th><th>TP</th><th>By</th><th>Result</th><th>Profit</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>` : '<div class="empty">No orders yet.<br>They appear here once Auto trade, or you, place one from a signal.</div>'}
+    <p class="hint">Won and lost count closed orders; a signal with three TPs is three orders. Trades an EA places in MT5 by itself are on the EA page.</p>`;
+  if ($("trade-scroll")) $("trade-scroll").scrollTop = scroll;
+}
+
+async function loadTrades() {
+  clearTimeout(trd.timer);
+  if (sheet !== "trades") return;
+  try { trd.data = await api.trades(); } catch (err) { /* keep what's shown */ }
+  renderTrades();
+  trd.timer = setTimeout(loadTrades, 5000);
+}
+
+// A new signal's alert: a card at the top right with what to trade, which closes by itself. Click it to open the
+// signal (in its group); the sound comes from the app itself (Settings can turn it off).
+function showAlert(a) {
+  const box = $("alerts");
+  if (!box) return;
+  const id = `alert-${++alertSeq}`;
+  const range = a.entry_low === a.entry_high ? price(a.entry_low) : `${price(a.entry_low)} – ${price(a.entry_high)}`;
+  const tps = a.tps.length ? a.tps.map(price).join(", ") + (a.tp_open ? ", Open" : "") : "Open";
+  const el = document.createElement("div");
+  el.id = id;
+  el.className = `alert-card ${a.direction}`;
+  el.dataset.action = "alert-open";
+  if (a.signal_id != null) el.dataset.mid = a.signal_id;
+  if (a.group) el.dataset.gid = a.group;
+  el.innerHTML = `<div class="top"><span class="pill ${a.direction}">${a.direction.toUpperCase()}</span><b>${a.test ? "TEST ALERT" : "NEW SIGNAL"}</b><span>XAUUSD · ${a.market ? "now" : "limit"}</span></div>
+    <div class="entry num">${range}</div>
+    <div class="levels num"><span>SL <b>${price(a.sl)}</b></span><span>TP <b>${esc(tps)}</b></span></div>
+    ${a.group_name && !a.test ? `<div class="from">${esc(a.group_name)}</div>` : a.test ? '<div class="from">This is how a new signal looks and sounds.</div>' : ""}
+    <button class="x" data-action="alert-close" title="Close">✕</button>
+    <span class="life" style="animation-duration:${ALERT_SECONDS}s"></span>`;
+  box.prepend(el);
+  while (box.children.length > 4) box.lastChild.remove();
+  setTimeout(() => closeAlert(el), ALERT_SECONDS * 1000);
+}
+
+function closeAlert(el) {
+  if (!el || !el.isConnected || el.classList.contains("out")) return;
+  el.classList.add("out");
+  setTimeout(() => el.remove(), 260);
+}
+
+async function openAlert(el) {
+  const mid = el.dataset.mid ? Number(el.dataset.mid) : null;
+  const gid = el.dataset.gid;
+  closeAlert(el);
+  if (mid == null) return;
+  if (gid && (S.groups || []).some((g) => g.group === gid && !g.viewing)) {
+    const r = await api.view_group(gid);
+    if (!r.ok) return;
+    asked.turns = []; asked.error = "";
+  }
+  if (sheet) closeSheet();
+  selected = mid;
+  autoSelected.add(mid);
+  lastListKey = lastDetailKey = "";
+  await refresh();
+}
+
+function renderGroupsSheet() {
+  const list = S.groups || [];
+  const full = list.length >= (S.max_groups || 6);
+  const auto = S.auto_place && S.auto_place.on;
+  const rows = list.map((g) => `<div class="group-row">
+      <div class="who"><b>${esc(g.name)}</b><span class="sub"><span class="dot ${groupDot(g)}"></span>${esc(groupWord(g))}${g.viewing ? " · on screen" : ""}</span></div>
+      <div class="acts">
+        <label class="check" title="The app's Auto trade places this group's signals"><input type="checkbox" data-action="group-auto" data-gid="${esc(g.group)}" ${g.auto ? "checked" : ""} ${gr.busy ? "disabled" : ""}> Auto trade</label>
+        ${g.viewing ? "" : `<button class="btn" data-action="view-group" data-gid="${esc(g.group)}" ${gr.busy ? "disabled" : ""}>Show</button>`}
+        ${list.length > 1 ? `<button class="btn" data-action="stop-group" data-gid="${esc(g.group)}" ${gr.busy ? "disabled" : ""}>Stop reading</button>` : ""}
+      </div></div>`).join("");
+  let picker = "";
+  if (gr.adding) {
+    const f = ($("groups-filter") ? $("groups-filter").value : "").trim().toLowerCase();
+    const have = new Set(list.map((g) => g.group));
+    const shown = gr.list.filter((g) => !have.has(String(g.id)) && g.name.toLowerCase().includes(f));
+    picker = gr.loading ? '<p class="hint">Loading your Telegram groups…</p>'
+      : `<input id="groups-filter" placeholder="Search your Telegram groups" value="${esc($("groups-filter") ? $("groups-filter").value : "")}">
+        <div class="group-pick">${shown.length
+          ? shown.map((g) => `<button class="group-option" data-action="add-group" data-gid="${g.id}" data-name="${esc(g.name)}" ${gr.busy ? "disabled" : ""}><span>${esc(g.name)}</span><span class="hint">Add ›</span></button>`).join("")
+          : '<div class="empty">No groups match.</div>'}</div>`;
+  }
+  const add = gr.adding ? `<button class="btn" data-action="add-group-cancel" ${gr.busy ? "disabled" : ""}>Cancel</button>`
+    : full ? `<span class="hint">The app reads up to ${S.max_groups || 6} groups at once.</span>`
+    : S.mode !== "live" ? '<span class="hint">Switch to Live mode in Settings to add a group.</span>'
+    : `<button class="btn primary" data-action="add-group-open">+ Add a group</button>`;
+  $("sheet").innerHTML = `${head("Groups")}
+    <p class="hint">The app reads all of these at the same time. Each has its own tab on the main screen: click a tab to see that group's signals, Messages, Results and Ask. A notification says which group it's from, and clicking it opens that group.</p>
+    <div class="group-rows">${rows}</div>
+    ${gr.error ? `<p class="hint bad">${esc(gr.error)}</p>` : ""}
+    ${picker}
+    <div class="row">${add}<span></span></div>
+    <p class="hint">${auto ? "Auto trade is on: it places the signals of every group ticked above. " : "Auto trade (on the EA page) places the signals of every group ticked above. "}When two groups post the same trade within 30 minutes, only the first is placed. Stopping a group keeps what the app saved of it.</p>`;
+  const box = $("groups-filter");
+  if (box && gr.focus) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+}
+
+async function viewGroup(gid) {
+  const r = await api.view_group(gid);
+  if (!r.ok) return;
+  selected = null;
+  lastListKey = lastDetailKey = "";
+  asked.turns = []; asked.error = ""; // a conversation is about one group
+  await refresh();
+  if (sheet === "groups") renderGroupsSheet();
+}
+
+async function groupsAct(work) {
+  gr.busy = true; gr.error = "";
+  renderGroupsSheet();
+  let r;
+  try { r = await work(); } catch (err) { r = { ok: false, error: String(err) }; }
+  gr.busy = false;
+  if (!r.ok) gr.error = r.error || "That didn't work.";
+  selected = null;
+  lastListKey = lastDetailKey = "";
+  await refresh();
+  if (sheet === "groups") renderGroupsSheet();
+  return r;
+}
+
+async function groupsPickerOpen() {
+  gr.adding = true; gr.loading = true; gr.error = ""; gr.list = [];
+  renderGroupsSheet();
+  let r;
+  try { r = await api.setup_groups(); } catch (err) { r = { ok: false, error: String(err) }; }
+  gr.loading = false;
+  if (!r.ok) { gr.adding = false; gr.error = r.error || "Couldn't load your Telegram groups."; api.setup_cancel(); }
+  else gr.list = r.groups;
+  gr.focus = true;
+  if (sheet === "groups") renderGroupsSheet();
+}
+
+async function groupsPickerCancel() {
+  if (!gr.adding) return;
+  gr.adding = false;
+  await api.setup_cancel(); // the picker paused the reader: read on
+  if (sheet === "groups") renderGroupsSheet();
+}
+
 function renderLeft() {
   $("status").innerHTML = statusPill();
+  const tabs = groupTabsHtml();
+  $("group-tabs").classList.toggle("hidden", !tabs);
+  if ($("group-tabs").dataset.key !== tabs) { $("group-tabs").dataset.key = tabs; $("group-tabs").innerHTML = tabs; }
   $("practice").classList.toggle("hidden", S.mode !== "practice");
   const g = S.gemini || {};
   const n = (g.to_check || 0) + (g.waiting || 0);
@@ -229,7 +428,8 @@ async function renderDetail(force = false) {
 function openSheet(name) {
   sheet = name;
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea", "eas", "ea-group", "ask"].includes(name));
+  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea", "eas", "ea-group", "ask", "trades"].includes(name));
+  $("sheet").classList.toggle("trades", name === "trades");
   if (name === "messages") renderMessages();
   if (name === "results") renderResults();
   if (name === "ea") renderEa();
@@ -237,6 +437,8 @@ function openSheet(name) {
   if (name === "ea-group") renderEaGroup(true);
   if (name === "settings") renderSettings();
   if (name === "ask") renderAsk();
+  if (name === "trades") { renderTrades(); loadTrades(); }
+  if (name === "groups") { gr.adding = false; gr.error = ""; gr.busy = false; renderGroupsSheet(); }
   if (name === "setup") {
     const st = S.setup;
     setupStep = !st.has_keys ? "keys" : !st.logged_in ? "phone" : "group";
@@ -248,14 +450,16 @@ function openSheet(name) {
   if (name === "ea-guide") { if (!eaInstalling) eaInstallNote = ""; renderEaGuide(true); }
 }
 function closeSheet() {
-  if (busy) return;
+  if (busy || gr.busy) return;
   if (sheet === "setup" && setupStep !== "done") api.setup_cancel();
+  if (sheet === "groups" && gr.adding) { gr.adding = false; api.setup_cancel(); }
   sheet = null;
   msg.from = null;
   clearTimeout(res.timer);
   clearTimeout(ea.timer);
+  clearTimeout(trd.timer);
   $("overlay").classList.add("hidden");
-  $("sheet").classList.remove("wide");
+  $("sheet").classList.remove("wide", "trades");
   $("sheet").innerHTML = "";
 }
 const head = (title) => `<div class="row"><h2>${title}</h2><button class="close" data-action="close">✕</button></div>`;
@@ -1324,6 +1528,7 @@ function renderSettings(error = "") {
       ${geminiNote ? `<div class="hint note">${esc(geminiNote)}</div>` : ""}
       <div class="sect">New signals</div>
       <div class="setlist">
+        <div class="it"><span>Play a sound and show an alert card</span><span class="inline-input"><button class="chip" data-action="test-alert">Test</button><button class="toggle ${st.alert_sound ? "on" : ""}" data-action="toggle-alert-sound" title="The sound; the card always shows"></button></span></div>
         <div class="it"><span>Bring the window to the front</span><button class="toggle ${st.bring_to_front ? "on" : ""}" data-action="toggle-front"></button></div>
         <div class="it"><span>Start Gold Signals with Windows</span><button class="toggle ${S.start_with_windows ? "on" : ""}" data-action="toggle-startup"></button></div>
       </div>
@@ -2035,7 +2240,7 @@ async function runSetupStep(step) {
 /* ---------- events ---------- */
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("button, a");
+  const t = e.target.closest("button, a, .alert-card");
   if (!t || !api || t.disabled) return;
   if (t.dataset.id && t.classList.contains("item")) {
     selected = Number(t.dataset.id);
@@ -2089,6 +2294,18 @@ document.addEventListener("click", async (e) => {
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
     case "open-ask": return openSheet("ask");
+    case "open-groups": return openSheet("groups");
+    case "open-trades": return openSheet("trades");
+    case "trades-only": trd.only = t.dataset.gid; return renderTrades();
+    case "view-group": return viewGroup(t.dataset.gid);
+    case "add-group-open": return groupsPickerOpen();
+    case "add-group-cancel": return groupsPickerCancel();
+    case "add-group": {
+      const r = await groupsAct(() => api.add_group(Number(t.dataset.gid), t.dataset.name || ""));
+      if (r.ok) { gr.adding = false; asked.turns = []; closeSheet(); }
+      return;
+    }
+    case "stop-group": return groupsAct(() => api.stop_group(t.dataset.gid));
     case "ask-send": return askSend();
     case "ask-idea": return askSend(t.textContent);
     case "ask-clear": asked.turns = []; asked.error = ""; return renderAsk();
@@ -2183,6 +2400,14 @@ document.addEventListener("click", async (e) => {
       await refresh();
       return renderSettings(r.ok ? "" : r.error);
     }
+    case "alert-close": return closeAlert(t.closest(".alert-card"));
+    case "alert-open": return openAlert(t);
+    case "test-alert": await api.test_alert(); return refresh();
+    case "toggle-alert-sound": {
+      await api.set_alert_sound(!S.settings.alert_sound);
+      await refresh();
+      return renderSettings();
+    }
     case "toggle-front": {
       await api.set_bring_to_front(!S.settings.bring_to_front);
       await refresh();
@@ -2245,6 +2470,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "f1" && setupStep === "group") renderGroups(e.target.value);
+  if (e.target.id === "groups-filter") { gr.focus = true; renderGroupsSheet(); }
   if (e.target.id === "msg-q") {
     msg.query = e.target.value;
     clearTimeout(msgSearchTimer);
@@ -2265,6 +2491,10 @@ document.addEventListener("input", (e) => {
 });
 $("overlay").addEventListener("click", (e) => { if (e.target.id === "overlay") closeSheet(); });
 document.addEventListener("change", async (e) => {
+  if (e.target.dataset.action === "group-auto") {
+    await groupsAct(() => api.set_group_auto(e.target.dataset.gid, e.target.checked));
+    return;
+  }
   if (e.target.dataset.action === "guide-dismiss") {
     await api.set_guide_dismissed(e.target.checked);
     await refresh();
@@ -2296,6 +2526,7 @@ async function refresh() {
     return;
   }
   if (S.select != null) { selected = S.select; autoSelected.add(S.select); } // the user clicked a notification
+  (S.alerts || []).forEach(showAlert); // new signals since the last look, each handed over once
   const newest = S.signals[0];
   // A new signal opens by itself only once, and only if nothing is open yet or "bring to front" is on:
   // never switch away from a signal the user picked.

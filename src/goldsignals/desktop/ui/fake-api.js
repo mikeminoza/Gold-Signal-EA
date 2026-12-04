@@ -21,7 +21,7 @@
     2: { updates: [], group_text: "Gold sell now @ 4210-4205\nSL: 4225\nTP1: 4190\nTP2: 4180\nTP3: Open", edited: false, current_sl: { value: 4225, breakeven: false } },
     1: { updates: [{ text: "TP1 hit (+50 pips)", at: at(60 * 19) }, { text: "Close the trade", at: at(60 * 18) }], group_text: "Gold buy now @ 4150-4155\nSL: 4145\nTP: Open", edited: false, current_sl: { value: 4145, breakeven: false } },
   };
-  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, max_lot: 0.1, late_after_minutes: 5, open_tp_target: true };
+  const settings = { risk_pct: 1.0, balance: 1000, bring_to_front: false, alert_sound: true, max_lot: 0.1, late_after_minutes: 5, open_tp_target: true };
   // Messages: the group's messages and how each was read (#messages opens them; #nogemini: Gemini isn't set up).
   const blank = { kind: "not_trade", direction: "none", order: "none", entry_low: null, entry_high: null, sl: null, tps: [],
     tp_open: false, update_kinds: [], new_sl: null, to_breakeven: false, tp_index: null, pips: null };
@@ -90,6 +90,12 @@
   let easWork = { group: null, running: false, progress: null, error: null };
   // The Auto trade switch, for the EA in use (#eas-live: a REAL account, so turning it on asks first)
   const autoPlaceState = { on: false, account: null, last: null };
+  const sampleAlert = (test) => ({ signal_id: test ? null : 3, direction: test ? "buy" : "sell", entry_low: 4180, entry_high: 4185, sl: test ? 4172 : 4193, tps: test ? [4192, 4200] : [4170, 4160],
+    tp_open: false, market: true, at: at(0), group: test ? null : "-1002", group_name: test ? "Test alert" : "XAUUSD Free Group", test: !!test });
+  let pendingAlerts = view === "alert" ? [sampleAlert(false), sampleAlert(true)] : [];
+  // The groups read at the same time (dev.html?view=groups shows the page; two are read from the start)
+  const readGroups = [{ group: "-1001", name: "Gold VIP Signals", auto: true, viewing: true, state: "reading", detail: "", new: 0 },
+    { group: "-1002", name: "XAUUSD Free Group", auto: true, viewing: false, state: "reading", detail: "", new: 2 }];
   const autoPlace = () => ({ on: autoPlaceState.on, account: autoPlaceState.on ? autoPlaceState.account : null,
     paused: autoPlaceState.on && easInUse.kind === "group" ? "A group's EA is in use and would trade the same signals: click Use none on the EA page first." : null,
     last: autoPlaceState.last, max_loss: autoPlaceState.max_loss || null });
@@ -291,6 +297,8 @@
         guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
         zone_ea, copier, ea_choice: easChoice(), eas: easList(), auto_trade: autoTrade(), auto_place: autoPlace(),
+        groups: view === "setup" ? [] : readGroups.map((g) => ({ ...g })), max_groups: 6,
+        alerts: pendingAlerts.splice(0),
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
@@ -326,6 +334,8 @@
       ea_results: (period) => Promise.resolve(eaPage(period)),
       refresh_ea_results: () => ok(),
       set_risk: (v) => ok({ risk_pct: v }), set_balance: (v) => ok({ balance: v }),
+      set_alert_sound: (on) => { settings.alert_sound = !!on; return ok(); },
+      test_alert: () => { pendingAlerts.push(sampleAlert(true)); return ok(); },
       set_bring_to_front: () => ok(), mark_seen: () => ok(), copy: () => ok(), open_url: () => ok(),
       set_signal_taken: (id, taken) => {
         const s = signals.find((x) => x.id === id);
@@ -420,9 +430,36 @@
       setup_save_keys: () => ok(), setup_send_code: () => ok(), setup_sign_in: () => ok(), setup_password: () => ok(), setup_cancel: () => ok(),
       setup_groups: () => ok({ groups: [{ id: -1001, name: "Gold VIP Signals" }, { id: -1002, name: "XAUUSD Free Group" }] }),
       setup_choose_group: () => ok(),
+      trades: () => Promise.resolve({ mt5_ready: true, currency: "USD",
+        groups: [{ group: "-1001", name: "Gold VIP Signals", orders: 3, won: 1, lost: 1, open: 1, win_pct: 50, profit: 4.6, floating: 2.1 },
+          { group: "-1002", name: "XAUUSD Free Group", orders: 1, won: 0, lost: 1, open: 0, win_pct: 0, profit: -7.2, floating: 0 }],
+        trades: [
+          { group: "-1001", group_name: "Gold VIP Signals", signal_id: 3, ticket: 880004, at: at(9), lots: 0.01, price: 4182.4, sl: 4175, tp: null, auto: true, direction: "buy", state: "open", profit: 2.1, exit: null },
+          { group: "-1002", group_name: "XAUUSD Free Group", signal_id: 41, ticket: 880003, at: at(70), lots: 0.01, price: 4207.1, sl: 4214.3, tp: 4190, auto: true, direction: "sell", state: "closed", profit: -7.2, exit: "sl" },
+          { group: "-1001", group_name: "Gold VIP Signals", signal_id: 2, ticket: 880002, at: at(80), lots: 0.01, price: 4206.0, sl: 4225, tp: 4180, auto: false, direction: "sell", state: "closed", profit: -19.0, exit: "sl" },
+          { group: "-1001", group_name: "Gold VIP Signals", signal_id: 2, ticket: 880001, at: at(80), lots: 0.01, price: 4206.0, sl: 4225, tp: 4190, auto: true, direction: "sell", state: "closed", profit: 23.6, exit: "tp" },
+        ] }),
+      view_group: (gid) => {
+        if (!readGroups.some((g) => g.group === String(gid))) return ok({ ok: false, error: "The app isn't reading that group: add it on the Groups page." });
+        readGroups.forEach((g) => { g.viewing = g.group === String(gid); if (g.viewing) g.new = 0; });
+        return ok();
+      },
+      add_group: (gid, name) => {
+        if (readGroups.length >= 6) return ok({ ok: false, error: "The app reads up to 6 groups at once: stop reading one first." });
+        readGroups.forEach((g) => { g.viewing = false; });
+        readGroups.push({ group: String(gid), name: name || `Group ${gid}`, auto: true, viewing: true, state: "catching_up", detail: "Catching up… 300 messages", new: 0 });
+        return ok();
+      },
+      stop_group: (gid) => {
+        if (readGroups.length < 2) return ok({ ok: false, error: "The app needs one group to read: add another one first." });
+        const i = readGroups.findIndex((g) => g.group === String(gid));
+        if (i >= 0) { const [gone] = readGroups.splice(i, 1); if (gone.viewing) readGroups[0].viewing = true; }
+        return ok();
+      },
+      set_group_auto: (gid, on) => { const g = readGroups.find((x) => x.group === String(gid)); if (g) g.auto = !!on; return ok(); },
     },
   };
-  if (["messages", "settings", "setup", "order", "guide", "ea-guide", "results"].includes(view)) window.__openSheet = view;
+  if (["messages", "settings", "setup", "order", "guide", "ea-guide", "results", "groups", "trades"].includes(view)) window.__openSheet = view;
   if (view === "results-none") window.__openSheet = "results";
   if (view === "copier-off") window.__openSheet = "settings";
   if (view === "ea" || view === "ea-nogroup") window.__openSheet = "ea";

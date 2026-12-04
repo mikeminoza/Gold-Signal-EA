@@ -30,7 +30,9 @@ class DesktopNotifier:
         on_new_signal: Callable[[int], None] | None = None,
         bring_to_front: Callable[[], None] | None = None,
         on_click: Callable[[str], None] | None = None,
+        quiet_signals: Callable[[], bool] | None = None,
     ):
+        self.quiet_signals = quiet_signals  # the app plays its own sound for a signal: Windows' stays silent
         self.toaster = toaster
         self.conn = conn
         self.on_new_signal = on_new_signal
@@ -58,7 +60,11 @@ class DesktopNotifier:
             if self.on_click and key:
                 self.on_click(key)
 
-        self.toaster.show(title, body, clicked)
+        quiet = getattr(self.toaster, "show_silent", None)
+        if quiet is not None and key and key.startswith("sig:") and self.quiet_signals and self.quiet_signals():
+            quiet(title, body, clicked)
+        else:
+            self.toaster.show(title, body, clicked)
         if key and key.startswith("sig:") and self.bring_to_front and get_setting(self.conn, "bring_to_front") == "1":
             self.bring_to_front()
 
@@ -79,12 +85,24 @@ class WindowsToaster:
         self._toaster = _Toaster(app_name)
         self._toast_class = Toast
 
-    def show(self, title: str, lines: list[str], on_click: Callable[[], None]) -> None:
+    def show(self, title: str, lines: list[str], on_click: Callable[[], None], silent: bool = False) -> None:
         toast = self._toast_class(text_fields=[title, *lines[:2]], on_activated=lambda _args: on_click())
+        if silent:
+            try:
+                from windows_toasts import ToastAudio
+
+                toast.audio = ToastAudio(silent=True)
+            except Exception:
+                log.exception("could not silence a Windows notification")
         try:
             self._toaster.show_toast(toast)
         except Exception:  # a notification must never break the reader
             log.exception("could not show a Windows notification")
+
+
+    def show_silent(self, title: str, lines: list[str], on_click: Callable[[], None]) -> None:
+        """The same notification without Windows' sound (the app plays its own for a signal)."""
+        self.show(title, lines, on_click, silent=True)
 
 
 # --- clipboard (Windows) -------------------------------------------------------------------------

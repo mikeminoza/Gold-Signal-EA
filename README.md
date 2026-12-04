@@ -304,8 +304,19 @@ broker, or the 12:00–15:30 UTC window is shifted.
 
 ## Another group, another layout: the app learns it
 
-Every group writes its signals its own way. The app reads a message in three steps: its built-in **rules** (two
-common layouts), then **the layouts it learned for this group**, then **Gemini**.
+Every group writes its signals its own way. The app reads a message in four steps: its built-in **rules** for two
+common layouts, then **the dynamic layout** (any signal whose prices are labelled), then **the layouts it learned
+for this group**, then **Gemini**.
+- **The dynamic layout** needs no AI and no setup. It reads a gold signal by its labels, in any order and with any
+  words around them: a **buy/sell or long/short**, an **entry** ("Entry", "Entry price", "Enter at", or a price right
+  after the direction, also a range), a **stop loss** ("SL", "Stop loss", "Stop") and any number of **take profits**
+  ("TP", "TP1", "Take profit", "Target 1"). For example `TRADE: LONG`, `ENTRY: 3,609.921`, `STOP LOSS: 3,596.715`,
+  `TAKE PROFIT: 3,631.021`. Adverts under the signal are skipped.
+  - It only reads **gold**: a post headed with another market (`#EURUSD`, `#DAX`, `#SILVER`) is that market's signal
+    and is ignored, and an entry under $500 isn't a gold price.
+  - It never guesses. A post that says both buy and sell, has two different entries or stops, a price written
+    oddly (`3.761.743`), an SL or TP on the wrong side, or a result in it ("hit", "pips") is left unread, with the
+    reason on the Messages page.
 - **Learning a layout.** A layout is a message with its prices and its buy/sell word blanked out. Once Gemini (or
   you, on the Messages page) has read **three messages with the same layout** the same way, the app keeps it as a
   template: which blank is the entry, the SL and each TP. From then on a message with that layout is read at once,
@@ -318,9 +329,52 @@ common layouts), then **the layouts it learned for this group**, then **Gemini**
   can't read is asked about once.
 - **What it doesn't learn:** the group's updates ("TP hit", "close") use the built-in rules or Gemini; a layout that
   changes its wording from message to message fits no template and keeps going to Gemini; a group that never
-  writes "buy" or "sell" (only "long" or "short") is read by Gemini only. It needs your Gemini key to learn.
+  writes "buy" or "sell" (only "long" or "short") isn't learned this way (the dynamic layout reads those). It needs
+  your Gemini key to learn.
 - Anything nobody could read still waits on the **Messages** page, where you can type the reading in yourself:
   three of those teach the layout too.
+
+## The alert for a new signal
+
+When a group posts a signal, the app:
+
+- **plays its own sound**, a short chime that **rises for a buy and falls for a sell**, so you can tell them apart
+  without looking. It plays even when the window is hidden in the tray.
+- **shows an alert card** at the top right of the window: buy or sell, the entry, SL and TPs, and the group it's
+  from. Click the card to open that signal (in its group); it closes by itself after 15 seconds.
+- still sends the **Windows notification**, without Windows' own sound while the app's sound is on.
+
+**Settings › New signals** has the sound's switch and a **Test** button that plays it and shows a sample card. With
+the sound off, the card still shows and Windows plays its usual notification sound. Updates ("move SL", "close")
+keep their plain Windows notification.
+
+## Several groups at the same time
+
+The app can read up to **six groups at once**, on your one Telegram login. Each group keeps its own signals,
+Messages, Results and learned layouts.
+
+- **Add one:** click **+ Add another group** above the signals (or **Groups** once you have two), then
+  **+ Add a group**, and pick it from your Telegram groups. The reader pauses for a moment while you pick.
+- **Tabs:** with two or more groups, each has a tab above the signals. Click a tab to see that group; a red number on
+  a tab is how many new signals it has. Looking at one tab stops nothing: every group keeps being read.
+- **Notifications** start with the group's name, and clicking one opens that group at that signal.
+- **Stop reading** a group on the Groups page. What the app saved of it stays; adding it again picks up where it was.
+- **Auto trade** (the app's own) copies every group ticked **Auto trade** on the Groups page. When two groups post
+  **the same trade** (same direction, within 30 minutes, entries within $3), **only the first is placed**. Your max
+  loss per signal applies to each signal on its own.
+- **A group's EA** (GoldGroupCopier) keeps getting its group's signals whichever tab is on screen, as long as the app
+  reads that group.
+
+## Trades: every order, marked with its group
+
+**Trades** (bottom bar) is the history of every order placed from a signal, by the app's Auto trade or by you. Each
+row says **which group it came from**, the signal, lot, entry, SL, TP, how it ended (TP hit, SL hit, closed, still
+open, limit waiting, not filled) and **the profit MT5 paid**, swap and commission included.
+
+Above the list, **each group's score**: orders, won, lost, win rate, open now and total profit. Run several groups on
+a **demo account** with Auto trade on and compare them here. Won and lost count closed orders, and a signal with
+three TPs is three orders. A closed trade's result is saved, so it stays after MT5 forgets it; open trades need MT5
+open. Trades an EA places in MT5 by itself are on the EA page, not here.
 
 ## Ask: questions about the group and gold's price
 

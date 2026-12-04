@@ -351,3 +351,19 @@ def test_bars_are_plain_numbers_oldest_first_and_empty_when_mt5_has_none():
     assert bars[0] == {"time": 1764489600, "open": 4180.0, "high": 4183.0, "low": 4178.0, "close": 4181.0} and len(bars) == 3
     assert link.bars("D1", 3) == [] and link.bars("M7", 3) == []
     assert make_open(FakeMt5(logged_in=False)).bars("H1", 3) == []
+
+
+def test_trade_result_says_how_an_order_the_app_placed_is_doing():
+    fake = FakeMt5()
+    link = make_open(fake)
+    fake.positions = [SimpleNamespace(ticket=42, magic=20261130, profit=4.2, swap=-0.2)]
+    assert link.trade_result(42) == {"state": "open", "profit": 4.0, "exit": None}
+    fake.positions, fake.pending = [], [SimpleNamespace(ticket=42, magic=20261130)]
+    assert link.trade_result(42) == {"state": "waiting", "profit": None, "exit": None}
+    fake.pending = []
+    assert link.trade_result(42) == {"state": "none", "profit": None, "exit": None}
+    fake.deals = {42: [SimpleNamespace(entry=0, reason=0, profit=0.0, swap=0.0, commission=-0.5),
+                       SimpleNamespace(entry=1, reason=4, profit=-8.0, swap=-0.1, commission=0.0)]}
+    assert link.trade_result(42) == {"state": "closed", "profit": -8.6, "exit": "sl"}
+    fake.deals[42][1].reason = 5
+    assert link.trade_result(42)["exit"] == "tp"

@@ -6,6 +6,7 @@ Run with `python -m goldsignals app` (or `Gold Signals.bat`, which hides the con
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -38,6 +39,7 @@ from goldsignals.eachoice import CHOICES, AutoRequest, ChoiceWriter
 from goldsignals.eachoice import DEFAULT as CHOICE_DEFAULT
 from goldsignals.eachoice import LABELS as CHOICE_LABELS
 from goldsignals.desktop import single
+from goldsignals.desktop import sound
 from goldsignals.desktop.setup import SetupFlow, update_config_value, update_env_file
 from goldsignals.desktop.startup import Startup
 from goldsignals.easetup import Setup
@@ -61,6 +63,11 @@ SETUP_FIELDS = ("setup", "ways", "signals", "check", "worked_at", "warning")  # 
 AUTO_EAS = ("copier", "zone")  # the EAs whose Auto trade the app can switch
 AUTO_NO_EA = "No EA is in use: click Use on one first."
 AUTO_PLACE_COPIER = "A group's EA is in use and would trade the same signals: click Use none on the EA page first."
+MAX_GROUPS = 6  # how many groups the app reads at once
+MAX_GROUPS_ERROR = f"The app reads up to {MAX_GROUPS} groups at once: stop reading one first."
+LAST_GROUP_ERROR = "The app needs one group to read: add another one first."
+SAME_TRADE_MINUTES = 30  # two groups posting the same direction this close in time and price are one trade
+SAME_TRADE_PRICE = 3.0
 AUTO_ANSWER_SECONDS = 20  # how long an EA gets to answer the app's Auto trade switch (it reads it every second)
 GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-.]{20,200}$")  # Google's newer keys ("AQ.…") have a dot
@@ -95,6 +102,43 @@ def auto_place_text(mid: int, r: dict) -> str:
             f"If the SL is hit: -${risk['amount']:.2f} ({risk['pct']:g}%{over}).{failed}")
 
 
+def same_trade(a: dict, b: dict) -> bool:
+    """Two groups' signals that are the same trade: the same direction, posted within SAME_TRADE_MINUTES of each
+    other, their entries within SAME_TRADE_PRICE dollars (as DesktopApi.auto_trade_of gives them)."""
+    if a["direction"] != b["direction"]:
+        return False
+    if abs((a["at"] - b["at"]).total_seconds()) > SAME_TRADE_MINUTES * 60:
+        return False
+    return a["low"] - SAME_TRADE_PRICE <= b["high"] and b["low"] - SAME_TRADE_PRICE <= a["high"]
+
+
+@dataclasses.dataclass
+class GroupRead:
+    """One of the groups read in Live mode: its database, open for the window, and its own DesktopApi."""
+    conn: object
+    api: DesktopApi
+    path: Path
+
+
+class NamedToaster:
+    """Notifications that start with the group's name, while more than one group is read."""
+
+    def __init__(self, toaster, name: Callable[[], str | None]):
+        self._toaster, self._name = toaster, name
+
+    def _named(self, lines: list[str]) -> list[str]:
+        name = self._name()
+        return [f"{name} · {lines[0]}" if lines else name, *lines[1:]] if name else lines
+
+    def show(self, title: str, lines: list[str], on_click) -> None:
+        self._toaster.show(title, self._named(lines), on_click)
+
+    def __getattr__(self, name):
+        if name == "show_silent" and hasattr(self._toaster, "show_silent"):
+            return lambda title, lines, on_click: self._toaster.show_silent(title, self._named(lines), on_click)
+        raise AttributeError(name)
+
+
 class Bridge:
     """Every method here is callable from the page. Internal state is underscore-prefixed, because
     pywebview exposes public attributes to JavaScript."""
@@ -113,8 +157,11 @@ class Bridge:
         fetch_ea=None,
         gemini_post=None,
         price_download=None,
+        play_sound=None,
     ):
         self._config_path = Path(config_path)
+        self._play_sound = play_sound or sound.play  # tests pass a stand-in, so nothing beeps
+        self._alerts: list[dict] = []  # new signals the window hasn't shown yet (state() hands them over once)
         self._gemini_post = gemini_post  # tests pass a stand-in, so nothing reaches Google
         # The GoldZoneSignals EA: MT5's folders live under %APPDATA% (its status file, its installs). Tests pass
         # their own folder, compiler and GitHub fetch, so they never read this PC's MT5, run MetaEditor or git pull.
@@ -172,6 +219,9 @@ class Bridge:
         self._window = None
         self._engine = None
         self._conn = None
+        # Live mode reads several groups at once, each into its own database: {group: GroupRead}. `_conn`, `_api`,
+        # `_db_path` and `_db_group` are the one on screen (config.toml's group). Empty in Practice.
+        self._gs: dict[str, GroupRead] = {}
         self._api: DesktopApi | None = None
         self._practice: Pipeline | None = None
         self._mode = "practice"
@@ -242,9 +292,157 @@ class Bridge:
                     set_setting(self._settings_conn, key, value)
                     break
 
-    def _notifier(self, conn, api: DesktopApi) -> DesktopNotifier:
-        return DesktopNotifier(self._toaster, conn, on_new_signal=lambda mid: self._on_new_signal(api, mid),
-                               bring_to_front=self._bring_to_front, on_click=self._clicked)
+    def _notifier(self, conn, api: DesktopApi, group: str | None = None) -> DesktopNotifier:
+        """`group`: one of the groups read in Live mode. Its notifications name it while several are read, and a
+        click on one shows that group."""
+        toaster = self._toaster
+        if group is not None:
+            toaster = NamedToaster(toaster, lambda: self._group_name(group) if len(self._gs) > 1 else None)
+        return DesktopNotifier(toaster, conn, on_new_signal=lambda mid: self._on_new_signal(api, mid),
+                               bring_to_front=self._bring_to_front, on_click=lambda key: self._clicked(key, group),
+                               quiet_signals=self._alert_sound_on)
+
+    def _alert_sound_on(self) -> bool:
+        with self._lock:
+            return get_setting(self._settings_conn, "alert_sound") != "0"
+
+    def _alert(self, api: DesktopApi, message_id: int) -> None:
+        """A new signal's alert: its sound (unless turned off) and a card in the window, naming its group."""
+        alert = api.alert_for(message_id)
+        if alert is None:
+            return
+        group = next((g for g, read in self._gs.items() if read.api is api), None)
+        alert["group"] = group
+        alert["group_name"] = self._group_name(group) if group is not None and len(self._gs) > 1 else None
+        self._alerts = [*self._alerts[-9:], alert]
+        if self._alert_sound_on():
+            self._play_sound(alert["direction"])
+
+    def set_alert_sound(self, on):
+        return self._api.set_alert_sound(bool(on))
+
+    def test_alert(self):
+        """Settings' Test: the alert as a new signal makes it, with a made-up signal."""
+        price = (self._price or {}).get("ask") or 4180.0
+        base = round(float(price))
+        self._alerts = [*self._alerts[-9:], {
+            "signal_id": None, "direction": "buy", "entry_low": base, "entry_high": base + 5.0, "sl": base - 8.0,
+            "tps": [base + 12.0, base + 20.0], "tp_open": False, "market": True, "at": datetime.now(UTC).isoformat(),
+            "group": None, "group_name": "Test alert", "test": True}]
+        if self._alert_sound_on():
+            self._play_sound("buy")
+        return {"ok": True}
+
+    # --- the groups read together (Live mode) ------------------------------------------------------------------
+
+    def _read_list(self) -> list[dict]:
+        """The groups Live mode reads: [{"group", "name", "auto"}], config.toml's group (the one on screen) always
+        among them. `auto`: the app's Auto trade copies this group's signals."""
+        with self._lock:
+            raw = get_setting(self._settings_conn, "read_groups")
+        try:
+            saved = json.loads(raw) if raw else []
+        except ValueError:
+            saved = []
+        rows, seen = [], set()
+        for r in saved if isinstance(saved, list) else []:
+            group = str(r.get("group") or "") if isinstance(r, dict) else ""
+            if group and group not in seen:
+                seen.add(group)
+                rows.append({"group": group, "name": str(r.get("name") or ""), "auto": r.get("auto") is not False})
+        shown = self._settings().group
+        if shown is not None and str(shown) not in seen:
+            rows.append({"group": str(shown), "name": "", "auto": True})
+        return rows
+
+    def _save_read_list(self, rows: list[dict]) -> None:
+        with self._lock:
+            set_setting(self._settings_conn, "read_groups", json.dumps(rows))
+
+    def _group_name(self, group: str, saved: str = "") -> str:
+        title = (getattr(self._engine, "group_status", None) or {}).get(group, {}).get("group")
+        if title:
+            return title
+        if not saved:
+            saved = next((r["name"] for r in self._read_list() if r["group"] == group), "")
+        return saved or f"Group {group}"
+
+    def _groups_state(self) -> list[dict]:
+        """state()'s "groups": every group read, the one on screen marked `viewing`, with the reader's word on each
+        and how many of its signals are new. A group's Telegram title is saved as its name once the reader knows it."""
+        rows = self._read_list()
+        statuses = (getattr(self._engine, "group_status", None) or {}) if self._mode == "live" else {}
+        out, renamed = [], False
+        for r in rows:
+            group, st = r["group"], statuses.get(r["group"]) or {}
+            if st.get("group") and st["group"] != r["name"]:
+                r["name"], renamed = st["group"], True
+            read = self._gs.get(group)
+            out.append({"group": group, "name": r["name"] or f"Group {group}", "auto": r["auto"],
+                        "viewing": group == str(self._settings().group), "state": st.get("state") or "",
+                        "detail": st.get("detail") or "", "new": read.api.new_count() if read else 0})
+        if renamed:
+            self._save_read_list(rows)
+        return out
+
+    def _view(self, group: str) -> bool:
+        """Show another of the groups being read. Nothing restarts: every group keeps being read."""
+        with self._lifecycle:
+            read = self._gs.get(group)
+            if self._mode != "live" or read is None:
+                return False
+            if self._db_group != group:
+                update_config_value(self._config_path, "group", json.dumps(group))
+                with self._lock:
+                    self._conn, self._api, self._db_path, self._db_group = read.conn, read.api, read.path, group
+            return True
+
+    def view_group(self, group):
+        """A group's tab was clicked."""
+        if self._view(str(group)):
+            return {"ok": True}
+        return {"ok": False, "error": "The app isn't reading that group: add it on the Groups page."}
+
+    def add_group(self, group_id, name=""):
+        """Read one more group (picked from your Telegram groups), next to the others, and show it."""
+        group = str(int(group_id))
+        rows = self._read_list()
+        if group not in {r["group"] for r in rows}:
+            if len(rows) >= MAX_GROUPS:
+                self.setup_cancel()  # the picker paused the reader: read on
+                return {"ok": False, "error": MAX_GROUPS_ERROR}
+            rows.append({"group": group, "name": str(name or "")[:80], "auto": True})
+            self._save_read_list(rows)
+        update_config_value(self._config_path, "group", json.dumps(group))
+        self._read_live()
+        return {"ok": True}
+
+    def stop_group(self, group):
+        """Stop reading a group. What the app saved of it stays, and adding it again picks up where it was."""
+        group = str(group)
+        rows = self._read_list()
+        left = [r for r in rows if r["group"] != group]
+        if len(left) == len(rows):
+            return {"ok": True}
+        if not left:
+            return {"ok": False, "error": LAST_GROUP_ERROR}
+        with self._lifecycle:
+            self._save_read_list(left)
+            if str(self._settings().group) == group:
+                update_config_value(self._config_path, "group", json.dumps(left[0]["group"]))
+            if self._mode == "live":
+                self._open("live")
+        return {"ok": True}
+
+    def set_group_auto(self, group, on):
+        """Whether the app's Auto trade copies this group's signals (it follows what it already placed either way)."""
+        rows = self._read_list()
+        for r in rows:
+            if r["group"] == str(group):
+                r["auto"] = bool(on)
+                self._save_read_list(rows)
+                return {"ok": True}
+        return {"ok": False, "error": "The app isn't reading that group."}
 
     def _stop_engine(self) -> None:
         if self._engine is not None:
@@ -264,26 +462,49 @@ class Bridge:
             if mode == "live" and not ready:
                 mode = "practice"
             ai = self._gemini(settings)
+            shown = str(settings.group) if mode == "live" and settings.group is not None else None
+            others = [r["group"] for r in self._read_list() if r["group"] != shown][:MAX_GROUPS - 1] if shown else []
+
+            def api_for(conn, own: Settings) -> DesktopApi:
+                return DesktopApi(conn, own, status_source=self._status,
+                                  settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
+                                  market=lambda: self._price, mt5_status=lambda: self._mt5_status,
+                                  practice=(mode == "practice"), ai=ai)
+
             with self._lock:  # no window call is using the old connection while it closes
                 db_path = live_db_path(settings) if mode == "live" else settings.data_dir / "practice.db"
                 conn = connect(db_path, shared=True)  # first: if it can't be opened, the old database stays open
-                if self._conn is not None:
-                    self._conn.close()
-                self._db_path, self._conn = db_path, conn
-                self._db_group = str(settings.group) if mode == "live" and settings.group is not None else None
-                api = DesktopApi(self._conn, settings, status_source=self._status,
-                                 settings_conn=self._settings_conn, lock=self._lock, mt5=self._mt5,
-                                 market=lambda: self._price, mt5_status=lambda: self._mt5_status,
-                                 practice=(mode == "practice"), ai=ai)
+                api = api_for(conn, settings)
+                gs: dict[str, GroupRead] = {shown: GroupRead(conn, api, db_path)} if shown else {}
+                for group in others:  # the other groups read at the same time, each in its own database
+                    path = db_path_for(settings.data_dir, group)
+                    try:
+                        other = connect(path, shared=True)
+                    except Exception:
+                        log.exception("can't open group %s's database: it isn't read", group)
+                        continue
+                    gs[group] = GroupRead(other, api_for(other, dataclasses.replace(settings, group=group)), path)
+                for old in {id(c): c for c in [self._conn, *(g.conn for g in self._gs.values())] if c is not None}.values():
+                    old.close()
+                self._db_path, self._conn, self._gs = db_path, conn, gs
+                self._db_group = shown
+                if shown:  # the list as it's read now: the group on screen first-class among the others
+                    saved = {r["group"]: r for r in self._read_list()}
+                    self._save_read_list([saved.get(g) or {"group": g, "name": "", "auto": True}
+                                          for g in sorted(gs, key=lambda g: list(saved).index(g) if g in saved else 99)])
                 self._api, self._mode, self._practice, self._paused = api, mode, None, False
                 if mode == "practice":
                     self._practice = Pipeline(self._conn, settings, self._notifier(self._settings_conn, api),
                                               settings_conn=self._settings_conn, ai=ai)
             if mode == "live":
-                self._engine = self._engine_factory(live_serve(
-                    settings, lambda conn: self._notifier(conn, api),
-                    db_path=self._db_path, settings_db=self._settings_db, ai=ai,
-                ))
+                if len(gs) > 1:
+                    serve = live_serve(
+                        settings, lambda conn, group: self._notifier(conn, gs[group].api, group),
+                        settings_db=self._settings_db, ai=ai, groups=[(g, r.path) for g, r in gs.items()])
+                else:
+                    serve = live_serve(settings, lambda conn: self._notifier(conn, api, shown),
+                                       db_path=self._db_path, settings_db=self._settings_db, ai=ai)
+                self._engine = self._engine_factory(serve)
                 self._engine.start()
 
     def _pause_for_setup(self) -> None:
@@ -298,7 +519,13 @@ class Bridge:
             return {"state": "paused", "detail": "Paused while you set up Telegram", "group": None}
         if self._mode == "practice" or self._engine is None:
             return {"state": "not_set_up", "detail": "", "group": None}
-        return dict(self._engine.status)
+        status = dict(self._engine.status)
+        own = (getattr(self._engine, "group_status", None) or {}).get(self._db_group or "")
+        if own:  # several groups are read: the pill is about the one on screen, unless the whole reader has news
+            if status["state"] in ("catching_up", "reading"):
+                return dict(own)
+            status["group"] = own.get("group") or status.get("group")
+        return status
 
     def _run(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
@@ -317,21 +544,28 @@ class Bridge:
     def _on_new_signal(self, api: DesktopApi, message_id: int) -> None:
         """A live signal just arrived: badge it NEW and keep the market snapshot for the EA data."""
         api.note_new_signal(message_id)
+        try:
+            self._alert(api, message_id)
+        except Exception:
+            log.exception("the new signal's alert failed")
         price = self._price
         if not price:
             return
         now = datetime.now(UTC)
         with self._lock:
-            row = self._conn.execute("SELECT date FROM messages WHERE id = ?", (message_id,)).fetchone()
+            row = api.conn.execute("SELECT date FROM messages WHERE id = ?", (message_id,)).fetchone()
             if row is None:
                 return
             age = (now - datetime.fromisoformat(row[0])).total_seconds()
             if age > self._settings().late_after_minutes * 60:
                 return  # caught up late: today's price isn't "the price when it arrived"
-            record_snapshot(self._conn, message_id, price["bid"], price["ask"], now)
+            record_snapshot(api.conn, message_id, price["bid"], price["ask"], now)
 
-    def _clicked(self, key: str) -> None:
-        """A notification was clicked: open the signal it's about."""
+    def _clicked(self, key: str, group: str | None = None) -> None:
+        """A notification was clicked: open the signal it's about, in its group."""
+        if group is not None and self._mode == "live" and not self._view(group):
+            self._bring_to_front()
+            return
         kind, _, rest = key.partition(":")
         message_id = int(rest.split(":")[0]) if rest.split(":")[0].isdigit() else None
         if kind == "fu" and message_id is not None:
@@ -610,34 +844,94 @@ class Bridge:
         """The most one signal's orders from the app's Auto trade may lose at the SL, in $ (empty: no limit)."""
         return self._api.set_auto_max_loss(value)
 
+    def _auto_targets(self) -> list[tuple[str, str | None, DesktopApi, bool]]:
+        """What the app's Auto trade works on: (key, name, api, copies) for each group read in Live mode, or for
+        Practice. `name` only while several groups are read; `copies` is the group's own Auto trade switch."""
+        with self._lock:
+            mode, api, gs = self._mode, self._api, dict(self._gs)
+        if mode != "live" or not gs:
+            return [("practice" if mode != "live" else str(self._db_group), None, api, True)] if api else []
+        rows = {r["group"]: r for r in self._read_list()}
+        return [(g, self._group_name(g, rows.get(g, {}).get("name", "")) if len(gs) > 1 else None, read.api,
+                 rows.get(g, {}).get("auto", True)) for g, read in gs.items()]
+
+    @staticmethod
+    def _same_trade_placed(key: str, api: DesktopApi, mid: int, targets: list) -> str | None:
+        """The name of another group whose signal, already placed and still open, is the same trade as this one."""
+        mine = api.auto_trade_of(mid)
+        if mine is None:
+            return None
+        for other, name, other_api, _ in targets:
+            if other != key and any(same_trade(mine, t) for t in other_api.auto_open_trades()):
+                return name or f"Group {other}"
+        return None
+
+    def trades(self):
+        """The Trades page: every order placed from the groups' signals, each marked with the group it came from, and
+        each group's score (orders won and lost, win %, profit) to compare them."""
+        with self._lock:
+            mode, api, gs = self._mode, self._api, dict(self._gs)
+        if mode == "live" and gs:
+            names = {r["group"]: r["name"] for r in self._read_list()}
+            order = [g for g in names if g in gs] + [g for g in gs if g not in names]  # as the tabs stand
+            sources = [(g, self._group_name(g, names.get(g, "")), gs[g].api) for g in order]
+        else:
+            sources = [("practice", "Practice", api)] if api else []
+        trades, scores = [], []
+        for key, name, source in sources:
+            rows = source.trades()
+            for r in rows:
+                r["group"], r["group_name"] = key, name
+            closed = [r for r in rows if r["state"] == "closed"]
+            won = sum(1 for r in closed if r["profit"] > 0)
+            scores.append({"group": key, "name": name, "orders": len(rows), "won": won, "lost": len(closed) - won,
+                           "open": sum(1 for r in rows if r["state"] in ("open", "waiting")),
+                           "win_pct": round(100 * won / len(closed)) if closed else None,
+                           "profit": round(sum(r["profit"] for r in closed), 2),
+                           "floating": round(sum(r["profit"] or 0.0 for r in rows if r["state"] == "open"), 2)})
+            trades += rows
+        trades.sort(key=lambda r: (r["at"], r["ticket"]), reverse=True)
+        return {"groups": scores, "trades": trades[:300], "mt5_ready": self._mt5_status["state"] == "ready",
+                "currency": (self._mt5_status.get("account") or {}).get("currency")}
+
     def _auto_place_once(self) -> None:
-        """Copy the signals that just came in into MT5, each tried once: one order per TP, without asking."""
+        """Copy the signals that just came in into MT5, each tried once: one order per TP, without asking. Every
+        group read is copied (unless its own switch is off); a trade two groups post is placed once, the first."""
         on, account = self._auto_place_saved()
-        api = self._api
-        if not on or api is None or self._auto_place_paused(account) is not None:
+        if not on or self._api is None or self._auto_place_paused(account) is not None:
             return
-        db = str(self._db_group if self._mode == "live" else "practice")
-        for mid in api.auto_place_due(timedelta(minutes=self._settings().late_after_minutes)):
-            if (db, mid) in self._auto_tried:
+        targets = self._auto_targets()
+
+        def tell(key, name, mid, ok, text, title):
+            text = f"{name}: {text}" if name else text
+            log.info("auto trade (app): %s", text)
+            self._auto_last = {"signal_id": mid, "group": key, "at": datetime.now(UTC).isoformat(), "ok": bool(ok),
+                               "text": text}
+            self._toaster.show(title, [text], lambda: self._clicked(f"sig:{mid}", key if key in self._gs else None))
+
+        due = []  # every group's new signals, in the order they were posted: of two the same, the first is placed
+        for key, name, api, copies in targets:
+            if not copies:
                 continue
-            r = api.auto_place(mid, account)
+            for mid in api.auto_place_due(timedelta(minutes=self._settings().late_after_minutes)):
+                posted = api.auto_trade_of(mid)
+                if (key, mid) not in self._auto_tried and posted is not None:
+                    due.append((posted["at"], key, name, api, mid))
+        for _, key, name, api, mid in sorted(due, key=lambda d: (d[0], d[1], d[4])):
+            twin = self._same_trade_placed(key, api, mid, targets)
+            if twin:
+                r = {"ok": False, "error": f"{twin} posted the same trade and it's already placed."}
+            else:
+                r = api.auto_place(mid, account)
             if r.get("retry"):
                 continue
-            self._auto_tried.add((db, mid))
-            if r["ok"]:
-                text = auto_place_text(mid, r)
-            else:
-                text = f"Signal #{mid} not placed: {r['error']}"
-            log.info("auto trade (app): %s", text)
-            self._auto_last = {"signal_id": mid, "at": datetime.now(UTC).isoformat(), "ok": bool(r["ok"]), "text": text}
-            self._toaster.show("Auto trade: order placed" if r["ok"] else "Auto trade: not placed", [text],
-                               self._bring_to_front)
-        for event in api.auto_follow(account):  # the group's "move SL" and "close", on the orders placed above
-            log.info("auto trade (app): %s", event["text"])
-            self._auto_last = {"signal_id": event["signal_id"], "at": datetime.now(UTC).isoformat(), "ok": event["ok"],
-                               "text": event["text"]}
-            self._toaster.show("Auto trade: followed the group" if event["ok"] else "Auto trade: couldn't follow the group",
-                               [event["text"]], self._bring_to_front)
+            self._auto_tried.add((key, mid))
+            text = auto_place_text(mid, r) if r["ok"] else f"Signal #{mid} not placed: {r['error']}"
+            tell(key, name, mid, r["ok"], text, "Auto trade: order placed" if r["ok"] else "Auto trade: not placed")
+        for key, name, api, _ in targets:  # each group's "move SL" and "close", on the orders placed for it
+            for event in api.auto_follow(account):
+                tell(key, name, event["signal_id"], event["ok"], event["text"],
+                     "Auto trade: followed the group" if event["ok"] else "Auto trade: couldn't follow the group")
 
     def _feed_once(self) -> bool:
         """Write the group's signals for the copier when they changed (or every 30 s), once the copier is in MT5. Only
@@ -652,19 +946,27 @@ class Bridge:
             if self._mode == "live":
                 if self._conn is None:
                     return False
-                rows, head = feed_rows(self._conn, self._feed.since()), self._feed_head()
+                rows, head = feed_rows(self._feed_source()[1], self._feed.since()), self._feed_head()
             elif group:
                 rows, head = [], FeedHead(str(group), "", None)
             else:  # no group set up: no Live file was ever written to pause
                 return False
         return head is not None and self._feed.offer(rows, head)
 
+    def _feed_source(self) -> tuple[str | None, object]:
+        """The group whose signals the copier gets, and its database: the group whose EA is in use while the app
+        reads it (whichever group is on screen), else the group on screen."""
+        with self._lock:
+            use = ealist.in_use(self._settings_conn)
+            read = self._gs.get(use.group) if use.kind == "group" and use.group else None
+            return (use.group, read.conn) if read is not None else (self._db_group, self._conn)
+
     def _feed_head(self) -> FeedHead | None:
         """The signals file's first line: the group the app reads, and the group whose EA is in use with its setup.
         The group read is the one whose database is open (`_db_group`), so it always names the group of the rows below
         it, also while a switch of groups is stopping the old reader. None when no group's database is open."""
         with self._lock:
-            group = self._db_group
+            group = self._feed_source()[0]
             if not group:
                 return None
             use = ealist.in_use(self._settings_conn)
@@ -804,7 +1106,8 @@ class Bridge:
             signals = count_signals(self._conn) if reading and ealist.find(conn, read["group"]) is None else None
         rows, in_use, paused = [], {"kind": "none", "group": None, "name": CHOICE_LABELS["none"]}, False
         for r in items:
-            state = ealist.row_state(r, use, read["group"], read["name"], mode)
+            fed = r.get("group") if r.get("group") in self._gs else read["group"]  # read, on screen or not
+            state = ealist.row_state(r, use, fed, read["name"], mode)
             if r.get("kind") == "zone":
                 rows.append({"kind": "zone", "key": "zone", "name": ZONE_NAME, **state})
             elif r.get("kind") == "group":
@@ -997,6 +1300,9 @@ class Bridge:
         s["ea_choice"], s["eas"] = self._eas()
         s["auto_trade"] = self._auto_trade()
         s["auto_place"] = self._auto_place()
+        s["groups"] = self._groups_state()
+        s["alerts"], self._alerts = self._alerts, []
+        s["max_groups"] = MAX_GROUPS
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None

@@ -15,6 +15,7 @@
 <div class="app">
   <aside class="left">
     <div class="row"><span class="h1">Signals</span><span id="status" class="live"><span class="dot pulse"></span>Starting…</span></div>
+    <div id="group-tabs" class="group-tabs hidden"></div>
     <div id="practice" class="practice hidden">
       <div class="row"><span class="label" style="color:var(--gain)">Practice</span><a id="open-guide-link" class="hint" style="cursor:pointer">Setup guide ›</a></div>
       <textarea id="practice-text" placeholder="Paste a message as if the group had posted it, e.g.&#10;Gold buy now @ 4180-4185&#10;SL: 4175&#10;TP: Open"></textarea>
@@ -33,6 +34,7 @@
         <button id="ea-choice-chip" class="chip" data-action="open-eas">Trading: no EA</button>
         <button id="open-guide" class="chip">Guide</button>
         <button id="open-ask" class="chip">Ask</button>
+        <button id="open-trades" class="chip">Trades</button>
         <button id="open-results" class="chip">Results</button>
         <button id="open-ea" class="chip">EA</button>
         <button id="open-messages" class="chip">Messages</button>
@@ -42,6 +44,7 @@
   </main>
 </div>
 
+<div id="alerts" class="alerts"></div>
 <div id="overlay" class="overlay hidden"><div id="sheet" class="sheet"></div></div>
 
 <script src="app.js"></script>

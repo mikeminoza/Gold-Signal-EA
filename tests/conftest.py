@@ -78,3 +78,13 @@ def no_real_prices(monkeypatch):
         raise AssertionError("a test tried to download gold prices: pass `download=` (or `price_download=`)")
 
     monkeypatch.setattr(prices, "_download", refuse)
+
+
+@pytest.fixture(autouse=True)
+def quiet_sound(monkeypatch):
+    """No test beeps: the new-signal sound is recorded instead of played."""
+    from goldsignals.desktop import sound
+
+    played = []
+    monkeypatch.setattr(sound, "play", played.append)
+    return played

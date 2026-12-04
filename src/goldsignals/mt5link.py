@@ -316,6 +316,33 @@ class Mt5Link:
             out, tp = getattr(mt5, "DEAL_ENTRY_OUT", 1), getattr(mt5, "DEAL_REASON_TP", 5)
             return "tp" if any(d.entry == out and d.reason == tp for d in deals) else "other"
 
+    def trade_result(self, ticket: int) -> dict | None:
+        """How an order the app placed is doing, in the account's money: {"state", "profit", "exit"}. `state` is
+        "open" (a trade: `profit` is where it stands now), "waiting" (a limit not filled yet), "closed" (`profit` is
+        final, swap and commission included; `exit` is "tp", "sl" or "other") or "none" (MT5 has no trade for it:
+        the limit never filled, or MT5 is on another account). None: MT5 isn't ready to say."""
+        with self._lock:
+            if self.status()["state"] != "ready":
+                return None
+            mt5 = self._mt5()
+            position, order = self._mine(mt5, ticket)
+            if position is not None:
+                profit = float(getattr(position, "profit", 0.0) or 0.0) + float(getattr(position, "swap", 0.0) or 0.0)
+                return {"state": "open", "profit": round(profit, 2), "exit": None}
+            if order is not None:
+                return {"state": "waiting", "profit": None, "exit": None}
+            deals = mt5.history_deals_get(position=int(ticket))
+            if deals is None:
+                return None
+            out_kinds = (getattr(mt5, "DEAL_ENTRY_OUT", 1), getattr(mt5, "DEAL_ENTRY_OUT_BY", 3))
+            outs = [d for d in deals if d.entry in out_kinds]
+            if not outs:
+                return {"state": "none", "profit": None, "exit": None}
+            profit = sum(float(getattr(d, k, 0.0) or 0.0) for d in deals for k in ("profit", "swap", "commission", "fee"))
+            reason = getattr(outs[-1], "reason", None)
+            exit_ = "tp" if reason == getattr(mt5, "DEAL_REASON_TP", 5) else "sl" if reason == getattr(mt5, "DEAL_REASON_SL", 4) else "other"
+            return {"state": "closed", "profit": round(profit, 2), "exit": exit_}
+
     def move_sl(self, ticket: int, sl: float | None) -> dict:
         """Set the SL of a trade or waiting limit the app placed; None means breakeven (its own entry price).
         `gone`: MT5 has neither any more (it closed, or was deleted). `retry`: MT5 isn't ready."""

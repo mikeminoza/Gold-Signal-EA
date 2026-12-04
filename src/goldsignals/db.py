@@ -127,6 +127,11 @@ CREATE TABLE IF NOT EXISTS auto_orders (
     sl_key    TEXT NOT NULL DEFAULT '',
     done      INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS order_results (
+    ticket    INTEGER PRIMARY KEY,
+    profit    REAL NOT NULL,
+    exit      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS not_taken (
     signal_id INTEGER PRIMARY KEY,
     at        TEXT NOT NULL
@@ -696,6 +701,21 @@ def set_not_taken(conn: sqlite3.Connection, signal_id: int, not_taken: bool, at:
 
 def is_not_taken(conn: sqlite3.Connection, signal_id: int) -> bool:
     return conn.execute("SELECT 1 FROM not_taken WHERE signal_id = ?", (signal_id,)).fetchone() is not None
+
+
+def placed_orders(conn: sqlite3.Connection, limit: int = 300) -> list[dict]:
+    """Every order placed from this group's signals, newest first: by the app's Auto trade (`auto`) or by you, with
+    how it ended once MT5 said so (`profit` in the account's money, `exit`: "tp", "sl" or "other")."""
+    rows = conn.execute(
+        "SELECT o.signal_id, o.ticket, o.at, o.lots, o.price, o.sl, o.tp, a.ticket IS NOT NULL, r.profit, r.exit"
+        " FROM orders o LEFT JOIN auto_orders a ON a.ticket = o.ticket LEFT JOIN order_results r ON r.ticket = o.ticket"
+        " ORDER BY o.at DESC, o.ticket DESC LIMIT ?", (limit,)).fetchall()
+    return [{"signal_id": sid, "ticket": t, "at": at, "lots": lots, "price": price, "sl": sl, "tp": tp, "auto": bool(auto),
+             "profit": profit, "exit": exit_} for sid, t, at, lots, price, sl, tp, auto, profit, exit_ in rows]
+
+
+def save_order_result(conn: sqlite3.Connection, ticket: int, profit: float, exit_: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO order_results (ticket, profit, exit) VALUES (?, ?, ?)", (ticket, profit, exit_))
 
 
 def orders_for(conn: sqlite3.Connection, signal_id: int) -> list[dict]:

@@ -20,6 +20,8 @@ from goldsignals.config import Settings
 from goldsignals.db import (
     ai_waiting,
     auto_orders_open,
+    placed_orders,
+    save_order_result,
     count_since,
     current_text,
     current_version,
@@ -354,6 +356,7 @@ class DesktopApi:
             "risk_pct": current_risk_pct(self.settings_conn, self.settings),
             "balance": current_balance(self.settings_conn, self.settings),
             "bring_to_front": get_setting(self.settings_conn, "bring_to_front") == "1",
+            "alert_sound": get_setting(self.settings_conn, "alert_sound") != "0",
             "max_lot": self._max_lot(),
             "late_after_minutes": self.settings.late_after_minutes,
             "open_tp_target": self._open_tp_target(),
@@ -397,6 +400,22 @@ class DesktopApi:
             set_setting(self.settings_conn, "open_tp_target", "1" if on else "0")
         return {"ok": True}
 
+    def set_alert_sound(self, on: bool) -> dict:
+        with self._lock:
+            set_setting(self.settings_conn, "alert_sound", "1" if on else "0")
+        return {"ok": True}
+
+    def alert_for(self, message_id: int) -> dict | None:
+        """A new signal as the window's alert shows it."""
+        with self._lock:
+            stored = signal_at(self.conn, int(message_id))
+        if stored is None:
+            return None
+        s = stored.signal
+        return {"signal_id": stored.message_id, "direction": s.direction.value, "entry_low": float(s.entry_low),
+                "entry_high": float(s.entry_high), "sl": float(s.sl), "tps": [float(tp) for tp in s.tps],
+                "tp_open": bool(s.tp_open), "market": bool(s.market), "at": stored.date.isoformat()}
+
     def set_bring_to_front(self, on: bool) -> dict:
         with self._lock:
             set_setting(self.settings_conn, "bring_to_front", "1" if on else "0")
@@ -421,6 +440,10 @@ class DesktopApi:
 
     def note_new_signal(self, message_id: int) -> None:
         self._new.add(int(message_id))
+
+    def new_count(self) -> int:
+        """How many signals still wear the NEW badge (a group's tab shows it)."""
+        return len(self._new)
 
     def mark_seen(self, message_id: int) -> None:
         self._new.discard(int(message_id))
@@ -576,6 +599,49 @@ class DesktopApi:
                     continue
                 due.append(mid)
         return due[::-1]
+
+    def trades(self, limit: int = 300) -> list[dict]:
+        """Every order placed from this group's signals, newest first, each with how it's doing in MT5: `state` is
+        "open", "waiting", "closed", "none" (MT5 has no trade for it) or "unknown" (MT5 isn't open). A closed
+        trade's result is saved, so it stays in the history after MT5 forgets it."""
+        with self._lock:
+            rows = placed_orders(self.conn, limit)
+            for r in rows:
+                stored = signal_at(self.conn, r["signal_id"])
+                r["direction"] = stored.signal.direction.value if stored else None
+        ask = getattr(self.mt5, "trade_result", None)
+        for r in rows:
+            if r["exit"] is not None:
+                r["state"] = "closed"
+                continue
+            try:
+                now = ask(r["ticket"]) if ask else None
+            except Exception:
+                log.exception("asking MT5 about order %s failed", r["ticket"])
+                now = None
+            r["state"] = now["state"] if now else "unknown"
+            if now:
+                r["profit"], r["exit"] = now["profit"], now["exit"]
+                if now["state"] == "closed":
+                    with self._lock:
+                        save_order_result(self.conn, r["ticket"], now["profit"], now["exit"])
+        return rows
+
+    def auto_trade_of(self, message_id: int) -> dict | None:
+        """A signal as Auto trade compares it with another group's: its direction, entry range and when it was posted."""
+        with self._lock:
+            stored = signal_at(self.conn, int(message_id))
+        if stored is None:
+            return None
+        s = stored.signal
+        return {"signal_id": stored.message_id, "direction": s.direction.value, "low": float(s.entry_low),
+                "high": float(s.entry_high), "at": stored.date}
+
+    def auto_open_trades(self) -> list[dict]:
+        """The signals Auto trade placed that it isn't done with, each as `auto_trade_of` gives it."""
+        with self._lock:
+            ids = list(auto_orders_open(self.conn, self.now() - timedelta(days=AUTO_FOLLOW_DAYS)))
+        return [t for t in (self.auto_trade_of(mid) for mid in ids) if t is not None]
 
     def auto_place(self, message_id: int, account: str) -> dict:
         """Copy a signal into MT5 without asking: one order per TP of the group, each with their SL.
