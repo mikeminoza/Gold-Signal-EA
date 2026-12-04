@@ -17,6 +17,7 @@ class FakeMt5:
         self.result = result or {"ok": True, "ticket": 777001, "price": ask, "volume": 0.01}
         self.orders = []
         self.limits = []
+        self.exits = {}
         self.moved, self.closed, self.gone, self.refuse = [], [], set(), None
 
     def status(self):
@@ -36,6 +37,9 @@ class FakeMt5:
             return self.result
         return dict(self.result, ticket=self.result["ticket"] + len(self.orders) - 1, volume=lots)
 
+
+    def exit_reason(self, ticket):
+        return self.exits.get(ticket, "open") if self.state == "ready" else None
 
     def move_sl(self, ticket, sl):
         if self.state != "ready":
@@ -473,3 +477,33 @@ async def test_auto_follow_reports_a_move_mt5_refuses_once(conn, settings, pipe)
     assert events == [{"signal_id": 1, "ok": False, "text": "Signal #1: the group moved the SL to 2646.00: changed on 0 orders. "
                        "1 not done: MT5 refused the new SL 2646.00: Invalid stops (code 10016)."}]
     assert api.auto_follow(DEMO) == []
+
+
+async def test_auto_follow_moves_the_sl_to_entry_once_the_tp1_trade_closed_at_its_tp(conn, settings, pipe):
+    await add(pipe, 1, THREE)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.auto_place(1, DEMO)  # 777001 has TP1, 777002 TP2, 777003 TP3
+    assert api.auto_follow(DEMO) == [] and mt5.moved == []  # all three still open
+
+    mt5.exits[777001] = "tp"
+    events = api.auto_follow(DEMO)
+    assert mt5.moved == [(777002, None), (777003, None)]  # None: each trade's own entry price
+    assert events == [{"signal_id": 1, "ok": True, "text": "Signal #1: TP1 hit: SL moved to entry on 2 orders."}]
+    assert api.auto_follow(DEMO) == [] and len(mt5.moved) == 2  # once
+
+
+async def test_auto_follow_leaves_the_sl_alone_when_the_tp1_trade_ended_another_way(conn, settings, pipe):
+    await add(pipe, 1, THREE)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.auto_place(1, DEMO)
+    mt5.exits[777001] = "other"  # you closed it by hand, or the SL took it
+    assert api.auto_follow(DEMO) == [] and mt5.moved == []
+    mt5.exits[777001] = "tp"
+    assert api.auto_follow(DEMO) == [] and mt5.moved == []  # settled: never looked at again
+
+    await add(pipe, 2, SIG)  # one TP: there's no "rest" to protect
+    api.auto_place(2, DEMO)
+    mt5.exits[777004] = "tp"
+    assert api.auto_follow(DEMO) == [] and mt5.moved == []

@@ -85,6 +85,10 @@ class FakeMt5:
     positions = []
 
     pending = []
+    deals = {}
+
+    def history_deals_get(self, position=None):
+        return self.deals.get(position, [])
 
     def positions_get(self, symbol=None, ticket=None):
         return [p for p in self.positions if ticket is None or p.ticket == ticket]
@@ -322,3 +326,13 @@ def test_only_the_apps_own_orders_are_ever_touched_and_a_gone_one_says_so():
     fake.positions = [_position()]
     r = make_open(fake).move_sl(5001, 4190.0)
     assert r["ok"] is False and "refused the new SL 4190.00" in r["error"]
+
+
+def test_exit_reason_tells_a_tp_from_any_other_end():
+    fake = FakeMt5()
+    fake.positions, fake.pending = [_position()], [_limit()]
+    fake.deals = {7001: [SimpleNamespace(entry=0, reason=3), SimpleNamespace(entry=1, reason=5)],   # in, then out at the TP
+                  7002: [SimpleNamespace(entry=0, reason=3), SimpleNamespace(entry=1, reason=4)]}   # out at the SL
+    link = make_open(fake)
+    assert [link.exit_reason(t) for t in (5001, 6001, 7001, 7002, 7003)] == ["open", "open", "tp", "other", "other"]
+    assert make_open(FakeMt5(logged_in=False)).exit_reason(7001) is None

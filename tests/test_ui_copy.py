@@ -178,7 +178,7 @@ def test_the_ea_page_has_the_apps_own_auto_trade_switch_and_confirms_a_live_acco
     for text in ("Auto trade the signals (no EA)", "places a signal only when you click Place in MT5",
                  "Only while this app and MT5 are open.", "one order for each of the group's TPs, with their SL, at their entry",
                  "at the smallest lot even when that risks more than your limit",
-                 "It follows the group's \"move SL\" and \"close\" on the orders it placed.",
+                 "It follows the group's \"move SL\" and \"close\" on the orders it placed, and moves the SL to entry when TP1 hits.",
                  "place trades by itself on the LIVE account ", "real trades with real money, without asking.",
                  "Yes, turn it on", "Cancel"):
         assert text in box, text
@@ -187,7 +187,7 @@ def test_the_ea_page_has_the_apps_own_auto_trade_switch_and_confirms_a_live_acco
     assert "api.set_auto_place(on, account || null)" in js and "eas.placeConfirm.full" in js
     assert "set_auto_place:" in fake and "auto_place: autoPlace()" in fake
     for text in ("**Auto trade the signals (no EA):**", "while this app and MT5 are both open", "**one order for each TP**",
-                 "**It places every signal, also over your risk limit.**", "**It follows the group afterwards**", "a pending limit order", "click **Use none** first"):
+                 "**It places every signal, also over your risk limit.**", "**It follows the group afterwards**", "**When TP1 hits, the SL moves to entry.**", "a pending limit order", "click **Use none** first"):
         assert text in readme, text
 
 

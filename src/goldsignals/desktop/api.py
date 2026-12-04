@@ -672,18 +672,26 @@ class DesktopApi:
     def auto_follow(self, account: str) -> list[dict]:
         """Do what the group said since, on the orders Auto trade placed (never on any other): "close" or "cancel"
         closes a signal's trades at the market and deletes its waiting limits; "move SL" sets their SL (breakeven:
-        each trade's own entry price). Each instruction is done once per order; one MT5 refuses is reported, not
+        each trade's own entry price). And when the trade with their TP1 closes at its TP, the SL of the signal's other
+        orders is moved to their own entry price. Each instruction is done once per order; one MT5 refuses is reported, not
         repeated. Returns what happened, a line per signal: {signal_id, ok, text}. Nothing while MT5 isn't ready or
         is logged into another account: it's done when it is again."""
         with self._lock:
-            todo = []
+            todo, tp1 = [], []
             for mid, rows in auto_orders_open(self.conn, self.now() - timedelta(days=AUTO_FOLLOW_DAYS)).items():
                 kinds = {k for _, _, f in linked_updates(self.conn, mid) for k in f.kinds}
                 end = "cancel" if FollowUpKind.CANCEL in kinds else "close" if FollowUpKind.CLOSE in kinds else None
                 key, value = self._sl_move(mid)
                 if end or (key and any(k != key for _, k in rows)):
                     todo.append((mid, rows, end, key, value))
-        if not todo or self.mt5 is None:
+                stored = None if end else signal_at(self.conn, mid)
+                if stored is not None and len(stored.signal.tps) > 1 and len(rows) > 1:
+                    mine = {t for t, _ in rows}
+                    first = next((o["ticket"] for o in orders_for(self.conn, mid)
+                                  if o["ticket"] in mine and o["tp"] == stored.signal.tps[0]), None)
+                    if first is not None:
+                        tp1.append((mid, first, sorted(mine - {first})))
+        if (not todo and not tp1) or self.mt5 is None:
             return []
         status = self.mt5.status()
         if status["state"] != "ready" or f"{status['account']['login']}@{status['account']['server']}" != account:
@@ -716,6 +724,31 @@ class DesktopApi:
             if errors:
                 text += f" {len(errors)} not done: {errors[0]}"
             events.append({"signal_id": mid, "ok": not errors, "text": text})
+        for mid, first, others in tp1:  # TP1's trade closed at its TP: the rest can no longer lose
+            why = self.mt5.exit_reason(first)
+            if why in (None, "open"):
+                continue
+            moved, errors, wait = 0, [], False
+            for ticket in others if why == "tp" else []:
+                r = self.mt5.move_sl(ticket, None)
+                if r.get("retry"):
+                    wait = True
+                elif r.get("gone"):
+                    with self._lock:
+                        update_auto_order(self.conn, ticket, done=True)
+                elif r.get("ok"):
+                    moved += 1
+                else:
+                    errors.append(r.get("error") or "MT5 refused it.")
+            if wait:
+                continue
+            with self._lock:
+                update_auto_order(self.conn, first, done=True)
+            if moved or errors:
+                text = f"Signal #{mid}: TP1 hit: SL moved to entry on {moved} order{'s' if moved != 1 else ''}."
+                if errors:
+                    text += f" {len(errors)} not done: {errors[0]}"
+                events.append({"signal_id": mid, "ok": not errors, "text": text})
         return events
 
     def lot_for_fill(self, message_id: int, fill_price) -> dict:

@@ -342,6 +342,10 @@ signals: …** for a group's EA, with its setup.
   - It takes a signal only within 5 minutes of the post and each signal once; not one you marked not taken, one the
     group ended, or one whose price is already past the SL. What it placed, or why not, shows under the switch and
     in a Windows notification.
+  - **When TP1 hits, the SL moves to entry.** Once the order with the group's TP1 closes at its TP in MT5, the SL of
+    the signal's other orders is set to each one's own entry price, so the rest can no longer lose. It goes by MT5's
+    own record of that trade, not by the group's "TP1 hit" message; nothing moves when that trade ended another way
+    (its SL, or closed by hand), or for a signal with one TP.
   - **It follows the group afterwards**, on the orders it placed itself (never on one you placed, by the button or in
     MT5): when the group says **close** or **cancel** for a signal, its open trades are closed at the market and its
     waiting limits deleted; when they say **move SL**, the SL of each is set to their price, or for breakeven to

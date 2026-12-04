@@ -283,6 +283,22 @@ class Mt5Link:
             return {"ok": False, "error": f"MT5 refused {what}: {result.comment} (code {result.retcode})."}
         return {"ok": True}
 
+    def exit_reason(self, ticket: int) -> str | None:
+        """What became of an order the app placed: "open" (a trade, or a limit still waiting), "tp" (the trade closed
+        at its TP) or "other" (closed another way, or never filled). None: MT5 isn't ready to say."""
+        with self._lock:
+            if self.status()["state"] != "ready":
+                return None
+            mt5 = self._mt5()
+            position, order = self._mine(mt5, ticket)
+            if position is not None or order is not None:
+                return "open"
+            deals = mt5.history_deals_get(position=int(ticket))
+            if deals is None:
+                return None
+            out, tp = getattr(mt5, "DEAL_ENTRY_OUT", 1), getattr(mt5, "DEAL_REASON_TP", 5)
+            return "tp" if any(d.entry == out and d.reason == tp for d in deals) else "other"
+
     def move_sl(self, ticket: int, sl: float | None) -> dict:
         """Set the SL of a trade or waiting limit the app placed; None means breakeven (its own entry price).
         `gone`: MT5 has neither any more (it closed, or was deleted). `retry`: MT5 isn't ready."""
