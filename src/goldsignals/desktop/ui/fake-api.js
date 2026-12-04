@@ -89,6 +89,10 @@
   const easInUse = view === "eas-new" ? { kind: "none", group: null } : { kind: "group", group: "-1001" };
   let easWork = { group: null, running: false, progress: null, error: null };
   // The Auto trade switch, for the EA in use (#eas-live: a REAL account, so turning it on asks first)
+  const autoPlaceState = { on: false, account: null, last: null };
+  const autoPlace = () => ({ on: autoPlaceState.on, account: autoPlaceState.on ? autoPlaceState.account : null,
+    paused: autoPlaceState.on && easInUse.kind === "group" ? "A group's EA is in use and would trade the same signals: click Use none on the EA page first." : null,
+    last: autoPlaceState.last, per_day: 3 });
   const autoTrade = () => {
     const none = { ea: null, name: null, available: false, why: "No EA is in use: click Use on one first.", on: false,
       account: null, server: null, demo: false, pending: null, error: null };
@@ -286,7 +290,7 @@
         signals, gemini, settings, mt5, select: view === "copier" ? 1 : null, show_message: null, start_with_windows: true,
         guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
-        zone_ea, copier, ea_choice: easChoice(), eas: easList(), auto_trade: autoTrade(),
+        zone_ea, copier, ea_choice: easChoice(), eas: easList(), auto_trade: autoTrade(), auto_place: autoPlace(),
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
@@ -349,6 +353,14 @@
       set_ea_push_arrived: () => ok(),
       // The EA page: Use, Remove, Add and Update the setup, like the Bridge's (the delays show the page "working")
       // The Auto trade switch: a REAL account asks first, like the Bridge
+      set_auto_place: (on, account) => {
+        if (!on) { autoPlaceState.on = false; return ok({ ok: true }); }
+        if (easInUse.kind === "group") return ok({ ok: false, error: "A group's EA is in use and would trade the same signals: click Use none on the EA page first." });
+        const live = view === "eas-live", now = "•••321@MetaQuotes-Demo";
+        if (live && account !== now) return ok({ ok: false, confirm: { account: "•••321", server: "MetaQuotes-Demo", name: "Gold Signals" } });
+        Object.assign(autoPlaceState, { on: true, account: now });
+        return later({ ok: true }, 300);
+      },
       set_auto_trade: (on, account) => {
         const a = autoTrade();
         if (!a.available) return ok({ ok: false, error: a.why });

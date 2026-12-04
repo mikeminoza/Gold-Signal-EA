@@ -867,7 +867,7 @@ async function eaClick(t) {
 
 /* ---------- The EA page: every EA, which one is in use, adding and removing them ---------- */
 
-const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastKey: "", confirm: null, autoBusy: false };
+const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastKey: "", confirm: null, autoBusy: false, placeConfirm: null, placeBusy: false };
 const EAS_NOTES = "Only the EA in use trades, and only while its Auto trade is ON too: the switch above, or the button on its chart in MT5 (they are the same switch). " +
   "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.";
 const EA_ENTRY_WORDS = { limit: "a limit at their first price for an hour", market: "at the market when posted" };
@@ -949,6 +949,43 @@ function easAutoHtml() {
       <button class="toggle ${a.on ? "on" : ""}" data-action="auto-trade" ${a.available && !busy ? "" : "disabled"}></button></div></div>${confirm}`;
 }
 
+// The app's own Auto trade: with no EA on a chart, Gold Signals places each new signal in MT5 itself, the order its
+// Place in MT5 button would show, without asking. A live account is confirmed first.
+function easPlaceHtml() {
+  const p = S.auto_place;
+  if (!p) return "";
+  const sub = !p.on ? "Off: Gold Signals places a signal only when you click Place in MT5."
+    : p.paused ? `<span class="bad">${esc(p.paused)}</span>`
+    : `On for ${esc(p.account)}: each new "now" signal is placed in MT5 as it arrives, at your risk %, with the group's SL and first TP.`;
+  const rules = `<span class="sub">Only while this app and MT5 are open. At most ${p.per_day} orders a day, only signals a few minutes old, and never a lot over your risk limit.</span>`;
+  const last = p.last ? `<span class="sub ${p.last.ok ? "" : "bad"}">${esc(p.last.text)}</span>` : "";
+  const c = eas.placeConfirm;
+  const confirm = c ? `<div class="warn">Let Gold Signals place trades by itself on the LIVE account ${esc(c.account)} (${esc(c.server)})? It will place real trades with real money, without asking.
+      <span class="btns"><button class="btn danger" data-action="auto-place-yes">Yes, turn it on</button><button class="btn" data-action="auto-place-no">Cancel</button></span></div>` : "";
+  return `<div class="setlist"><div class="it"><span><b>Auto trade the signals (no EA)</b><span class="sub">${sub}</span>${rules}${last}</span>
+      <button class="toggle ${p.on ? "on" : ""}" data-action="auto-place" ${eas.placeBusy ? "disabled" : ""}></button></div></div>${confirm}`;
+}
+
+async function easPlace(on, account) {
+  if (eas.placeBusy) return;
+  eas.placeBusy = true;
+  eas.placeConfirm = null;
+  eas.note = "";
+  renderEas(true);
+  let r;
+  try {
+    r = await api.set_auto_place(on, account || null);
+  } catch (err) {
+    r = { ok: false, error: String(err) };
+  } finally {
+    eas.placeBusy = false;
+  }
+  if (r.confirm) eas.placeConfirm = { ...r.confirm, full: `${r.confirm.account}@${r.confirm.server}` };
+  await refresh();
+  if (!r.ok && !r.confirm) return easShow(r.error || "Auto trade couldn't be switched.", true);
+  renderEas(true);
+}
+
 async function easAuto(on, account) {
   if (eas.autoBusy) return;
   eas.autoBusy = true;
@@ -1001,7 +1038,7 @@ function easNoteHtml() {
 function renderEas(force = false) {
   if (sheet !== "eas") return;
   const d = easData();
-  const key = JSON.stringify([d, S.zone_ea, S.copier, S.auto_trade, eas.confirm, eas.autoBusy, eas.armed, eas.busy, eas.note, eas.bad]);
+  const key = JSON.stringify([d, S.zone_ea, S.copier, S.auto_trade, S.auto_place, eas.confirm, eas.placeConfirm, eas.autoBusy, eas.placeBusy, eas.armed, eas.busy, eas.note, eas.bad]);
   if (!force && key === eas.lastKey) return;
   eas.lastKey = key;
   const box = $("sheet").querySelector(".scroll");
@@ -1011,7 +1048,7 @@ function renderEas(force = false) {
     : '<div class="empty">No EA yet. Add one below.</div>';
   $("sheet").innerHTML = `${head("EAs")}
     <p>Each EA can trade in MT5. Pick the one to use: it's the only one that trades.</p>
-    <div class="scroll res">${easAutoHtml()}${list}${easControls(d)}${easWorkHtml(d)}${easNoteHtml()}
+    <div class="scroll res">${easAutoHtml()}${easPlaceHtml()}${list}${easControls(d)}${easWorkHtml(d)}${easNoteHtml()}
       <p class="hint">${EAS_NOTES}</p></div>`;
   const again = $("sheet").querySelector(".scroll");
   if (again) again.scrollTop = scrollTop;
@@ -1170,6 +1207,9 @@ async function easClick(t) {
     case "auto-trade": return easAuto(!(S.auto_trade && S.auto_trade.on));
     case "auto-trade-yes": return eas.confirm ? easAuto(true, eas.confirm.account) : null;
     case "auto-trade-no": eas.confirm = null; return renderEas(true);
+    case "auto-place": return easPlace(!(S.auto_place && S.auto_place.on));
+    case "auto-place-yes": return eas.placeConfirm ? easPlace(true, eas.placeConfirm.full) : null;
+    case "auto-place-no": eas.placeConfirm = null; return renderEas(true);
     case "ea-use": case "ea-switch-back": return easUse(d.kind, d.group);
     case "ea-remove": return easRemove(d.kind, d.group);
     case "ea-add": return easAdd(d.kind);
@@ -1568,7 +1608,9 @@ function eaChoiceChip() {
   const old = [[S.zone_ea, "GoldZoneSignals"], [S.copier, "GoldGroupCopier"]].filter(([e]) => e && e.ignores_switch).map(([, n]) => n);
   const a = S.auto_trade;
   const auto = a && a.ea && a.account ? ` · Auto trade ${a.on ? "ON" : "OFF"}` : "";
-  return `Trading: ${esc(S.ea_choice.label)}${S.ea_choice.paused ? " (paused)" : ""}${auto}` +
+  const p = S.auto_place;
+  const app = p && p.on ? ` · App auto trade ${p.paused ? "PAUSED" : "ON"}` : "";
+  return `Trading: ${esc(S.ea_choice.label)}${S.ea_choice.paused ? " (paused)" : ""}${auto}${app}` +
     (old.length ? ` · <span class="bad">old ${old.join(" and ")} ${old.length === 1 ? "trades" : "trade"} anyway</span>` : "");
 }
 

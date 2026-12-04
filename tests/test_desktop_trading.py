@@ -260,3 +260,67 @@ async def test_turning_the_1x_tp_off_after_confirming_needs_a_new_look(conn, set
     api.set_open_tp_target(False)
     r = api.place_order(1, 0.01, confirm)
     assert r["ok"] is False and r["changed"] is True and mt5.orders == []
+
+
+# --- the app's own Auto trade: a new signal placed without asking, as Place in MT5 would place it ---------
+
+DEMO = "•••567@Broker-Demo"
+WITHIN = timedelta(minutes=5)
+
+
+async def test_auto_place_sends_the_order_place_in_mt5_would(conn, settings, pipe):
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    assert api.auto_place_due(WITHIN) == [1]
+    r = api.auto_place(1, DEMO)
+    assert r["ok"] is True and mt5.orders == [("buy", 0.01, 2640.0, 2660.0, "Gold Signals #1")]
+    assert api.auto_place_due(WITHIN) == []  # placed: never a second time
+    assert api.signal_detail(1)["orders"][0]["ticket"] == 777001
+
+
+async def test_auto_place_only_takes_new_open_market_signals_nobody_placed(conn, settings, pipe):
+    await add(pipe, 1, SIG, minutes_ago=6)                                        # too old to enter now
+    await add(pipe, 2, SIG, minutes_ago=4)
+    await add(pipe, 3, "Close now", minutes_ago=3, reply_to=2)                     # the group ended it
+    await add(pipe, 4, "Gold buy limit @ 2640-2638\nSL: 2632\nTP: Open", minutes_ago=2)  # a pending order
+    await add(pipe, 5, SIG, minutes_ago=1)
+    await add(pipe, 6, SIG)
+    api = make(conn, settings, FakeMt5())
+    api.set_taken(5, False)
+    assert api.auto_place_due(WITHIN) == [6]
+
+
+async def test_auto_place_refuses_another_account_too_much_risk_and_too_many_a_day(conn, settings, pipe):
+    for mid in (1, 2, 3, 4, 5):
+        await add(pipe, mid, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    r = api.auto_place(1, "•••999@Other-Live")
+    assert r["ok"] is False and r["retry"] is False and "another account" in r["error"] and mt5.orders == []
+
+    await add(pipe, 9, "Gold buy now @ 2645-2650\nSL: 2540\nTP1: 2660")  # the smallest lot risks far over 1%
+    r = api.auto_place(9, DEMO)
+    assert r["ok"] is False and r["retry"] is False and "over your 1% limit" in r["error"] and mt5.orders == []
+
+    assert [api.auto_place(mid, DEMO)["ok"] for mid in (1, 2, 3)] == [True, True, True]
+    r = api.auto_place(4, DEMO)
+    assert r["ok"] is False and r["retry"] is False and "3 orders today already" in r["error"] and len(mt5.orders) == 3
+
+
+async def test_auto_place_tries_again_while_mt5_isnt_ready(conn, settings, pipe):
+    await add(pipe, 1, SIG)
+    r = make(conn, settings, FakeMt5(state="not_logged_in")).auto_place(1, DEMO)
+    assert r["ok"] is False and r["retry"] is True
+    r = make(conn, settings, FakeMt5(ask=2639.0, bid=2638.8)).auto_place(1, DEMO)  # past the SL: over for good
+    assert r["ok"] is False and r["retry"] is False
+
+
+async def test_auto_place_doesnt_chase_a_price_already_most_of_the_way_to_the_tp(conn, settings, pipe):
+    await add(pipe, 1, "Gold buy now @ 2645-2650\nSL: 2644\nTP1: 2660")
+    mt5 = FakeMt5(ask=2656.0, bid=2655.8)
+    r = make(conn, settings, mt5).auto_place(1, DEMO)
+    assert r["ok"] is False and r["retry"] is False and "more than halfway to the TP" in r["error"] and mt5.orders == []
+    mt5 = FakeMt5(ask=2653.0, bid=2652.8)  # a little late: still placed, as Place in MT5 would
+    r = make(conn, settings, mt5).auto_place(1, DEMO)
+    assert r["ok"] is True and len(mt5.orders) == 1, r

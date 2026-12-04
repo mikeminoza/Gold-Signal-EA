@@ -168,3 +168,22 @@ def test_a_groups_ea_page_lets_you_pick_the_way_including_the_groups_own_tps():
         assert text in page, text
     assert "the group's own TPs: half at their TP1 with the SL moved to entry, the rest at their last TP" in js
     assert 'case "ea-way"' in js and "api.set_ea_way(group, entry, exits)" in js and "set_ea_way:" in fake
+
+
+def test_the_ea_page_has_the_apps_own_auto_trade_switch_and_confirms_a_live_account():
+    js, fake, readme = read("app.js"), read("fake-api.js"), (UI.parents[3] / "README.md").read_text(encoding="utf-8")
+    start = js.index("function easPlaceHtml(")
+    box = js[start:js.index("\n}\n", start)]
+    assert 'data-action="auto-place"' in box and 'class="toggle' in box
+    for text in ("Auto trade the signals (no EA)", "places a signal only when you click Place in MT5",
+                 "Only while this app and MT5 are open.", "orders a day", "never a lot over your risk limit",
+                 "place trades by itself on the LIVE account ", "real trades with real money, without asking.",
+                 "Yes, turn it on", "Cancel"):
+        assert text in box, text
+    for action in ("auto-place", "auto-place-yes", "auto-place-no"):
+        assert f'case "{action}"' in js, action
+    assert "api.set_auto_place(on, account || null)" in js and "eas.placeConfirm.full" in js
+    assert "set_auto_place:" in fake and "auto_place: autoPlace()" in fake
+    for text in ("**Auto trade the signals (no EA):**", "while this app and MT5 are both open", "at most 3 orders a day",
+                 "It doesn't close half or", "click **Use none** first"):
+        assert text in readme, text

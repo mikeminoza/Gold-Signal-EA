@@ -323,6 +323,20 @@ signals: …** for a group's EA, with its setup.
   logged into that account. Off always works. The EA answers within a second or two; if it can't switch (an input
   out of range, another account), the reason shows under the switch. MT5's own **Algo Trading** button still has
   to be on for the EA to trade.
+- **Auto trade the signals (no EA):** the second switch. With it on, Gold Signals itself places each new signal of
+  the group in MT5 as it arrives: the same order its **Place in MT5** button would show, without asking, and with
+  no EA on a chart. It uses the group's SL and first TP (1x the risk when they gave none) at your risk %.
+  - It only works **while this app and MT5 are both open** and MT5 is logged into the account you turned it on
+    for. On a **live** account the app asks first, naming the account. If MT5 is later logged into another account,
+    it pauses until you turn it off and on again.
+  - It places "now" signals only (not their limit orders), only within 5 minutes of the post, each signal once, and
+    at most 3 orders a day. It skips a signal when the smallest lot risks more than your limit, when price is
+    already more than halfway from the entry to the TP, or when you marked it not taken. The reason shows under the
+    switch and in a Windows notification, as does each order it places.
+  - After placing, the app does nothing more to the trade: the SL and TP close it in MT5. It doesn't close half or
+    move the SL (a group's EA does that).
+  - It pauses while **a group's EA is in use**, which would trade the same signals: click **Use none** first.
+    Practice signals are only placed on a demo account.
 - **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another
   group (or is in Practice mode) its row says "Paused: the app is reading …" and the footer chip says "(paused)":
   the copier places nothing new and deletes its waiting limits (its open trades are still managed to the end).

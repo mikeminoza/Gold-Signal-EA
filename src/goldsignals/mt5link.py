@@ -2,7 +2,8 @@
 
 MetaTrader5's Python package talks to the running terminal and is process-global, so every call
 goes through one lock. Nothing here ever trades on its own: place_order is only called after the
-user confirms in the app. And it never opens MT5: MetaTrader5.initialize() LAUNCHES the terminal
+user confirms in the app, or by the app's own Auto trade switch (off until the user turns it on,
+for one account). And it never opens MT5: MetaTrader5.initialize() LAUNCHES the terminal
 when it can't attach to one, so initialize() only runs when MT5 has been open (and steady) already.
 """
 

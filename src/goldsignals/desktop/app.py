@@ -15,7 +15,7 @@ import shutil
 import threading
 import webbrowser
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -26,7 +26,7 @@ from goldsignals.copier import FEED_EVERY, STATUS_FILE as COPIER_STATUS_FILE
 from goldsignals.copier import CopierTrades, FeedHead, FeedWriter, copier_summary, feed_rows, group_key, signal_copier
 from goldsignals import ealist
 from goldsignals.db import connect, get_setting, set_setting
-from goldsignals.desktop.api import DesktopApi
+from goldsignals.desktop.api import AUTO_PLACE_PER_DAY, DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
@@ -59,6 +59,7 @@ EA_BUSY = "An EA is busy being added, updated or removed: wait for it to finish.
 SETUP_FIELDS = ("setup", "ways", "signals", "check", "worked_at", "warning")  # what a setup run saves in a group's row
 AUTO_EAS = ("copier", "zone")  # the EAs whose Auto trade the app can switch
 AUTO_NO_EA = "No EA is in use: click Use on one first."
+AUTO_PLACE_COPIER = "A group's EA is in use and would trade the same signals: click Use none on the EA page first."
 AUTO_ANSWER_SECONDS = 20  # how long an EA gets to answer the app's Auto trade switch (it reads it every second)
 GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-.]{20,200}$")  # Google's newer keys ("AQ.…") have a dot
@@ -111,6 +112,9 @@ class Bridge:
         self._copier_trades = CopierTrades(self._ea_appdata)
         self._choice = ChoiceWriter(self._ea_appdata)  # which EA may trade, written for both EAs to read
         self._auto_asked: dict | None = None  # the app's last Auto trade request: request, at, done, error
+        # The app's own Auto trade (no EA): the signals it already tried, by database and id, and its last result
+        self._auto_tried: set[tuple[str, int]] = set()
+        self._auto_last: dict | None = None
         # One EA action at a time (Use, Remove, Add, Update the setup, the installs; double clicks): taken without
         # waiting (`_alone`), and never while holding `_lock`, which is only taken inside it for moments
         self._ea_installing = threading.Lock()
@@ -491,6 +495,85 @@ class Bridge:
             return {"ok": False, "error": error}
         return {"ok": True}
 
+    # --- Auto trade by the app itself: it places each new signal in MT5, with no EA on a chart ---------------------
+
+    def _auto_place_saved(self) -> tuple[bool, str | None]:
+        with self._lock:
+            on = get_setting(self._settings_conn, "auto_place") == "1"
+            account = get_setting(self._settings_conn, "auto_place_account")
+        return on and bool(account), account
+
+    def _auto_place_paused(self, account: str | None) -> str | None:
+        """Why the app's Auto trade, though on, places nothing right now (None: it's placing)."""
+        if self._ea_choice() == "copier":
+            return AUTO_PLACE_COPIER
+        status = self._mt5_status
+        if status["state"] != "ready":
+            return "MT5 isn't open and logged in: nothing is placed until it is."
+        acct = status["account"]
+        if f"{acct['login']}@{acct['server']}" != account:
+            return "MT5 is logged into another account than the one this was turned on for: turn it off and on again."
+        if self._mode != "live" and not acct["demo"]:
+            return "Practice signals only go to a DEMO account: switch to Live for the group's real signals."
+        return None
+
+    def _auto_place(self) -> dict:
+        """state()'s "auto_place": the app's own Auto trade switch, the account it's on for, why it's `paused`, its
+        `last` result and the most orders a day it places."""
+        on, account = self._auto_place_saved()
+        return {"on": on, "account": account if on else None, "paused": self._auto_place_paused(account) if on else None,
+                "last": self._auto_last, "per_day": AUTO_PLACE_PER_DAY}
+
+    def set_auto_place(self, on, account=None):
+        """The app's own Auto trade switch. Turning it on for a live account first returns `confirm` (the account
+        and its server): the window asks, then calls again with that `account` ("•••567@Server")."""
+        if not on:
+            with self._lock:
+                set_setting(self._settings_conn, "auto_place", "0")
+            return {"ok": True}
+        if self._ea_choice() == "copier":
+            return {"ok": False, "error": AUTO_PLACE_COPIER}
+        status = self._mt5.status()
+        if status["state"] != "ready":
+            return {"ok": False, "error": f"MT5 isn't ready: {status['detail'] or 'open it and log in first.'}"}
+        self._mt5_status = status
+        acct = status["account"]
+        now = f"{acct['login']}@{acct['server']}"
+        if not acct["demo"] and str(account or "") != now:
+            if account:
+                return {"ok": False, "error": "MT5 is logged into another account now: try again."}
+            return {"ok": False, "confirm": {"account": acct["login"], "server": acct["server"], "name": "Gold Signals"}}
+        with self._lock:
+            set_setting(self._settings_conn, "auto_place_account", now)
+            set_setting(self._settings_conn, "auto_place", "1")
+        return {"ok": True}
+
+    def _auto_place_once(self) -> None:
+        """Place the signals that just came in, each tried once: the order Place in MT5 would show, without asking."""
+        on, account = self._auto_place_saved()
+        api = self._api
+        if not on or api is None or self._auto_place_paused(account) is not None:
+            return
+        db = str(self._db_group if self._mode == "live" else "practice")
+        for mid in api.auto_place_due(timedelta(minutes=self._settings().late_after_minutes)):
+            if (db, mid) in self._auto_tried:
+                continue
+            r = api.auto_place(mid, account)
+            if r.get("retry"):
+                continue
+            self._auto_tried.add((db, mid))
+            if r["ok"]:
+                o = r["order"]
+                tp = f", TP {o['tp']:.2f}" if o.get("tp") else ", no TP"
+                text = (f"Placed signal #{mid}: {str(o['direction']).upper()} {o['lots']:.2f} lots at about "
+                        f"{r.get('price', o.get('price', 0)):.2f}, SL {o['sl']:.2f}{tp} (ticket #{r.get('ticket')}).")
+            else:
+                text = f"Signal #{mid} not placed: {r['error']}"
+            log.info("auto trade (app): %s", text)
+            self._auto_last = {"signal_id": mid, "at": datetime.now(UTC).isoformat(), "ok": bool(r["ok"]), "text": text}
+            self._toaster.show("Auto trade: order placed" if r["ok"] else "Auto trade: not placed", [text],
+                               self._bring_to_front)
+
     def _feed_once(self) -> bool:
         """Write the group's signals for the copier when they changed (or every 30 s), once the copier is in MT5. Only
         Live mode's signals: in Practice the file holds none and names no group's EA in use (`feed,2,<t>,<group>,,,`),
@@ -537,6 +620,10 @@ class Bridge:
                 self._feed_once()
             except Exception:
                 log.exception("writing the copier's signals failed")
+            try:
+                self._auto_place_once()
+            except Exception:
+                log.exception("the app's Auto trade failed")
             time.sleep(FEED_EVERY)
 
     def _copier(self) -> dict:
@@ -844,6 +931,7 @@ class Bridge:
         s["copier"] = self._copier()
         s["ea_choice"], s["eas"] = self._eas()
         s["auto_trade"] = self._auto_trade()
+        s["auto_place"] = self._auto_place()
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None

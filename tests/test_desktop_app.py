@@ -1225,3 +1225,96 @@ def test_picking_a_way_refuses_what_it_doesnt_know(tmp_path):
     _group_row(b)
     assert b.set_ea_way("-1001", "limit", "thirds")["ok"] is False
     assert b.set_ea_way("-9999", "limit", "group") == {"ok": False, "error": "That group's EA isn't on the list any more."}
+
+
+# --- the app's own Auto trade: Gold Signals places new signals itself, with no EA --------------------------
+
+class TradingLink:
+    """An MT5 that's open and logged in (a demo account unless told otherwise); it records what's placed."""
+
+    def __init__(self, demo=True):
+        self.account = {"login": "•••567", "server": "Broker-Demo", "currency": "USD", "balance": 1000.0,
+                        "demo": demo, "hedging": True}
+        self.orders = []
+
+    def status(self):
+        return {"state": "ready", "detail": "", "account": self.account, "symbol": "XAUUSD"}
+
+    def price(self):
+        return {"bid": 2646.8, "ask": 2647.0, "time": 0}
+
+    def place_order(self, direction, lots, sl, tp=None, comment=""):
+        self.orders.append((direction, lots, sl, tp, comment))
+        return {"ok": True, "ticket": 880000 + len(self.orders), "price": 2647.0, "volume": lots}
+
+
+def _trading_bridge(tmp_path, demo=True):
+    b, toaster = bridge(tmp_path)
+    link = TradingLink(demo)
+    b._mt5 = b._api.mt5 = link
+    b._poll_once() if hasattr(b, "_poll_once") else None
+    b._mt5_status, b._price = link.status(), link.price()
+    b.set_balance(1000) if hasattr(b, "set_balance") else None
+    return b, link, toaster
+
+
+AUTO_SIG = "Gold buy now @ 2645-2650\nSL: 2640\nTP1: 2660"
+
+
+def test_app_auto_trade_places_a_new_signal_once_and_says_so(tmp_path):
+    b, link, toaster = _trading_bridge(tmp_path)
+    assert b.state()["auto_place"]["on"] is False
+    b.practice_post(AUTO_SIG)
+    b._auto_place_once()
+    assert link.orders == []  # off: nothing is ever placed by itself
+
+    assert b.set_auto_place(True) == {"ok": True}  # a demo account: nothing to confirm
+    a = b.state()["auto_place"]
+    assert a["on"] is True and a["account"] == "•••567@Broker-Demo" and a["paused"] is None
+    b._auto_place_once()
+    b._auto_place_once()
+    assert len(link.orders) == 1 and link.orders[0][0] == "buy" and link.orders[0][2:4] == (2640.0, 2660.0)
+    last = b.state()["auto_place"]["last"]
+    assert last["ok"] is True and "Placed" in last["text"] and "SL 2640.00" in last["text"] and "TP 2660.00" in last["text"]
+    assert any("Auto trade" in title for title, _, _ in toaster.shown)
+
+    assert b.set_auto_place(False) == {"ok": True}
+    b.practice_post(AUTO_SIG)
+    b._auto_place_once()
+    assert len(link.orders) == 1
+
+
+def test_app_auto_trade_confirms_a_live_account_and_stops_if_the_account_changes(tmp_path):
+    b, link, _ = _trading_bridge(tmp_path, demo=False)
+    b._mode = "live"  # practice signals never go to a real account; the switch itself is what's tested here
+    r = b.set_auto_place(True)
+    assert r == {"ok": False, "confirm": {"account": "•••567", "server": "Broker-Demo", "name": "Gold Signals"}}
+    assert b.state()["auto_place"]["on"] is False
+    assert b.set_auto_place(True, "•••111@Other")["ok"] is False
+    assert b.set_auto_place(True, "•••567@Broker-Demo") == {"ok": True}
+
+    link.account = dict(link.account, login="•••999")
+    b._mt5_status = link.status()
+    a = b.state()["auto_place"]
+    assert a["on"] is True and "another account" in a["paused"]
+
+
+def test_app_auto_trade_and_a_groups_ea_never_trade_the_same_signals(tmp_path):
+    from goldsignals.db import set_setting
+
+    b, link, _ = _trading_bridge(tmp_path)
+    assert b.set_auto_place(True) == {"ok": True}
+    set_setting(b._settings_conn, "ea_choice", "copier")  # a group's EA is put in use afterwards
+    assert "group's EA is in use" in b.state()["auto_place"]["paused"]
+    b.practice_post(AUTO_SIG)
+    b._auto_place_once()
+    assert link.orders == []
+    b.set_auto_place(False)
+    r = b.set_auto_place(True)
+    assert r["ok"] is False and "Use none" in r["error"]
+
+
+def test_app_auto_trade_needs_mt5_open(tmp_path):
+    b, _ = bridge(tmp_path)  # no MT5 on this PC
+    r = b.set_auto_place(True)
+    assert r["ok"] is False and "MT5" in r["error"]

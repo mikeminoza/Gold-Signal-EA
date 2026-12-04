@@ -40,6 +40,7 @@ from goldsignals.db import (
     set_setting,
     signal_at,
     signal_state,
+    to_iso,
     stats,
     stored_message,
     unqueue_ai,
@@ -57,6 +58,7 @@ log = logging.getLogger(__name__)
 LOOK_BACK = timedelta(days=7)  # Gemini readings that don't add up are flagged for this long
 MESSAGE_FILTERS = ("all", "signal", "followup", "ignored", "check", "waiting", "unreadable", "example")
 DEFAULT_MAX_LOT = 0.10  # safety cap for one-click orders; changeable in Settings
+AUTO_PLACE_PER_DAY = 3  # the app's own Auto trade stops after this many orders from the app in a day (UTC)
 CONFIRM_FOR_SECONDS = 60  # a confirm box older than this must be reviewed again
 PRICE_TOLERANCE = 2.0  # $ the price may move between confirming and sending
 MIN_SL_DISTANCE = 0.5  # $ an SL closer than this to the price is refused
@@ -547,6 +549,55 @@ class DesktopApi:
             except Exception:  # the order IS placed: never report it as failed
                 log.exception("order %s placed but not recorded", result.get("ticket"))
         return result
+
+    # --- the app's own Auto trade: new signals placed without asking (the Bridge calls these every 2 s) ----
+
+    def auto_place_due(self, within: timedelta) -> list[int]:
+        """The signals the app's Auto trade may place now, oldest first: posted in the last `within`, still open
+        market signals, not marked not taken, with no order from the app yet."""
+        since = self.now() - within
+        with self._lock:
+            due = []
+            for mid in recent_signal_ids(self.conn, 20):
+                stored = signal_at(self.conn, mid)
+                if stored is None or stored.date < since or not stored.signal.market:
+                    continue
+                if is_not_taken(self.conn, mid) or orders_for(self.conn, mid) or signal_state(self.conn, mid) != "open":
+                    continue
+                due.append(mid)
+        return due[::-1]
+
+    def auto_place(self, message_id: int, account: str) -> dict:
+        """Place a signal without asking: exactly the order Place in MT5 would show right now, at its lot. Only on
+        the `account` ("•••567@Server") Auto trade was turned on for, only when the lot fits the risk limit, price
+        isn't already more than halfway from the entry to the TP, and at
+        most AUTO_PLACE_PER_DAY orders a day (UTC) from the app. `retry`: it couldn't be tried (MT5 not ready, no
+        price), so it may be tried again while the signal is new; else the answer is final."""
+        prepared = self.prepare_order(message_id)
+        if not prepared["ok"]:
+            return {**prepared, "retry": prepared["error"].startswith("MT5")}
+        if prepared["confirm"]["account"] != account:
+            return {"ok": False, "retry": False, "wrong_account": True,
+                    "error": "MT5 is logged into another account than the one Auto trade was turned on for."}
+        check, order = prepared["check"], prepared["order"]
+        if check["state"] == "late" and order["tp"] is not None and not prepared["tp_from_risk"]:
+            left = abs(order["tp"] - order["price"])
+            if check["distance"] >= left:  # more than halfway from the entry to the TP already
+                return {"ok": False, "retry": False, "error": f"Price is already ${check['distance']:.2f} past the entry, "
+                        f"more than halfway to the TP ({order['tp']:.2f})."}
+        if not prepared["risk"]["fits"]:
+            risk = prepared["risk"]
+            with self._lock:
+                limit = current_risk_pct(self.settings_conn, self.settings)
+            return {"ok": False, "retry": False,
+                    "error": f"The smallest lot risks ${risk['amount']:.2f} ({risk['pct']:.1f}%), over your {limit:g}% limit."}
+        day = self.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        with self._lock:
+            today = self.conn.execute("SELECT COUNT(*) FROM orders WHERE at >= ?", (to_iso(day),)).fetchone()[0]
+        if today >= AUTO_PLACE_PER_DAY:
+            return {"ok": False, "retry": False, "error": f"{today} orders today already (at most {AUTO_PLACE_PER_DAY} a day)."}
+        result = self.place_order(message_id, prepared["order"]["lots"], prepared["confirm"])
+        return {**result, "retry": False, "order": prepared["order"]}
 
     def lot_for_fill(self, message_id: int, fill_price) -> dict:
         """Your real risk if you got filled at `fill_price` instead of the range."""
