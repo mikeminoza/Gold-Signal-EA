@@ -577,7 +577,8 @@ class DesktopApi:
         The entry is the signal's own: at the market while price is at their entry or better (or within
         AUTO_ENTRY_SLACK past it), else a pending limit at the edge of their entry that price left, which MT5 deletes
         after an hour. The lot for your risk % is split across the orders, and never under the smallest lot: a signal
-        is placed even when that risks more than your limit (`risk` says how much). Only on the `account`
+        is placed even when that risks more than your limit (`risk` says how much), unless you set a max loss per
+        signal: then the lot is made smaller, or only their first TPs get an order, or none. Only on the `account`
         ("•••567@Server") Auto trade was turned on for. `retry`: it couldn't be tried (MT5 not ready, no price), so
         it may be tried again while the signal is new; else the answer is final."""
         no = {"ok": False, "retry": False}
@@ -594,6 +595,7 @@ class DesktopApi:
             risk_pct = current_risk_pct(self.settings_conn, self.settings)
             sl, _ = self._current_sl(stored)
             sl_key = self._sl_move(stored.message_id)[0]
+            max_loss = self.auto_max_loss()
             max_lot = self._max_lot()
             open_target = self._open_tp_target()
         if balance is None:
@@ -636,6 +638,20 @@ class DesktopApi:
         step = Decimal(str(st.lot_step))
         each = float((Decimal(str(total)) / len(tps) / step).to_integral_value(rounding="ROUND_FLOOR") * step)
         each = max(each, st.min_lot)  # the smallest lot can't be split: every TP still gets its order
+        # Your max loss per signal: a smaller lot on every order first, then fewer orders (their first TPs), or none
+        cut_from = 0
+        per_lot = distance * st.contract_size  # $ one lot loses at the SL
+        if max_loss is not None and len(tps) * each * per_lot > max_loss + 1e-9:
+            fit = float((Decimal(str(max_loss / (len(tps) * per_lot))) / step).to_integral_value(rounding="ROUND_FLOOR") * step)
+            if fit >= st.min_lot:
+                each = fit
+            else:
+                each = st.min_lot
+                keep = int((max_loss + 1e-9) // (each * per_lot))
+                if keep < 1:
+                    return {**no, "error": f"Even one order at {each:.2f} lots would lose ${each * per_lot:.2f} at the SL, "
+                            f"over your max loss per signal (${max_loss:g})."}
+                cut_from, tps = len(tps), tps[:keep]
         placed, errors, expires = [], [], True
         for tp in tps:
             comment = f"Gold Signals #{stored.message_id}" + (f" TP{s.tps.index(tp) + 1}" if tp in s.tps else "")
@@ -657,9 +673,33 @@ class DesktopApi:
         amount = round(sum(o["lots"] for o in placed) * distance * st.contract_size, 2)
         return {"ok": True, "retry": False, "direction": s.direction.value, "sl": sl, "entry": entry,
                 "limit": limit, "expires": expires if limit is not None else None,
-                "orders": placed, "errors": errors, "one_only": one_only,
+                "orders": placed, "errors": errors, "one_only": one_only, "cut_from": cut_from, "max_loss": max_loss,
                 "risk": {"amount": amount, "pct": round(amount / balance * 100, 1), "limit_pct": risk_pct,
                          "fits": amount <= balance * risk_pct / 100 + 1e-9}}
+
+    def auto_max_loss(self) -> float | None:
+        """The most a signal's orders from Auto trade may lose at the SL, in $ (None: no limit set)."""
+        value = get_setting(self.settings_conn, "auto_max_loss")
+        try:
+            return float(value) if value else None
+        except ValueError:
+            return None
+
+    def set_auto_max_loss(self, value) -> dict:
+        text = str(value if value is not None else "").strip().lstrip("$")
+        if not text:
+            with self._lock:
+                set_setting(self.settings_conn, "auto_max_loss", "")
+            return {"ok": True, "max_loss": None}
+        try:
+            amount = float(text)
+        except ValueError:
+            amount = math.nan
+        if not (math.isfinite(amount) and 1 <= amount <= 1_000_000):
+            return {"ok": False, "error": "Max loss per signal must be a number of dollars, 1 or more (or empty for no limit)."}
+        with self._lock:
+            set_setting(self.settings_conn, "auto_max_loss", f"{amount:g}")
+        return {"ok": True, "max_loss": amount}
 
     def _sl_move(self, message_id: int) -> tuple[str, float | None]:
         """The group's last "move SL" for a signal: ("", None) none, ("be", None) breakeven, or (key, the price)."""

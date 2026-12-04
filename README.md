@@ -336,6 +336,11 @@ signals: …** for a group's EA, with its setup.
     **It places every signal, also over your risk limit.** When the SL is far away, the smallest lot on every TP can
     risk many times your limit: a signal with three TPs and an SL $100 away risks about $300 at 0.01 lots. Each
     result line says what the SL would cost. Your max lot still caps the total.
+  - **Max loss per signal, $** (the box under the switch; empty means no limit). With an amount saved, a signal's
+    orders together never lose more than that at the SL: the lot of every order is made smaller first; when it's
+    already the smallest lot, only the group's first TPs get an order (TP1, then TP2…); and when even one order at
+    the smallest lot would lose more, the signal is skipped, with the reason shown. With $120 saved, the signal
+    above is one order with their TP1.
   - It only works **while this app and MT5 are both open** and MT5 is logged into the account you turned it on
     for. On a **live** account the app asks first, naming the account. If MT5 is later logged into another account,
     it pauses until you turn it off and on again.

@@ -186,8 +186,9 @@ def test_the_ea_page_has_the_apps_own_auto_trade_switch_and_confirms_a_live_acco
         assert f'case "{action}"' in js, action
     assert "api.set_auto_place(on, account || null)" in js and "eas.placeConfirm.full" in js
     assert "set_auto_place:" in fake and "auto_place: autoPlace()" in fake
+    assert "Max loss per signal, $" in box and 'case "save-auto-max-loss"' in js and "set_auto_max_loss:" in fake
     for text in ("**Auto trade the signals (no EA):**", "while this app and MT5 are both open", "**one order for each TP**",
-                 "**It places every signal, also over your risk limit.**", "**It follows the group afterwards**", "**When TP1 hits, the SL moves to entry.**", "a pending limit order", "click **Use none** first"):
+                 "**It places every signal, also over your risk limit.**", "**It follows the group afterwards**", "**When TP1 hits, the SL moves to entry.**", "**Max loss per signal, $**", "a pending limit order", "click **Use none** first"):
         assert text in readme, text
 
 

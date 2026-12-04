@@ -86,6 +86,8 @@ def auto_place_text(mid: int, r: dict) -> str:
     tp = f", TP {', '.join(tps)}" if tps else ", no TP"
     over = "" if risk["fits"] else f", over your {risk['limit_pct']:g}% limit"
     failed = f" {len(r['errors'])} more not placed: {r['errors'][0]}" if r["errors"] else ""
+    if r.get("cut_from"):
+        failed += f" Only {len(orders)} of their {r['cut_from']} TPs: your max loss per signal is ${r['max_loss']:g}."
     if r.get("one_only"):
         failed += " Only their first TP: this is a netting account, which keeps one gold position."
     return (f"Placed signal #{mid}: {r['direction'].upper()} {count} {where}, SL {r['sl']:.2f}{tp}. "
@@ -541,7 +543,7 @@ class Bridge:
         `last` result."""
         on, account = self._auto_place_saved()
         return {"on": on, "account": account if on else None, "paused": self._auto_place_paused(account) if on else None,
-                "last": self._auto_last}
+                "last": self._auto_last, "max_loss": self._api.auto_max_loss() if self._api else None}
 
     def set_auto_place(self, on, account=None):
         """The app's own Auto trade switch. Turning it on for a live account first returns `confirm` (the account
@@ -566,6 +568,10 @@ class Bridge:
             set_setting(self._settings_conn, "auto_place_account", now)
             set_setting(self._settings_conn, "auto_place", "1")
         return {"ok": True}
+
+    def set_auto_max_loss(self, value):
+        """The most one signal's orders from the app's Auto trade may lose at the SL, in $ (empty: no limit)."""
+        return self._api.set_auto_max_loss(value)
 
     def _auto_place_once(self) -> None:
         """Copy the signals that just came in into MT5, each tried once: one order per TP, without asking."""

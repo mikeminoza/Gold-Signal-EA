@@ -507,3 +507,39 @@ async def test_auto_follow_leaves_the_sl_alone_when_the_tp1_trade_ended_another_
     api.auto_place(2, DEMO)
     mt5.exits[777004] = "tp"
     assert api.auto_follow(DEMO) == [] and mt5.moved == []
+
+
+# --- Auto trade's max loss per signal -----------------------------------------------------------------------
+
+async def test_auto_max_loss_places_fewer_tp_orders_or_skips_the_signal(conn, settings, pipe):
+    await add(pipe, 1, THREE)
+    await add(pipe, 2, THREE)
+    await add(pipe, 3, THREE)
+    mt5 = FakeMt5()  # ask 2647, SL 2640: 0.01 lots lose $7 an order, $21 for all three
+    api = make(conn, settings, mt5)
+    assert api.set_auto_max_loss("abc")["ok"] is False and api.set_auto_max_loss("0")["ok"] is False
+    assert api.set_auto_max_loss("$15") == {"ok": True, "max_loss": 15.0} and api.auto_max_loss() == 15.0
+    r = api.auto_place(1, DEMO)
+    assert [o[3] for o in mt5.orders] == [2660.0, 2670.0]  # their TP1 and TP2: $14
+    assert r["cut_from"] == 3 and r["max_loss"] == 15.0 and r["risk"]["amount"] == 14.0
+
+    api.set_auto_max_loss("5")
+    r = api.auto_place(2, DEMO)
+    assert r == {"ok": False, "retry": False, "error": "Even one order at 0.01 lots would lose $7.00 at the SL, "
+                 "over your max loss per signal ($5)."} and len(mt5.orders) == 2
+
+    assert api.set_auto_max_loss("") == {"ok": True, "max_loss": None} and api.auto_max_loss() is None
+    assert api.auto_place(3, DEMO)["cut_from"] == 0 and len(mt5.orders) == 5  # no limit: all three again
+
+
+async def test_auto_max_loss_makes_the_lot_smaller_before_dropping_a_tp(conn, settings, pipe):
+    from goldsignals.db import set_setting
+
+    await add(pipe, 1, "Gold buy now @ 2645-2650" + chr(10) + "SL: 2644.5" + chr(10) + "TP1: 2660" + chr(10) + "TP2: 2670")
+    set_setting(conn, "max_lot", "1")
+    set_setting(conn, "risk_pct", "5")  # ask 2647, $2.50 to the SL: 0.20 lots, 0.10 an order, $50 at the SL
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.set_auto_max_loss(20)
+    r = api.auto_place(1, DEMO)
+    assert [o[1] for o in mt5.orders] == [0.04, 0.04] and r["cut_from"] == 0 and r["risk"]["amount"] == 20.0

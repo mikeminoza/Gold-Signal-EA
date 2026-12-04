@@ -961,11 +961,15 @@ function easPlaceHtml() {
     : `On for ${esc(p.account)}: each new signal is copied into MT5 as it arrives, one order for each of the group's TPs, with their SL, at their entry.`;
   const rules = `<span class="sub">Only while this app and MT5 are open. It follows the group's "move SL" and "close" on the orders it placed, and moves the SL to entry when TP1 hits. Every signal is placed, at the smallest lot even when that risks more than your limit: check the SL of a group's signals first.</span>`;
   const last = p.last ? `<span class="sub ${p.last.ok ? "" : "bad"}">${esc(p.last.text)}</span>` : "";
+  const box = $("auto-max-loss");
+  const typed = box && document.activeElement === box ? box.value : (p.max_loss ?? "");
+  const maxLoss = `<div class="it"><span>Max loss per signal, $<span class="sub">${p.max_loss ? `A signal's orders together lose at most $${esc(p.max_loss)} at the SL: a smaller lot, then fewer TP orders, or the signal is skipped.` : "Empty: no limit, every TP gets an order at the smallest lot or more."}</span></span>
+      <span class="inline-input"><input id="auto-max-loss" value="${esc(typed)}" placeholder="no limit"><button class="chip" data-action="save-auto-max-loss">Save</button></span></div>`;
   const c = eas.placeConfirm;
   const confirm = c ? `<div class="warn">Let Gold Signals place trades by itself on the LIVE account ${esc(c.account)} (${esc(c.server)})? It will place real trades with real money, without asking.
       <span class="btns"><button class="btn danger" data-action="auto-place-yes">Yes, turn it on</button><button class="btn" data-action="auto-place-no">Cancel</button></span></div>` : "";
   return `<div class="setlist"><div class="it"><span><b>Auto trade the signals (no EA)</b><span class="sub">${sub}</span>${rules}${last}</span>
-      <button class="toggle ${p.on ? "on" : ""}" data-action="auto-place" ${eas.placeBusy ? "disabled" : ""}></button></div></div>${confirm}`;
+      <button class="toggle ${p.on ? "on" : ""}" data-action="auto-place" ${eas.placeBusy ? "disabled" : ""}></button></div>${maxLoss}</div>${confirm}`;
 }
 
 async function easPlace(on, account) {
@@ -1212,6 +1216,12 @@ async function easClick(t) {
     case "auto-place": return easPlace(!(S.auto_place && S.auto_place.on));
     case "auto-place-yes": return eas.placeConfirm ? easPlace(true, eas.placeConfirm.full) : null;
     case "auto-place-no": eas.placeConfirm = null; return renderEas(true);
+    case "save-auto-max-loss": {
+      const r = await api.set_auto_max_loss($("auto-max-loss").value);
+      if ($("auto-max-loss")) $("auto-max-loss").blur();
+      await refresh();
+      return easShow(r.ok ? (r.max_loss ? `Max loss per signal: $${r.max_loss}.` : "No max loss per signal.") : r.error, !r.ok);
+    }
     case "ea-use": case "ea-switch-back": return easUse(d.kind, d.group);
     case "ea-remove": return easRemove(d.kind, d.group);
     case "ea-add": return easAdd(d.kind);

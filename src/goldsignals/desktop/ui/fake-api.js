@@ -92,7 +92,7 @@
   const autoPlaceState = { on: false, account: null, last: null };
   const autoPlace = () => ({ on: autoPlaceState.on, account: autoPlaceState.on ? autoPlaceState.account : null,
     paused: autoPlaceState.on && easInUse.kind === "group" ? "A group's EA is in use and would trade the same signals: click Use none on the EA page first." : null,
-    last: autoPlaceState.last });
+    last: autoPlaceState.last, max_loss: autoPlaceState.max_loss || null });
   const autoTrade = () => {
     const none = { ea: null, name: null, available: false, why: "No EA is in use: click Use on one first.", on: false,
       account: null, server: null, demo: false, pending: null, error: null };
@@ -353,6 +353,12 @@
       set_ea_push_arrived: () => ok(),
       // The EA page: Use, Remove, Add and Update the setup, like the Bridge's (the delays show the page "working")
       // The Auto trade switch: a REAL account asks first, like the Bridge
+      set_auto_max_loss: (v) => {
+        const n = String(v || "").trim() === "" ? null : Number(v);
+        if (n !== null && !(n >= 1)) return ok({ ok: false, error: "Max loss per signal must be a number of dollars, 1 or more (or empty for no limit)." });
+        autoPlaceState.max_loss = n;
+        return ok({ ok: true, max_loss: n });
+      },
       set_auto_place: (on, account) => {
         if (!on) { autoPlaceState.on = false; return ok({ ok: true }); }
         if (easInUse.kind === "group") return ok({ ok: false, error: "A group's EA is in use and would trade the same signals: click Use none on the EA page first." });
