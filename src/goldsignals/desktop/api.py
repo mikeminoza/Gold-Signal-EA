@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from goldsignals.alerts import describe_followup
@@ -40,7 +41,6 @@ from goldsignals.db import (
     set_setting,
     signal_at,
     signal_state,
-    to_iso,
     stats,
     stored_message,
     unqueue_ai,
@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 LOOK_BACK = timedelta(days=7)  # Gemini readings that don't add up are flagged for this long
 MESSAGE_FILTERS = ("all", "signal", "followup", "ignored", "check", "waiting", "unreadable", "example")
 DEFAULT_MAX_LOT = 0.10  # safety cap for one-click orders; changeable in Settings
-AUTO_PLACE_PER_DAY = 3  # the app's own Auto trade stops after this many orders from the app in a day (UTC)
+AUTO_ENTRY_SLACK = 0.3  # $ past the signal's entry that Auto trade still enters at the market (about a spread)
 CONFIRM_FOR_SECONDS = 60  # a confirm box older than this must be reviewed again
 PRICE_TOLERANCE = 2.0  # $ the price may move between confirming and sending
 MIN_SL_DISTANCE = 0.5  # $ an SL closer than this to the price is refused
@@ -553,14 +553,14 @@ class DesktopApi:
     # --- the app's own Auto trade: new signals placed without asking (the Bridge calls these every 2 s) ----
 
     def auto_place_due(self, within: timedelta) -> list[int]:
-        """The signals the app's Auto trade may place now, oldest first: posted in the last `within`, still open
-        market signals, not marked not taken, with no order from the app yet."""
+        """The signals the app's Auto trade may place now, oldest first: posted in the last `within`, still open,
+        not marked not taken, with no order from the app yet. Their limit-order signals too."""
         since = self.now() - within
         with self._lock:
             due = []
             for mid in recent_signal_ids(self.conn, 20):
                 stored = signal_at(self.conn, mid)
-                if stored is None or stored.date < since or not stored.signal.market:
+                if stored is None or stored.date < since:
                     continue
                 if is_not_taken(self.conn, mid) or orders_for(self.conn, mid) or signal_state(self.conn, mid) != "open":
                     continue
@@ -568,36 +568,92 @@ class DesktopApi:
         return due[::-1]
 
     def auto_place(self, message_id: int, account: str) -> dict:
-        """Place a signal without asking: exactly the order Place in MT5 would show right now, at its lot. Only on
-        the `account` ("•••567@Server") Auto trade was turned on for, only when the lot fits the risk limit, price
-        isn't already more than halfway from the entry to the TP, and at
-        most AUTO_PLACE_PER_DAY orders a day (UTC) from the app. `retry`: it couldn't be tried (MT5 not ready, no
-        price), so it may be tried again while the signal is new; else the answer is final."""
-        prepared = self.prepare_order(message_id)
-        if not prepared["ok"]:
-            return {**prepared, "retry": prepared["error"].startswith("MT5")}
-        if prepared["confirm"]["account"] != account:
-            return {"ok": False, "retry": False, "wrong_account": True,
-                    "error": "MT5 is logged into another account than the one Auto trade was turned on for."}
-        check, order = prepared["check"], prepared["order"]
-        if check["state"] == "late" and order["tp"] is not None and not prepared["tp_from_risk"]:
-            left = abs(order["tp"] - order["price"])
-            if check["distance"] >= left:  # more than halfway from the entry to the TP already
-                return {"ok": False, "retry": False, "error": f"Price is already ${check['distance']:.2f} past the entry, "
-                        f"more than halfway to the TP ({order['tp']:.2f})."}
-        if not prepared["risk"]["fits"]:
-            risk = prepared["risk"]
-            with self._lock:
-                limit = current_risk_pct(self.settings_conn, self.settings)
-            return {"ok": False, "retry": False,
-                    "error": f"The smallest lot risks ${risk['amount']:.2f} ({risk['pct']:.1f}%), over your {limit:g}% limit."}
-        day = self.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        """Copy a signal into MT5 without asking: one order per TP of the group, each with their SL.
+
+        The entry is the signal's own: at the market while price is at their entry or better (or within
+        AUTO_ENTRY_SLACK past it), else a pending limit at the edge of their entry that price left, which MT5 deletes
+        after an hour. The lot for your risk % is split across the orders, and never under the smallest lot: a signal
+        is placed even when that risks more than your limit (`risk` says how much). Only on the `account`
+        ("•••567@Server") Auto trade was turned on for. `retry`: it couldn't be tried (MT5 not ready, no price), so
+        it may be tried again while the signal is new; else the answer is final."""
+        no = {"ok": False, "retry": False}
         with self._lock:
-            today = self.conn.execute("SELECT COUNT(*) FROM orders WHERE at >= ?", (to_iso(day),)).fetchone()[0]
-        if today >= AUTO_PLACE_PER_DAY:
-            return {"ok": False, "retry": False, "error": f"{today} orders today already (at most {AUTO_PLACE_PER_DAY} a day)."}
-        result = self.place_order(message_id, prepared["order"]["lots"], prepared["confirm"])
-        return {**result, "retry": False, "order": prepared["order"]}
+            stored = signal_at(self.conn, int(message_id))
+            if stored is None:
+                return {**no, "error": "That signal isn't here any more."}
+            state = signal_state(self.conn, stored.message_id)
+            if state != "open":
+                return {**no, "error": f"The group has ended it ({state})."}
+            if is_not_taken(self.conn, stored.message_id) or orders_for(self.conn, stored.message_id):
+                return {**no, "error": "It's marked not taken, or already placed."}
+            balance = current_balance(self.settings_conn, self.settings)
+            risk_pct = current_risk_pct(self.settings_conn, self.settings)
+            sl, _ = self._current_sl(stored)
+            max_lot = self._max_lot()
+            open_target = self._open_tp_target()
+        if balance is None:
+            return {**no, "error": "Set your account balance in Settings first, so the lot can be worked out."}
+        status = self.mt5.status() if self.mt5 is not None else None
+        if status is None or status["state"] != "ready":
+            return {**no, "retry": True, "error": "MT5 isn't ready."}
+        acct = status["account"]
+        if f"{acct['login']}@{acct['server']}" != account:
+            return {**no, "wrong_account": True, "error": "MT5 is logged into another account than the one Auto trade was turned on for."}
+        if self.practice and not acct["demo"]:
+            return {**no, "error": "Practice signals can only be placed on a DEMO account."}
+        price = self.mt5.price()
+        if not price:
+            return {**no, "retry": True, "error": "MT5 has no price for gold right now (market closed?)."}
+        s = stored.signal
+        buy = s.direction.value == "buy"
+        check = self._check(s, price, sl=sl)
+        if check["state"] == "past_sl":
+            return {**no, "error": f"Price ({check['price']:.2f}) is already past the SL ({sl:.2f})."}
+        # Price already left their entry: wait for it there, at the edge of the range it left
+        limit = (s.entry_high if buy else s.entry_low) if check["state"] == "late" and check["distance"] > AUTO_ENTRY_SLACK else None
+        entry = limit if limit is not None else check["price"]
+        distance = abs(entry - sl)
+        if distance < MIN_SL_DISTANCE:
+            return {**no, "error": f"The SL ({sl:.2f}) is too close to the entry ({entry:.2f})."}
+        st = self.settings
+        tps: list[float | None] = list(s.tps)
+        if not tps:  # the group gave no TP: 1x the risk when that's your setting, else none
+            tps = [round(entry + distance if buy else entry - distance, 2) if open_target else None]
+        if limit is None:  # at the market a TP price already passed can't be an order's TP: those are left out
+            ahead = [tp for tp in tps if tp is None or (tp > entry if buy else tp < entry)]
+            if not ahead:
+                return {**no, "error": f"Price ({entry:.2f}) is already past the group's last TP."}
+            tps = ahead
+        one_only = len(tps) > 1 and not acct.get("hedging", True)
+        if one_only:  # a netting account merges every gold order into one position with one TP: only their first
+            tps = tps[:1]
+        total = min(lot_size(balance, risk_pct, entry, entry, sl, st.contract_size, st.min_lot, st.lot_step).lots, max_lot)
+        step = Decimal(str(st.lot_step))
+        each = float((Decimal(str(total)) / len(tps) / step).to_integral_value(rounding="ROUND_FLOOR") * step)
+        each = max(each, st.min_lot)  # the smallest lot can't be split: every TP still gets its order
+        placed, errors, expires = [], [], True
+        for tp in tps:
+            comment = f"Gold Signals #{stored.message_id}" + (f" TP{s.tps.index(tp) + 1}" if tp in s.tps else "")
+            r = self.mt5.place_order(s.direction.value, each, sl, tp, comment=comment, limit=limit)
+            if not r.get("ok"):
+                errors.append(r.get("error") or "MT5 refused it.")
+                continue
+            lots, at = r.get("volume", each), r.get("price", entry)
+            expires = expires and r.get("expires", True)
+            placed.append({"ticket": r["ticket"], "lots": lots, "price": at, "tp": tp})
+            try:
+                with self._lock:
+                    record_order(self.conn, stored.message_id, r["ticket"], lots, at, sl, tp, self.now())
+            except Exception:  # the order IS placed: never report it as failed
+                log.exception("order %s placed but not recorded", r.get("ticket"))
+        if not placed:
+            return {**no, "error": errors[0]}
+        amount = round(sum(o["lots"] for o in placed) * distance * st.contract_size, 2)
+        return {"ok": True, "retry": False, "direction": s.direction.value, "sl": sl, "entry": entry,
+                "limit": limit, "expires": expires if limit is not None else None,
+                "orders": placed, "errors": errors, "one_only": one_only,
+                "risk": {"amount": amount, "pct": round(amount / balance * 100, 1), "limit_pct": risk_pct,
+                         "fits": amount <= balance * risk_pct / 100 + 1e-9}}
 
     def lot_for_fill(self, message_id: int, fill_price) -> dict:
         """Your real risk if you got filled at `fill_price` instead of the range."""

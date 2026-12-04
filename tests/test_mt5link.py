@@ -31,15 +31,17 @@ def test_entry_check(direction, bid, ask, state, distance, to_sl):
 
 class FakeMt5:
     ORDER_TYPE_BUY, ORDER_TYPE_SELL = 0, 1
-    TRADE_ACTION_DEAL = 1
-    ORDER_TIME_GTC = 0
+    ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT = 2, 3
+    TRADE_ACTION_DEAL, TRADE_ACTION_PENDING = 1, 5
+    ORDER_TIME_GTC, ORDER_TIME_SPECIFIED = 0, 2
     ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
     TRADE_RETCODE_DONE = 10009
     ACCOUNT_TRADE_MODE_DEMO = 0
     ACCOUNT_MARGIN_MODE_RETAIL_HEDGING = 2
 
-    def __init__(self, logged_in=True, symbols=("XAUUSDm", "EURUSD"), retcode=10009, demo=True):
+    def __init__(self, logged_in=True, symbols=("XAUUSDm", "EURUSD"), retcode=10009, demo=True, expiration_mode=15):
         self.logged_in, self.symbols, self.retcode, self.demo = logged_in, symbols, retcode, demo
+        self.expiration_mode = expiration_mode
         self.sent = []
 
     def initialize(self):
@@ -66,7 +68,8 @@ class FakeMt5:
         return True
 
     def symbol_info(self, name):
-        return SimpleNamespace(name=name, volume_min=0.01, volume_step=0.01, volume_max=100.0, filling_mode=2, digits=2)
+        return SimpleNamespace(name=name, volume_min=0.01, volume_step=0.01, volume_max=100.0, filling_mode=2, digits=2,
+                               expiration_mode=self.expiration_mode)
 
     def symbol_info_tick(self, name):
         return SimpleNamespace(bid=4181.8, ask=4182.0, time=1764489600)
@@ -226,3 +229,39 @@ def test_volume_rounds_to_fine_steps():
                                                     filling_mode=2, digits=2)
     make_open(fake).place_order("buy", 0.015, sl=4175.0)
     assert fake.sent[0]["volume"] == 0.015
+
+
+# --- pending limit orders (the app's Auto trade waits at the signal's own entry) ---------------------------
+
+def test_a_limit_is_a_pending_order_at_that_price_that_expires_in_an_hour():
+    fake = FakeMt5()  # ask 4182.0, bid 4181.8
+    r = make_open(fake).place_order("buy", 0.01, sl=4170.0, tp=4190.0, comment="Gold Signals #7 TP1", limit=4180.0)
+    req = fake.sent[0]
+    assert req["action"] == FakeMt5.TRADE_ACTION_PENDING and req["type"] == FakeMt5.ORDER_TYPE_BUY_LIMIT
+    assert (req["price"], req["sl"], req["tp"], req["volume"]) == (4180.0, 4170.0, 4190.0, 0.01)
+    assert req["type_time"] == FakeMt5.ORDER_TIME_SPECIFIED and req["expiration"] == 1764489600 + 3600
+    assert req["magic"] == 20261130 and req["comment"] == "Gold Signals #7 TP1"
+    assert r == {"ok": True, "ticket": 777001, "price": 4180.0, "volume": 0.01, "pending": True, "expires": True}
+
+    fake = FakeMt5()
+    make_open(fake).place_order("sell", 0.02, sl=4195.0, tp=4170.0, limit=4185.0)
+    assert fake.sent[0]["type"] == FakeMt5.ORDER_TYPE_SELL_LIMIT and fake.sent[0]["price"] == 4185.0
+
+
+def test_a_limit_without_an_expiry_where_the_broker_allows_none():
+    fake = FakeMt5(expiration_mode=1)  # good-till-cancelled only
+    r = make_open(fake).place_order("buy", 0.01, sl=4170.0, limit=4180.0)
+    assert r["ok"] is True and r["expires"] is False
+    assert fake.sent[0]["type_time"] == FakeMt5.ORDER_TIME_GTC and "expiration" not in fake.sent[0]
+
+
+def test_a_limit_on_the_wrong_side_is_never_sent():
+    for args, word in ((dict(direction="buy", sl=4170.0, limit=4183.0), "can't wait"),       # above the ask: it would fill now
+                       (dict(direction="sell", sl=4195.0, limit=4181.0), "can't wait"),
+                       (dict(direction="buy", sl=4181.0, limit=4180.0), "SL 4181.00 is on the wrong side"),
+                       (dict(direction="buy", sl=4170.0, tp=4179.0, limit=4180.0), "TP 4179.00 is on the wrong side")):
+        fake = FakeMt5()
+        r = make_open(fake).place_order(lots=0.01, **args)
+        assert r["ok"] is False and word in r["error"] and fake.sent == [], args
+    r = make_open(FakeMt5(retcode=10015)).place_order("buy", 0.01, sl=4170.0, limit=4180.0)
+    assert r["ok"] is False and "refused" in r["error"]

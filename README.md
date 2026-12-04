@@ -323,18 +323,27 @@ signals: …** for a group's EA, with its setup.
   logged into that account. Off always works. The EA answers within a second or two; if it can't switch (an input
   out of range, another account), the reason shows under the switch. MT5's own **Algo Trading** button still has
   to be on for the EA to trade.
-- **Auto trade the signals (no EA):** the second switch. With it on, Gold Signals itself places each new signal of
-  the group in MT5 as it arrives: the same order its **Place in MT5** button would show, without asking, and with
-  no EA on a chart. It uses the group's SL and first TP (1x the risk when they gave none) at your risk %.
+- **Auto trade the signals (no EA):** the second switch. With it on, Gold Signals itself copies each new signal of
+  the group into MT5 as it arrives, without asking, and with no EA on a chart.
+  - **What it copies:** **one order for each TP** the group gave (three TPs are three orders), each with the group's
+    SL. With no TP from the group it's one order (its TP at 1x the risk when that's your setting, else none). On a
+    netting account, which keeps a single gold position, it's one order with their first TP.
+  - **The entry is the signal's own.** While price is at their entry or better (or within $0.30 past it) the orders
+    go in at the market. When price already left their entry, each is a pending limit order at the edge of their
+    entry, which MT5 deletes after an hour if it didn't fill (where the broker allows no expiry, the app says so:
+    delete it in MT5 yourself). The group's limit-order signals are placed the same way.
+  - **The lot** is the one for your risk %, split across the orders, and never under the smallest lot (0.01).
+    **It places every signal, also over your risk limit.** When the SL is far away, the smallest lot on every TP can
+    risk many times your limit: a signal with three TPs and an SL $100 away risks about $300 at 0.01 lots. Each
+    result line says what the SL would cost. Your max lot still caps the total.
   - It only works **while this app and MT5 are both open** and MT5 is logged into the account you turned it on
     for. On a **live** account the app asks first, naming the account. If MT5 is later logged into another account,
     it pauses until you turn it off and on again.
-  - It places "now" signals only (not their limit orders), only within 5 minutes of the post, each signal once, and
-    at most 3 orders a day. It skips a signal when the smallest lot risks more than your limit, when price is
-    already more than halfway from the entry to the TP, or when you marked it not taken. The reason shows under the
-    switch and in a Windows notification, as does each order it places.
-  - After placing, the app does nothing more to the trade: the SL and TP close it in MT5. It doesn't close half or
-    move the SL (a group's EA does that).
+  - It takes a signal only within 5 minutes of the post and each signal once; not one you marked not taken, one the
+    group ended, or one whose price is already past the SL. What it placed, or why not, shows under the switch and
+    in a Windows notification.
+  - After placing, the app does nothing more to the trades: each closes at its TP or the SL in MT5. It doesn't
+    follow the group's later messages ("move SL", "close now"): do those in MT5.
   - It pauses while **a group's EA is in use**, which would trade the same signals: click **Use none** first.
     Practice signals are only placed on a demo account.
 - **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another

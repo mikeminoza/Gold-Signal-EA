@@ -22,6 +22,9 @@ DEVIATION = 20  # max slippage in points for market orders
 RECONNECT_AFTER = 15.0  # seconds MT5 must stay open after a drop before we attach again (it may be closing)
 _SYMBOL_FILLING_FOK, _SYMBOL_FILLING_IOC = 1, 2  # bits in symbol_info().filling_mode
 _RETCODE_DONE, _RETCODE_DONE_PARTIAL = 10009, 10010
+_RETCODE_PLACED, _RETCODE_BAD_FILLING = 10008, 10030
+_SYMBOL_EXPIRATION_SPECIFIED = 4  # bit in symbol_info().expiration_mode: a pending order may carry an expiry time
+LIMIT_FOR_MINUTES = 60  # a pending limit the app places is deleted by MT5 after this long, where the broker allows
 
 
 def terminal_is_open() -> bool:
@@ -149,7 +152,11 @@ class Mt5Link:
 
     # --- orders ------------------------------------------------------------------------------
 
-    def place_order(self, direction: str, lots: float, sl: float, tp: float | None = None, comment: str = "Gold Signals") -> dict:
+    def place_order(self, direction: str, lots: float, sl: float, tp: float | None = None, comment: str = "Gold Signals",
+                    limit: float | None = None) -> dict:
+        """A market order, or with `limit` a pending limit order at that price (a buy limit below the ask, a sell
+        limit above the bid), which MT5 deletes after LIMIT_FOR_MINUTES if it didn't fill (`expires`: False when the
+        broker allows no expiry time, so it waits until deleted by hand)."""
         with self._lock:
             status = self.status()
             if status["state"] != "ready":
@@ -168,6 +175,8 @@ class Mt5Link:
             volume = float((Decimal(str(lots)) / step).to_integral_value(rounding="ROUND_FLOOR") * step)
             buy = direction == "buy"
             price = tick.ask if buy else tick.bid
+            if limit is not None:
+                return self._place_limit(mt5, symbol, info, tick, buy, volume, float(limit), sl, tp, comment[:31])
             if (buy and sl >= price) or (not buy and sl <= price):
                 return {"ok": False, "error": f"The SL {sl:.2f} is on the wrong side of the current price {price:.2f}."}
             if tp and ((buy and tp <= price) or (not buy and tp >= price)):
@@ -210,6 +219,45 @@ class Mt5Link:
             if result.retcode == partial:
                 placed["partial"] = True
             return placed
+
+    def _place_limit(self, mt5, symbol, info, tick, buy: bool, volume: float, limit: float, sl: float, tp, comment: str) -> dict:
+        price = tick.ask if buy else tick.bid
+        if (buy and limit >= price) or (not buy and limit <= price):
+            return {"ok": False, "error": f"A {'buy' if buy else 'sell'} limit at {limit:.2f} can't wait: price is already {price:.2f}."}
+        if (buy and sl >= limit) or (not buy and sl <= limit):
+            return {"ok": False, "error": f"The SL {sl:.2f} is on the wrong side of the entry {limit:.2f}."}
+        if tp and ((buy and tp <= limit) or (not buy and tp >= limit)):
+            return {"ok": False, "error": f"The TP {tp:.2f} is on the wrong side of the entry {limit:.2f}."}
+        expires = bool(getattr(info, "expiration_mode", 0) & _SYMBOL_EXPIRATION_SPECIFIED)
+        request = {
+            "action": mt5.TRADE_ACTION_PENDING,
+            "symbol": symbol,
+            "volume": volume,
+            "type": mt5.ORDER_TYPE_BUY_LIMIT if buy else mt5.ORDER_TYPE_SELL_LIMIT,
+            "price": limit,
+            "sl": float(sl),
+            "tp": float(tp) if tp else 0.0,
+            "magic": MAGIC,
+            "comment": comment,
+            "type_time": mt5.ORDER_TIME_SPECIFIED if expires else mt5.ORDER_TIME_GTC,
+            "type_filling": mt5.ORDER_FILLING_RETURN,
+        }
+        if expires:
+            request["expiration"] = int(tick.time) + LIMIT_FOR_MINUTES * 60  # the broker's clock, as the tick's time is
+        result = mt5.order_send(request)
+        if result is not None and result.retcode == _RETCODE_BAD_FILLING:  # this broker wants the symbol's own filling
+            if info.filling_mode & _SYMBOL_FILLING_FOK:
+                request["type_filling"] = mt5.ORDER_FILLING_FOK
+            elif info.filling_mode & _SYMBOL_FILLING_IOC:
+                request["type_filling"] = mt5.ORDER_FILLING_IOC
+            result = mt5.order_send(request)
+        if result is None:
+            return {"ok": False, "error": f"MT5 didn't confirm the order ({mt5.last_error()[1]}). "
+                    "Please check MT5's Trade tab before trying again."}
+        if result.retcode not in (getattr(mt5, "TRADE_RETCODE_DONE", _RETCODE_DONE), getattr(mt5, "TRADE_RETCODE_PLACED", _RETCODE_PLACED)):
+            return {"ok": False, "error": f"MT5 refused the order: {result.comment} (code {result.retcode})."}
+        log.info("placed %s limit %s %.3f lots at %.2f, SL %.2f, ticket %s", "buy" if buy else "sell", symbol, volume, limit, sl, result.order)
+        return {"ok": True, "ticket": result.order, "price": limit, "volume": volume, "pending": True, "expires": expires}
 
     def _find_position(self, symbol: str, comment: str) -> dict | None:
         for p in self._mt5().positions_get(symbol=symbol) or []:

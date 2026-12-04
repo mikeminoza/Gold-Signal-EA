@@ -1243,9 +1243,9 @@ class TradingLink:
     def price(self):
         return {"bid": 2646.8, "ask": 2647.0, "time": 0}
 
-    def place_order(self, direction, lots, sl, tp=None, comment=""):
+    def place_order(self, direction, lots, sl, tp=None, comment="", limit=None):
         self.orders.append((direction, lots, sl, tp, comment))
-        return {"ok": True, "ticket": 880000 + len(self.orders), "price": 2647.0, "volume": lots}
+        return {"ok": True, "ticket": 880000 + len(self.orders), "price": limit or 2647.0, "volume": lots}
 
 
 def _trading_bridge(tmp_path, demo=True):
@@ -1275,7 +1275,7 @@ def test_app_auto_trade_places_a_new_signal_once_and_says_so(tmp_path):
     b._auto_place_once()
     assert len(link.orders) == 1 and link.orders[0][0] == "buy" and link.orders[0][2:4] == (2640.0, 2660.0)
     last = b.state()["auto_place"]["last"]
-    assert last["ok"] is True and "Placed" in last["text"] and "SL 2640.00" in last["text"] and "TP 2660.00" in last["text"]
+    assert last["ok"] is True and "Placed" in last["text"] and "SL 2640.00" in last["text"] and "TP 2660.00" in last["text"] and "If the SL is hit: -$7.00" in last["text"]
     assert any("Auto trade" in title for title, _, _ in toaster.shown)
 
     assert b.set_auto_place(False) == {"ok": True}

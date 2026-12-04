@@ -26,7 +26,7 @@ from goldsignals.copier import FEED_EVERY, STATUS_FILE as COPIER_STATUS_FILE
 from goldsignals.copier import CopierTrades, FeedHead, FeedWriter, copier_summary, feed_rows, group_key, signal_copier
 from goldsignals import ealist
 from goldsignals.db import connect, get_setting, set_setting
-from goldsignals.desktop.api import AUTO_PLACE_PER_DAY, DesktopApi
+from goldsignals.desktop.api import DesktopApi
 from goldsignals.desktop.engine import Engine, live_serve, practice_post
 from goldsignals.desktop.notify import DesktopNotifier, set_clipboard
 from goldsignals.desktop.earesults import EaResults
@@ -71,6 +71,25 @@ def _short(e: Exception) -> str:
     text = lines[0].strip() if lines else ""
     text = text or type(e).__name__
     return text if len(text) <= 160 else text[:157] + "..."
+
+
+def auto_place_text(mid: int, r: dict) -> str:
+    """What the app's Auto trade just placed for a signal, in a line: the orders, their SL and TPs, and the risk."""
+    orders, risk = r["orders"], r["risk"]
+    lots = orders[0]["lots"]
+    count = f"{len(orders)} x {lots:.2f} lots" if len(orders) > 1 else f"{lots:.2f} lots"
+    if r["limit"] is None:
+        where = f"at about {orders[0]['price']:.2f}"
+    else:
+        where = f"as a limit at {r['limit']:.2f}" + (", waiting up to an hour" if r["expires"] else ", waiting until you delete it in MT5")
+    tps = [f"{o['tp']:.2f}" for o in orders if o["tp"] is not None]
+    tp = f", TP {', '.join(tps)}" if tps else ", no TP"
+    over = "" if risk["fits"] else f", over your {risk['limit_pct']:g}% limit"
+    failed = f" {len(r['errors'])} more not placed: {r['errors'][0]}" if r["errors"] else ""
+    if r.get("one_only"):
+        failed += " Only their first TP: this is a netting account, which keeps one gold position."
+    return (f"Placed signal #{mid}: {r['direction'].upper()} {count} {where}, SL {r['sl']:.2f}{tp}. "
+            f"If the SL is hit: -${risk['amount']:.2f} ({risk['pct']:g}%{over}).{failed}")
 
 
 class Bridge:
@@ -519,10 +538,10 @@ class Bridge:
 
     def _auto_place(self) -> dict:
         """state()'s "auto_place": the app's own Auto trade switch, the account it's on for, why it's `paused`, its
-        `last` result and the most orders a day it places."""
+        `last` result."""
         on, account = self._auto_place_saved()
         return {"on": on, "account": account if on else None, "paused": self._auto_place_paused(account) if on else None,
-                "last": self._auto_last, "per_day": AUTO_PLACE_PER_DAY}
+                "last": self._auto_last}
 
     def set_auto_place(self, on, account=None):
         """The app's own Auto trade switch. Turning it on for a live account first returns `confirm` (the account
@@ -549,7 +568,7 @@ class Bridge:
         return {"ok": True}
 
     def _auto_place_once(self) -> None:
-        """Place the signals that just came in, each tried once: the order Place in MT5 would show, without asking."""
+        """Copy the signals that just came in into MT5, each tried once: one order per TP, without asking."""
         on, account = self._auto_place_saved()
         api = self._api
         if not on or api is None or self._auto_place_paused(account) is not None:
@@ -563,10 +582,7 @@ class Bridge:
                 continue
             self._auto_tried.add((db, mid))
             if r["ok"]:
-                o = r["order"]
-                tp = f", TP {o['tp']:.2f}" if o.get("tp") else ", no TP"
-                text = (f"Placed signal #{mid}: {str(o['direction']).upper()} {o['lots']:.2f} lots at about "
-                        f"{r.get('price', o.get('price', 0)):.2f}, SL {o['sl']:.2f}{tp} (ticket #{r.get('ticket')}).")
+                text = auto_place_text(mid, r)
             else:
                 text = f"Signal #{mid} not placed: {r['error']}"
             log.info("auto trade (app): %s", text)

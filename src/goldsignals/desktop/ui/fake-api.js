@@ -92,7 +92,7 @@
   const autoPlaceState = { on: false, account: null, last: null };
   const autoPlace = () => ({ on: autoPlaceState.on, account: autoPlaceState.on ? autoPlaceState.account : null,
     paused: autoPlaceState.on && easInUse.kind === "group" ? "A group's EA is in use and would trade the same signals: click Use none on the EA page first." : null,
-    last: autoPlaceState.last, per_day: 3 });
+    last: autoPlaceState.last });
   const autoTrade = () => {
     const none = { ea: null, name: null, available: false, why: "No EA is in use: click Use on one first.", on: false,
       account: null, server: null, demo: false, pending: null, error: null };
