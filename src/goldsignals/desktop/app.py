@@ -59,7 +59,7 @@ EA_INSTALLS_TTL = 30.0  # seconds between looks for MT5 installs (the page asks 
 EA_BUSY = "An EA is busy being added, updated or removed: wait for it to finish."
 SETUP_FIELDS = ("setup", "ways", "signals", "check", "worked_at", "warning")  # what a setup run saves in a group's row
 GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
-_GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,200}$")
+_GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-.]{20,200}$")  # Google's newer keys ("AQ.…") have a dot
 
 
 def _short(e: Exception) -> str:

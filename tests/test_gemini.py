@@ -336,6 +336,15 @@ def test_a_key_that_cant_be_tested_now_is_saved_with_a_warning(tmp_path):
     assert r["ok"] and "couldn't be tested" in r["note"]
 
 
+def test_a_key_in_googles_newer_format_with_a_dot_is_saved(tmp_path):
+    from test_desktop_app import bridge
+
+    key = "AQ." + "Ab8RN6" * 8
+    b, _ = bridge(tmp_path, gemini_post=FakeGoogle(ok()))
+    assert b.save_gemini_key(key)["ok"] is True
+    assert "GEMINI_API_KEY=" + key in (tmp_path / ".env").read_text("utf-8")
+
+
 def test_clicking_a_needs_a_look_toast_opens_that_message(tmp_path):
     from test_desktop_app import bridge
 
