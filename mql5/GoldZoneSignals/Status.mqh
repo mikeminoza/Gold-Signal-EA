@@ -20,6 +20,8 @@
 //   auto=0                           the chart's Auto trade switch
 //   last_signal_utc=2026-12-01 13:30 empty when there hasn't been a signal since the EA started
 //   app_choice=zone                  the app's choice this EA last read (Choice.mqh's g_choiceUse), empty: no file
+//   app_auto=1796290867 ok           the app's last Auto trade request this EA did (Trade.mqh's AutoAppRequest):
+//                                    its id, then ok or why not; empty: none since the EA started
 // It is written to ea.tmp, then moved over ea.txt, so the app never reads a half-written file. Not written in the
 // Strategy Tester, nor before MT5 knows the account.
 
@@ -82,7 +84,8 @@ void StatusWrite()
       "algo=" + StatusBool(AutoAlgoAllowed()) + STATUS_NL +
       "auto=" + StatusBool(AutoSwitchOn()) + STATUS_NL +
       "last_signal_utc=" + (g_lastSignalUtc > 0 ? Stamp(g_lastSignalUtc) : "") + STATUS_NL +
-      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL;
+      "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL +
+      "app_auto=" + StatusAscii(g_autoAppResult) + STATUS_NL;
 
    FolderCreate(STATUS_FOLDER, FILE_COMMON);   // already there after the first time; a real failure shows at FileOpen
    ResetLastError();

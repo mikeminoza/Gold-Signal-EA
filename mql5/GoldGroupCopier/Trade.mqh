@@ -478,11 +478,43 @@ void AutoChoiceTimer()
    if(g_tester) return;
    bool before = ChoiceAllows();
    ChoiceRead();
+   AutoAppRequest();
    if(ChoiceAllows() || !ChoiceKnown() || !AutoSwitchOn()) return;   // not read yet: hold, delete nothing
    if(before)
       PrintFormat("Auto trade: switched off in Gold Signals (%s): no new trades; trades already open are still managed",
                   ChoiceWhy());
    AutoDeleteAllPending("switched off in Gold Signals: " + ChoiceWhy());   // a refused delete is tried again next second
+}
+
+// The Gold Signals app's own Auto trade switch (the auto lines of ea_choice.txt, Choice.mqh). A request is done once:
+// its id, the second it was asked, is kept in GGC_APPID. One older than AUTO_APP_FRESH seconds is left alone, so a request
+// still in the file when the EA starts another day does nothing. It must name this EA and the account MT5 is logged
+// into. The answer goes to the status file at once: "<id> ok", or "<id> <why not>".
+#define AUTO_APP_FRESH 120
+
+string g_autoAppResult = "";
+
+void AutoAppRequest()
+{
+   if(g_choiceAutoId <= 0 || g_choiceAutoEa != CHOICE_ME) return;
+   if(g_choiceAuto != "on" && g_choiceAuto != "off") return;
+   if(!AutoLoggedIn()) return;   // tried again next second, while the request is new
+   string key = "GGC_APPID";
+   if(GlobalVariableCheck(key) && (long)MathRound(GlobalVariableGet(key)) >= g_choiceAutoId) return;   // done already
+   long age = (long)UtcNow() - g_choiceAutoId;
+   if(age > AUTO_APP_FRESH || age < -AUTO_APP_FRESH) return;
+
+   bool on = g_choiceAuto == "on";
+   string why = "";
+   bool ok = false;
+   if(StringFormat("%I64d", AccountInfoInteger(ACCOUNT_LOGIN)) != g_choiceAutoAccount)
+      why = "MT5 is logged into another account than the one Gold Signals showed";
+   else
+      ok = AutoSetOn(on, why, true);
+   AutoSetFlag(key, (double)g_choiceAutoId);
+   g_autoAppResult = StringFormat("%I64d %s", g_choiceAutoId, ok ? "ok" : why);
+   if(!ok) PrintFormat("Auto trade not turned %s from Gold Signals: %s", on ? "on" : "off", why);
+   StatusWrite();
 }
 
 bool AutoInputsOk(string &why)
@@ -508,7 +540,8 @@ bool AutoInputsOk(string &why)
 
 // Turns Auto trade ON or OFF for the account MT5 is logged into. ON asks once on a live account; OFF deletes the
 // EA's waiting limits and leaves its open trades to be managed to the end.
-bool AutoSetOn(bool on, string &why)
+// fromApp: asked with the Gold Signals app's switch, where a live account was confirmed, so nothing is asked here.
+bool AutoSetOn(bool on, string &why, bool fromApp = false)
 {
    why = "";
    if(g_tester) { why = "in the Strategy Tester Auto trade is always on"; return false; }
@@ -520,7 +553,8 @@ bool AutoSetOn(bool on, string &why)
    {
       AutoSetFlag(AutoName("AUTO"), 0);
       AutoDeleteAllPending("Auto trade was turned off");
-      PrintFormat("Auto trade OFF on %s: no new trades; trades already open are still managed", AccountLabel());
+      PrintFormat("Auto trade OFF on %s%s: no new trades; trades already open are still managed", AccountLabel(),
+                  fromApp ? " (from Gold Signals)" : "");
       return true;
    }
 
@@ -529,12 +563,12 @@ bool AutoSetOn(bool on, string &why)
    {
       string ask = StringFormat("Turn on Auto trade for the LIVE account %I64d (%s)? The EA will place the group's signals "
                                 "as real trades with real money.", login, AccountInfoString(ACCOUNT_SERVER));
-      if(MessageBox(ask, "GoldGroupCopier", MB_YESNO | MB_ICONWARNING) != IDYES) { why = "not confirmed"; return false; }
+      if(!fromApp && MessageBox(ask, "GoldGroupCopier", MB_YESNO | MB_ICONWARNING) != IDYES) { why = "not confirmed"; return false; }
       if(AutoAccountKey() != account) { why = "the account changed while asking: try again"; return false; }
       AutoSetFlag(AutoName("LIVEOK"), 1);
    }
    AutoSetFlag(AutoName("AUTO"), 1);
-   PrintFormat("Auto trade ON on %s", AccountLabel());
+   PrintFormat("Auto trade ON on %s%s", AccountLabel(), fromApp ? " (from Gold Signals)" : "");
    return true;
 }
 

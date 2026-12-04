@@ -1081,3 +1081,101 @@ def test_refusals_name_the_ea_and_update_needs_the_groups_database(tmp_path):
     r = b.update_ea_setup("-1002")  # never read on this PC: nothing to work it out from
     assert r["ok"] is False and "Other Group" in r["error"] and not (tmp_path / "data" / "gold-1002.db").exists()
     assert b.state()["eas"]["work"]["running"] is False
+
+
+# --- the app's own Auto trade switch (a request in ea_choice.txt, answered in the EA's status file) ------
+
+def _copier_running(tmp_path, extra="app_choice=copier\r\napp_auto=\r\n", **changes):
+    from datetime import UTC, datetime
+
+    text = EA_STATUS.format(now=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")) + extra
+    for old, new in changes.items():
+        text = text.replace(old.replace("_", "=", 1), new)
+    (status_dir(tmp_path) / "copier.txt").write_bytes(text.encode())
+
+
+def _auto_bridge(tmp_path, use="copier"):
+    from goldsignals.db import set_setting
+
+    b, _ = bridge(tmp_path)
+    set_setting(b._settings_conn, "ea_choice", use)
+    return b
+
+
+def test_auto_trade_switch_needs_an_ea_in_use_that_is_running_and_new_enough(tmp_path):
+    b = _auto_bridge(tmp_path, use="none")
+    assert b.state()["auto_trade"]["available"] is False and "No EA is in use" in b.state()["auto_trade"]["why"]
+    assert b.set_auto_trade(True)["ok"] is False
+
+    b = _auto_bridge(tmp_path)
+    a = b.state()["auto_trade"]
+    assert a["available"] is False and "isn't running in MT5" in a["why"] and a["name"] == "GoldGroupCopier"
+    _copier_running(tmp_path, extra="app_choice=copier\r\n")  # a copier from before the app's switch
+    a = b.state()["auto_trade"]
+    assert a["available"] is False and "Update in MT5" in a["why"]
+    assert b.set_auto_trade(True) == {"ok": False, "error": a["why"]}
+    assert "auto" not in choice_values(tmp_path)
+
+
+def choice_values(tmp_path):
+    from goldsignals.eachoice import read_choice_values
+
+    return read_choice_values(tmp_path) or {}
+
+
+def test_auto_trade_switch_asks_the_ea_and_shows_its_answer(tmp_path):
+    b = _auto_bridge(tmp_path)
+    _copier_running(tmp_path)
+    a = b.state()["auto_trade"]
+    assert a["available"] and a["on"] is False and a["account"] == "87654321" and a["demo"] is True
+
+    assert b.set_auto_trade(True) == {"ok": True}  # a demo account: nothing to confirm
+    v = choice_values(tmp_path)
+    assert (v["use"], v["auto"], v["auto_ea"], v["auto_account"]) == ("copier", "on", "copier", "87654321")
+    assert b.state()["auto_trade"]["pending"] == "on"
+
+    _copier_running(tmp_path, extra=f"app_choice=copier\r\napp_auto={v['auto_id']} ok\r\n", auto_0="auto=1")
+    a = b.state()["auto_trade"]
+    assert a["on"] is True and a["pending"] is None and a["error"] is None
+
+    assert b.set_auto_trade(False) == {"ok": True}
+    off = choice_values(tmp_path)
+    assert off["auto"] == "off" and int(off["auto_id"]) > int(v["auto_id"])
+    _copier_running(tmp_path, extra=f"app_choice=copier\r\napp_auto={off['auto_id']} check the inputs: the max lot must be above 0\r\n")
+    a = b.state()["auto_trade"]
+    assert a["pending"] is None and a["error"] == "GoldGroupCopier didn't switch: check the inputs: the max lot must be above 0."
+
+
+def test_auto_trade_switch_gives_up_on_an_ea_that_doesnt_answer(tmp_path, monkeypatch):
+    import goldsignals.desktop.app as app
+
+    b = _auto_bridge(tmp_path)
+    _copier_running(tmp_path)
+    assert b.set_auto_trade(True)["ok"] is True
+    monkeypatch.setattr(app, "AUTO_ANSWER_SECONDS", 0)
+    a = b.state()["auto_trade"]
+    assert a["pending"] is None and "didn't answer" in a["error"]
+
+
+def test_auto_trade_switch_confirms_a_live_account_in_the_app(tmp_path):
+    b = _auto_bridge(tmp_path)
+    _copier_running(tmp_path, demo_1="demo=0")
+    r = b.set_auto_trade(True)
+    assert r == {"ok": False, "confirm": {"account": "87654321", "server": "MetaQuotes-Demo", "name": "GoldGroupCopier"}}
+    assert "auto" not in choice_values(tmp_path)  # nothing is asked of the EA before the user says yes
+    assert b.set_auto_trade(True, "11111111")["ok"] is False  # confirmed for another account than MT5 is on now
+    assert "auto" not in choice_values(tmp_path)
+    assert b.set_auto_trade(True, "87654321") == {"ok": True}
+    assert choice_values(tmp_path)["auto_account"] == "87654321"
+    # Off never asks, on any account
+    assert b.set_auto_trade(False) == {"ok": True}
+
+
+def test_auto_trade_switch_works_for_the_zone_ea_too(tmp_path):
+    from datetime import UTC, datetime
+
+    b = _auto_bridge(tmp_path, use="zone")
+    (status_dir(tmp_path) / "ea.txt").write_bytes(
+        (EA_STATUS.format(now=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")) + "app_choice=zone\r\napp_auto=\r\n").encode())
+    assert b.state()["auto_trade"]["name"] == "GoldZoneSignals"
+    assert b.set_auto_trade(True) == {"ok": True} and choice_values(tmp_path)["auto_ea"] == "zone"

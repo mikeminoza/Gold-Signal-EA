@@ -25,6 +25,8 @@
 //   waiting=1                        the copier's limits waiting
 //   open=0                           the copier's trades open
 //   app_choice=copier                the app's choice the copier last read (Choice.mqh's g_choiceUse), empty: no file
+//   app_auto=1796290867 ok           the app's last Auto trade request this EA did (Trade.mqh's AutoAppRequest):
+//                                    its id, then ok or why not; empty: none since the EA started
 //   feed_group=772C642C              the key (Groups.mqh's GroupKey) of the group group_signals.csv holds, empty under
 //                                    format 1 or before a file is read
 //   setup_group=772C642C             the key of the group whose EA is in use, as the file says; empty: none, or format 1
@@ -119,6 +121,7 @@ void StatusWrite()
       "waiting=" + (string)AutoPendingCount() + STATUS_NL +
       "open=" + (string)AutoOpenCount() + STATUS_NL +
       "app_choice=" + StatusAscii(g_choiceUse) + STATUS_NL +
+      "app_auto=" + StatusAscii(g_autoAppResult) + STATUS_NL +
       "feed_group=" + g_feedGroupKey + STATUS_NL +
       "setup_group=" + setupGroup + STATUS_NL +
       "setup=" + StatusAscii(setup) + STATUS_NL;

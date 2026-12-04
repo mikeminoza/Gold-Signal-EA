@@ -867,8 +867,8 @@ async function eaClick(t) {
 
 /* ---------- The EA page: every EA, which one is in use, adding and removing them ---------- */
 
-const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastKey: "" };
-const EAS_NOTES = "Only the EA in use trades, and only while its Auto trade button in MT5 is ON too. " +
+const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastKey: "", confirm: null, autoBusy: false };
+const EAS_NOTES = "Only the EA in use trades, and only while its Auto trade is ON too: the switch above, or the button on its chart in MT5 (they are the same switch). " +
   "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.";
 const EA_ENTRY_WORDS = { limit: "a limit at their first price for an hour", market: "at the market when posted" };
 const EA_EXIT_WORDS = { half: "half at 1x the risk with the SL moved to entry, the rest at 2x", all1: "all at 1x the risk" };
@@ -879,6 +879,7 @@ const easRowFor = (key) => easData().rows.find((r) => easKey(r) === String(key))
 
 function openEas() {
   eas.armed = null;
+  eas.confirm = null;
   eas.note = "";
   eas.bad = false;
   return openSheet("eas");
@@ -930,6 +931,43 @@ function easRowHtml(r, i) {
       <button class="btn ${armed ? "danger" : ""}" data-action="ea-remove" ${data} ${off}>${armed ? "Yes, remove it" : "Remove"}</button></span></div>`;
 }
 
+// The Auto trade switch: it asks the EA in use to turn its own Auto trade on or off (the same switch as the button on
+// the EA's chart panel in MT5). A live account is confirmed here first, as MT5's button does.
+function easAutoHtml() {
+  const a = S.auto_trade;
+  if (!a) return "";
+  const busy = !!a.pending || eas.autoBusy || eas.busy;
+  const sub = !a.available ? esc(a.why)
+    : a.pending ? `Turning it ${a.pending} in MT5…`
+    : `${esc(a.name)} on ${esc(a.account)} (${a.demo ? "DEMO" : "REAL"}): ${a.on ? "it trades its signals in MT5" : "it places no trades"}`;
+  const err = a.error && !a.pending ? `<span class="sub bad">${esc(a.error)}</span>` : "";
+  const c = eas.confirm;
+  const confirm = c ? `<div class="warn">Turn on Auto trade for the LIVE account ${esc(c.account)} (${esc(c.server)})? ${esc(c.name)} will place real trades with real money.
+      <span class="btns"><button class="btn danger" data-action="auto-trade-yes">Yes, turn it on</button><button class="btn" data-action="auto-trade-no">Cancel</button></span></div>` : "";
+  return `<div class="setlist"><div class="it"><span><b>Auto trade</b><span class="sub">${sub}</span>${err}</span>
+      <button class="toggle ${a.on ? "on" : ""}" data-action="auto-trade" ${a.available && !busy ? "" : "disabled"}></button></div></div>${confirm}`;
+}
+
+async function easAuto(on, account) {
+  if (eas.autoBusy) return;
+  eas.autoBusy = true;
+  eas.confirm = null;
+  eas.note = "";
+  renderEas(true);
+  let r;
+  try {
+    r = await api.set_auto_trade(on, account || null);
+  } catch (err) {
+    r = { ok: false, error: String(err) };
+  } finally {
+    eas.autoBusy = false;
+  }
+  if (r.confirm) eas.confirm = r.confirm;
+  await refresh();
+  if (!r.ok && !r.confirm) return easShow(r.error || "Auto trade couldn't be switched.", true);
+  renderEas(true);
+}
+
 function easWorkHtml(d) {
   const w = d.work || {};
   if (!w.running && !w.error) return "";
@@ -962,7 +1000,7 @@ function easNoteHtml() {
 function renderEas(force = false) {
   if (sheet !== "eas") return;
   const d = easData();
-  const key = JSON.stringify([d, S.zone_ea, S.copier, eas.armed, eas.busy, eas.note, eas.bad]);
+  const key = JSON.stringify([d, S.zone_ea, S.copier, S.auto_trade, eas.confirm, eas.autoBusy, eas.armed, eas.busy, eas.note, eas.bad]);
   if (!force && key === eas.lastKey) return;
   eas.lastKey = key;
   const box = $("sheet").querySelector(".scroll");
@@ -972,7 +1010,7 @@ function renderEas(force = false) {
     : '<div class="empty">No EA yet. Add one below.</div>';
   $("sheet").innerHTML = `${head("EAs")}
     <p>Each EA can trade in MT5. Pick the one to use: it's the only one that trades.</p>
-    <div class="scroll res">${list}${easControls(d)}${easWorkHtml(d)}${easNoteHtml()}
+    <div class="scroll res">${easAutoHtml()}${list}${easControls(d)}${easWorkHtml(d)}${easNoteHtml()}
       <p class="hint">${EAS_NOTES}</p></div>`;
   const again = $("sheet").querySelector(".scroll");
   if (again) again.scrollTop = scrollTop;
@@ -1117,6 +1155,9 @@ async function easUpdateSetup(group) {
 async function easClick(t) {
   const d = t.dataset;
   switch (d.action) {
+    case "auto-trade": return easAuto(!(S.auto_trade && S.auto_trade.on));
+    case "auto-trade-yes": return eas.confirm ? easAuto(true, eas.confirm.account) : null;
+    case "auto-trade-no": eas.confirm = null; return renderEas(true);
     case "ea-use": case "ea-switch-back": return easUse(d.kind, d.group);
     case "ea-remove": return easRemove(d.kind, d.group);
     case "ea-add": return easAdd(d.kind);
@@ -1512,7 +1553,9 @@ function geminiStatusText() {
 // The main screen's chip: the EA in use (and "(paused)"); it warns when an EA too old to know the switch is trading anyway (its Auto trade is ON)
 function eaChoiceChip() {
   const old = [[S.zone_ea, "GoldZoneSignals"], [S.copier, "GoldGroupCopier"]].filter(([e]) => e && e.ignores_switch).map(([, n]) => n);
-  return `Trading: ${esc(S.ea_choice.label)}${S.ea_choice.paused ? " (paused)" : ""}` +
+  const a = S.auto_trade;
+  const auto = a && a.ea && a.account ? ` · Auto trade ${a.on ? "ON" : "OFF"}` : "";
+  return `Trading: ${esc(S.ea_choice.label)}${S.ea_choice.paused ? " (paused)" : ""}${auto}` +
     (old.length ? ` · <span class="bad">old ${old.join(" and ")} ${old.length === 1 ? "trades" : "trade"} anyway</span>` : "");
 }
 

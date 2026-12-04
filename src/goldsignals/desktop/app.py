@@ -33,7 +33,7 @@ from goldsignals.desktop.earesults import EaResults
 from goldsignals.desktop.eawork import SetupWorker
 from goldsignals.desktop.groupcheck import GroupCheck
 from goldsignals.desktop.results import Results
-from goldsignals.eachoice import CHOICES, ChoiceWriter
+from goldsignals.eachoice import CHOICES, AutoRequest, ChoiceWriter
 from goldsignals.eachoice import DEFAULT as CHOICE_DEFAULT
 from goldsignals.eachoice import LABELS as CHOICE_LABELS
 from goldsignals.desktop import single
@@ -58,6 +58,9 @@ UI = Path(__file__).with_name("ui") / "index.html"
 EA_INSTALLS_TTL = 30.0  # seconds between looks for MT5 installs (the page asks for its state every 1.5 s)
 EA_BUSY = "An EA is busy being added, updated or removed: wait for it to finish."
 SETUP_FIELDS = ("setup", "ways", "signals", "check", "worked_at", "warning")  # what a setup run saves in a group's row
+AUTO_EAS = ("copier", "zone")  # the EAs whose Auto trade the app can switch
+AUTO_NO_EA = "No EA is in use: click Use on one first."
+AUTO_ANSWER_SECONDS = 20  # how long an EA gets to answer the app's Auto trade switch (it reads it every second)
 GEMINI_SAMPLE = "Gold buy now @ 4180-4185\nSL: 4175\nTP: Open"  # what saving a Gemini key tests it with
 _GEMINI_KEY_RE = re.compile(r"^[A-Za-z0-9_\-.]{20,200}$")  # Google's newer keys ("AQ.…") have a dot
 
@@ -108,6 +111,7 @@ class Bridge:
         self._setup_warned = None  # the in-use EA's damaged setup last logged by `_feed_head` (logged once)
         self._copier_trades = CopierTrades(self._ea_appdata)
         self._choice = ChoiceWriter(self._ea_appdata)  # which EA may trade, written for both EAs to read
+        self._auto_asked: dict | None = None  # the app's last Auto trade request: request, at, done, error
         # One EA action at a time (Use, Remove, Add, Update the setup, the installs; double clicks): taken without
         # waiting (`_alone`), and never while holding `_lock`, which is only taken inside it for moments
         self._ea_installing = threading.Lock()
@@ -421,10 +425,72 @@ class Bridge:
     def _choice_once(self) -> bool:
         """Keep ea_choice.txt saying the app's choice: written when it's missing or says otherwise. Never raises."""
         try:
-            return self._choice.ensure(self._ea_choice())
+            asked = self._auto_asked
+            return self._choice.ensure(self._ea_choice(), asked["request"] if asked else None)
         except Exception:
             log.exception("writing the EA choice failed")
             return False
+
+    # --- Auto trade, switched from the app (a request in ea_choice.txt; the EA's status file answers) --------------
+
+    def _auto_trade(self) -> dict:
+        """state()'s "auto_trade": the EA in use, whether the app can switch its Auto trade (`why` not), whether it's
+        on, the account MT5 is logged into, a request still `pending` ("on"/"off") and the last one's `error`. Read
+        after `_zone_ea` and `_copier`, which refresh the status files."""
+        use = self._ea_choice()
+        out = {"ea": None, "name": None, "available": False, "why": AUTO_NO_EA, "on": False, "account": None,
+               "server": None, "demo": False, "pending": None, "error": None}
+        if use not in AUTO_EAS:
+            return out
+        name = CHOICE_LABELS[use]
+        st = self._copier_status if use == "copier" else self._ea_status
+        fresh = st is not None and status_summary(st, datetime.now(UTC))["fresh"]
+        out.update({"ea": use, "name": name})
+        if not fresh:
+            out["why"] = f"{name} isn't running in MT5: attach it to an XAUUSD chart first."
+        elif "app_auto" not in st.values:
+            out["why"] = f"{name} in MT5 is an older version: click Update in MT5 on its row first."
+        else:
+            out.update({"available": True, "why": None})
+        if fresh:
+            out.update({"on": st.auto, "account": st.account, "server": st.server, "demo": st.demo})
+        asked = self._auto_asked
+        if asked is not None and asked["request"].ea == use:
+            req, answer = asked["request"], (st.values.get("app_auto", "") if fresh else "")
+            done, _, detail = answer.partition(" ")
+            if asked["error"] is None and not asked["done"]:
+                if done == str(req.id):
+                    asked["done"] = True
+                    if detail != "ok":
+                        asked["error"] = f"{name} didn't switch: {detail or 'it gave no reason'}."
+                elif time.monotonic() - asked["at"] >= AUTO_ANSWER_SECONDS:
+                    asked["error"] = f"{name} didn't answer. Check that it's still running in MT5, then try again."
+            if asked["error"] is None and not asked["done"]:
+                out["pending"] = "on" if req.on else "off"
+            out["error"] = asked["error"]
+        return out
+
+    def set_auto_trade(self, on, account=None):
+        """The app's Auto trade switch, for the EA in use. Turning it on for a live account first returns `confirm`
+        (the account, its server and the EA's name): the window asks, then calls again with that `account`. The EA
+        does the request within a second or two; state()["auto_trade"] then shows it, or why not."""
+        on = bool(on)
+        self._zone_ea(), self._copier()  # the status files, now
+        a = self._auto_trade()
+        if not a["available"]:
+            return {"ok": False, "error": a["why"]}
+        if on and not a["demo"] and str(account or "") != a["account"]:
+            if account:
+                return {"ok": False, "error": "MT5 is logged into another account now: try again."}
+            return {"ok": False, "confirm": {"account": a["account"], "server": a["server"], "name": a["name"]}}
+        last = self._auto_asked["request"].id if self._auto_asked else 0
+        request = AutoRequest(on, a["ea"], a["account"], max(int(time.time()), last + 1))
+        self._auto_asked = {"request": request, "at": time.monotonic(), "done": False, "error": None}
+        self._choice_once()
+        if self._choice.error:
+            error, self._auto_asked = self._choice.error, None
+            return {"ok": False, "error": error}
+        return {"ok": True}
 
     def _feed_once(self) -> bool:
         """Write the group's signals for the copier when they changed (or every 30 s), once the copier is in MT5. Only
@@ -776,6 +842,7 @@ class Bridge:
         s["zone_ea"] = self._zone_ea()
         s["copier"] = self._copier()
         s["ea_choice"], s["eas"] = self._eas()
+        s["auto_trade"] = self._auto_trade()
         s["guide"] = self._guide(s)
         self._select = None
         self._show_message = None

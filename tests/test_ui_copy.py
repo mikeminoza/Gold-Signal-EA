@@ -83,7 +83,8 @@ def test_settings_no_longer_has_the_eas():
 
 def test_the_ea_page_says_what_the_design_says():
     js = read("app.js")
-    for text in ("Only the EA in use trades, and only while its Auto trade button in MT5 is ON too.",
+    for text in ("Only the EA in use trades, and only while its Auto trade is ON too: the switch above, or the button on its "
+                 "chart in MT5 (they are the same switch).",
                  "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.",
                  "the best of four ways on the same past signals, so expect less", "Switch back", "Use none",
                  "Add GoldZoneSignals", "Add an EA for ", "Update the setup", "Copies its signals: ",
@@ -140,3 +141,17 @@ def test_group_check_says_hints_not_proof_when_hidden_and_shows_a_failed_recheck
     assert "not proof" in always
     assert "g.error" in always  # a re-check that failed after an earlier verdict says so
     assert "all " in always and "g.signals" in always  # it covers every signal, not the period chosen below it
+
+
+def test_the_ea_page_has_the_auto_trade_switch_and_confirms_a_live_account():
+    js, fake = read("app.js"), read("fake-api.js")
+    start = js.index("function easAutoHtml(")
+    box = js[start:js.index("\n}\n", start)]
+    assert 'data-action="auto-trade"' in box and 'class="toggle' in box and "disabled" in box
+    for text in ("Turn on Auto trade for the LIVE account ", "will place real trades with real money.",
+                 "Yes, turn it on", "Cancel", "it places no trades", "Turning it "):
+        assert text in box, text
+    for action in ("auto-trade", "auto-trade-yes", "auto-trade-no"):
+        assert f'case "{action}"' in js, action
+    assert "api.set_auto_trade(on, account || null)" in js and "eas.confirm.account" in js
+    assert "set_auto_trade:" in fake and "auto_trade: autoTrade()" in fake

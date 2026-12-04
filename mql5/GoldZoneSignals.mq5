@@ -6,7 +6,7 @@
 //|  it also trades its own signals, within the limits it is given.  |
 //+------------------------------------------------------------------+
 #property copyright "mike"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Gives XAUUSD signals the way the group trades them: supply/demand zones (RBR, DBR, DBD, RBD)"
 #property description "and flipped zones (SBR, RBS), entered on a retest with an engulfing or rejection candle,"
 #property description "12:00-15:30 UTC. Posts follow-ups (close half, close all, SL hit). Trades them only when the"

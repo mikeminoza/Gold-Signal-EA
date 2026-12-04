@@ -11,6 +11,12 @@
 //   version=1
 //   use=copier                      none, copier or zone
 //   time_utc=2026-12-03 09:41:07    when the app wrote it
+// and, after the app's own Auto trade switch was used (the four lines together, or none of them):
+//   auto=on                         on or off: what to set the EA's Auto trade to
+//   auto_ea=copier                  the EA it's for
+//   auto_account=87654321           the account the app showed (and, for a live one, the user confirmed there)
+//   auto_id=1796290867              when it was asked, in seconds since 1970 UTC: each EA does a request once, and
+//                                   only while it's new (Trade.mqh's AutoAppRequest)
 //
 // Read every second, live only: the Strategy Tester ignores the switch.
 //   No file:          allowed, as before the switch existed (an EA on a PC without the app is unchanged).
@@ -25,6 +31,22 @@
 
 string g_choiceUse = CHOICE_UNREAD;   // "" when there's no file, else the last good use= value ("?" when it was empty)
 
+// The app's Auto trade request in the last good read; g_choiceAutoId is 0 when the file has none
+string g_choiceAuto = "";
+string g_choiceAutoEa = "";
+string g_choiceAutoAccount = "";
+long   g_choiceAutoId = 0;
+
+// True, with the trimmed value, when the line starts with `key` ("use=")
+bool ChoiceValue(string line, string key, string &value)
+{
+   if(StringFind(line, key) != 0) return false;
+   value = StringSubstr(line, StringLen(key));
+   StringTrimLeft(value);
+   StringTrimRight(value);
+   return true;
+}
+
 // Reads the app's choice. False, with g_choiceUse unchanged, when the file is there but can't be read or has no use=
 // line. A missing file sets g_choiceUse to "".
 bool ChoiceRead()
@@ -34,25 +56,29 @@ bool ChoiceRead()
    {
       if(FileIsExist(CHOICE_FILE, FILE_COMMON)) return false;   // there but busy: keep the last value
       g_choiceUse = "";
+      g_choiceAutoId = 0;
       return true;
    }
-   string use = "";
+   string use = "", autoTo = "", autoEa = "", autoAccount = "", autoId = "", v = "";
    bool found = false;
    while(!FileIsEnding(h))
    {
       string s = FileReadString(h);
       StringTrimLeft(s);
       StringTrimRight(s);
-      if(StringFind(s, "use=") != 0) continue;
-      use = StringSubstr(s, 4);
-      StringTrimLeft(use);
-      StringTrimRight(use);
-      found = true;
-      break;
+      if(ChoiceValue(s, "use=", v))               { if(!found) use = v; found = true; }
+      else if(ChoiceValue(s, "auto=", v))         autoTo = v;
+      else if(ChoiceValue(s, "auto_ea=", v))      autoEa = v;
+      else if(ChoiceValue(s, "auto_account=", v)) autoAccount = v;
+      else if(ChoiceValue(s, "auto_id=", v))      autoId = v;
    }
    FileClose(h);
    if(!found) return false;
    g_choiceUse = use == "" ? "?" : use;   // an empty use= is an unknown value, not "no file"
+   g_choiceAuto = autoTo;
+   g_choiceAutoEa = autoEa;
+   g_choiceAutoAccount = autoAccount;
+   g_choiceAutoId = StringToInteger(autoId);
    return true;
 }
 

@@ -243,7 +243,8 @@ account desktop MT5 is logged into. The group's signals aren't involved: they st
   Options › Expert Advisors › Allow WebRequest.
 - **A log:** every signal and its result go to `GoldZoneSignals.csv` in MT5's `Common\Files` folder.
 
-**Auto trade** is the button on the EA's panel in the chart's top-left corner, OFF by default.
+**Auto trade** is the button on the EA's panel in the chart's top-left corner, OFF by default. The switch at the top
+of the app's EA page turns the same thing on and off.
 - **When it's on,** each signal is traded at the market with its SL ($12) and a TP at +$25. At +$12 it closes half
   (when the lot can be split) and moves the SL to entry, and it closes what's left at 17:00 UTC. Pushes say what it
   did.
@@ -314,6 +315,13 @@ signals: …** for a group's EA, with its setup.
   its setup, and GoldGroupCopier leaves MT5 with the last group's EA.
 - **Add:** **+ Add an EA for** the group the app reads in Live mode, once it has at least 50 signals. The app works
   out the EA's setup in the background (with a progress line). **Add GoldZoneSignals** puts it back on the list.
+- **Auto trade (the switch at the top):** turns the Auto trade of the EA in use on or off from the app. It's the same
+  switch as the button on the EA's chart in MT5: either one changes it, and the app shows what MT5 says. It works
+  once that EA is running on a chart in MT5 (and is this app's version: **Update in MT5** if not). On a **live**
+  account the app asks first, naming the account, as MT5's button does; the EA only switches if MT5 is still
+  logged into that account. Off always works. The EA answers within a second or two; if it can't switch (an input
+  out of range, another account), the reason shows under the switch. MT5's own **Algo Trading** button still has
+  to be on for the EA to trade.
 - **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another
   group (or is in Practice mode) its row says "Paused: the app is reading …" and the footer chip says "(paused)":
   the copier places nothing new and deletes its waiting limits (its open trades are still managed to the end).

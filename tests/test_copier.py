@@ -292,7 +292,7 @@ def test_the_copier_trades_the_setup_the_app_sends():
         assert f'"{entry_words}' in groups and f'{exits_words}"' in groups
     assert "SetupLevels(" in trade and "MarketTooLate(" in trade
     assert "Gold Signals: the EA page" in panel and "Settings > Which EA trades" not in panel
-    assert '#property version   "1.10"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
+    assert '#property version   "1.11"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
 
 
 def test_a_market_entry_whose_reply_was_lost_is_found_before_it_is_called_too_late():  # final review I1

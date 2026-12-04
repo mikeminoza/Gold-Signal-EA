@@ -130,6 +130,7 @@ input, textarea { font: inherit; color: var(--ink); user-select: text; }
 .toggle::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left 0.15s; }
 .toggle.on { background: var(--accent); }
 .toggle.on::after { left: 19px; }
+.toggle:disabled { opacity: 0.45; cursor: default; }
 .seg { display: flex; background: var(--surface); border: 1px solid var(--rule); border-radius: 999px; padding: 3px; }
 .seg button { flex: 1; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .seg button.on { background: var(--raised); color: var(--ink); font-weight: 600; }

@@ -86,6 +86,16 @@
     : [{ kind: "zone", name: "GoldZoneSignals" }, groupRow("-1001", "Gold VIP Signals", WAYS), groupRow("-1002", "XAUUSD Free Group", null)];
   const easInUse = view === "eas-new" ? { kind: "none", group: null } : { kind: "group", group: "-1001" };
   let easWork = { group: null, running: false, progress: null, error: null };
+  // The Auto trade switch, for the EA in use (#eas-live: a REAL account, so turning it on asks first)
+  const autoTrade = () => {
+    const none = { ea: null, name: null, available: false, why: "No EA is in use: click Use on one first.", on: false,
+      account: null, server: null, demo: false, pending: null, error: null };
+    if (easInUse.kind === "none") return none;
+    const zone = easInUse.kind === "zone", e = zone ? zone_ea : copier, name = zone ? "GoldZoneSignals" : "GoldGroupCopier";
+    if (!e.fresh) return { ...none, ea: zone ? "zone" : "copier", name, why: `${name} isn't running in MT5: attach it to an XAUUSD chart first.` };
+    return { ...none, ea: zone ? "zone" : "copier", name, available: true, why: null, on: e.auto, account: e.account,
+      server: "MetaQuotes-Demo", demo: view !== "eas-live" };
+  };
   const easList = () => {
     const rows = easRows.map((r) => {
       let state = "off", why = null;
@@ -274,7 +284,7 @@
         signals, gemini, settings, mt5, select: view === "copier" ? 1 : null, show_message: null, start_with_windows: true,
         guide: { balance_set: true, practice_tried: true, keys_saved: false, telegram_ready: false, mt5_ready: true, demo_order: false, start_with_windows: true, backup_done: true, gemini_ready: gemini.configured, dismissed: view === "copier",
           ea_installed: zone_ea.installed, ea_push_ready: zone_ea.push_ready, ea_attached: zone_ea.fresh, ea_push_arrived: false, ea_auto: zone_ea.auto },
-        zone_ea, copier, ea_choice: easChoice(), eas: easList(),
+        zone_ea, copier, ea_choice: easChoice(), eas: easList(), auto_trade: autoTrade(),
         backup: { dir: String.raw`C:\Users\you\OneDrive\Gold Signals backups`, last_at: at(60 * 5), error: null },
       }),
       signal_detail: (id) => Promise.resolve(Object.assign({ source: "rules" }, signals.find((s) => s.id === id), details[id], { copier: copierFor(id) })),
@@ -336,6 +346,13 @@
         .then((r) => { Object.assign(zone_ea, { installed: true, install_state: "current" }); return r; }),
       set_ea_push_arrived: () => ok(),
       // The EA page: Use, Remove, Add and Update the setup, like the Bridge's (the delays show the page "working")
+      // The Auto trade switch: a REAL account asks first, like the Bridge
+      set_auto_trade: (on, account) => {
+        const a = autoTrade();
+        if (!a.available) return ok({ ok: false, error: a.why });
+        if (on && !a.demo && account !== a.account) return ok({ ok: false, confirm: { account: a.account, server: a.server, name: a.name } });
+        return later({ ok: true }, 600).then((r) => { (a.ea === "zone" ? zone_ea : copier).auto = !!on; return r; });
+      },
       use_ea: (kind, group) => later(null, 700).then(() => {
         const fetch = { pulled: true, note: "Got the newest version from GitHub.", app_changed: false };
         let added = false;
