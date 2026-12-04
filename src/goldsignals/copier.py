@@ -17,6 +17,9 @@ mql5/GoldGroupCopier/Feed.mqh reads:
     812,1a2b3c4d,2026-12-03 09:41:02,buy,4180.00,4185.00,4175.00,ok
     end
 
+When the setup's exits are "group" (the group's own TPs), the header and each line end with two more fields,
+`tp1,tp_last`: their first and last TP (0.00 for none), and `rev` then changes with them too.
+
 The copier checks that both groups match before it trades. Its lines in copier_trades.csv end with the group key
 (`group_key`: FNV-1a of the group); lines from copier 1.00 have no key. `rev` changes when the signal's direction, range or SL change (the group edited it, or its reading was fixed). `state`:
 ok; deleted (the group deleted it, or it's no longer read as a signal); skip (you clicked "I didn't take it"); app (you
@@ -76,6 +79,18 @@ class FeedRow:
     entry_high: float
     sl: float
     state: str  # STATES
+    tps: tuple[float, ...] = ()  # the group's own TPs, in their order (none: "TP: open")
+
+    @property
+    def tp_ends(self) -> tuple[float, float]:
+        """Their first and last TP, the two the copier's "group's own TPs" exits use; 0 for none."""
+        return (self.tps[0], self.tps[-1]) if self.tps else (0.0, 0.0)
+
+    @property
+    def rev_with_tps(self) -> str:
+        """`rev` for a setup with the group's own TPs: it also changes when their first or last TP does."""
+        key = f"{self.rev}|{self.tp_ends[0]:.2f}|{self.tp_ends[1]:.2f}"
+        return hashlib.sha1(key.encode()).hexdigest()[:8]
 
     @property
     def rev(self) -> str:
@@ -83,9 +98,12 @@ class FeedRow:
         key = f"{self.direction}|{self.entry_low:.2f}|{self.entry_high:.2f}|{self.sl:.2f}"
         return hashlib.sha1(key.encode()).hexdigest()[:8]
 
-    def line(self) -> str:
-        return (f"{self.id},{self.rev},{stamp(self.posted)},{self.direction},{self.entry_low:.2f},{self.entry_high:.2f},"
-                f"{self.sl:.2f},{self.state}")
+    def line(self, own_tps: bool = False) -> str:
+        """`own_tps`: for a setup with the group's own TPs, the line ends with their first and last TP."""
+        rev = self.rev_with_tps if own_tps else self.rev
+        tps = f",{self.tp_ends[0]:.2f},{self.tp_ends[1]:.2f}" if own_tps else ""
+        return (f"{self.id},{rev},{stamp(self.posted)},{self.direction},{self.entry_low:.2f},{self.entry_high:.2f},"
+                f"{self.sl:.2f},{self.state}{tps}")
 
 
 def stamp(t: datetime) -> str:
@@ -119,7 +137,7 @@ def feed_rows(conn: sqlite3.Connection, since: datetime | None, current_only: bo
         state = "ok" if current_only else "deleted" if gone else "app" if placed else "skip" if not_taken else "ok"
         lo, hi = sorted((float(s["entry_low"]), float(s["entry_high"])))
         out.append(FeedRow(int(mid), datetime.fromisoformat(date).astimezone(UTC), s["direction"], lo, hi,
-                           float(s["sl"]), state))
+                           float(s["sl"]), state, tuple(float(tp) for tp in s.get("tps") or ())))
     return out
 
 
@@ -148,7 +166,9 @@ class FeedHead:
 
 
 def render_feed(rows: list[FeedRow], written: datetime, head: FeedHead) -> str:
-    return _NL.join([head.line(written), _HEADER, *(r.line() for r in rows), "end"]) + _NL
+    own_tps = head.setup is not None and head.setup.exits == "group"
+    header = _HEADER + ",tp1,tp_last" if own_tps else _HEADER
+    return _NL.join([head.line(written), header, *(r.line(own_tps) for r in rows), "end"]) + _NL
 
 
 def replace_file(target: Path, text: str, tmp_name: str, attempts: int = 5, pause: float = 0.05,

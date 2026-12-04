@@ -124,7 +124,11 @@ def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: lis
     - "fixed_r": close half at `half_at` x the risk and move the SL to entry, the rest at `target` x the risk,
       ignoring their messages. With `half_at=None` there is no half step: everything closes at `target` x the risk
     - "open_fixed": "theirs", except a signal with no TP ("TP: open") gets the fixed_r targets (1x and 2x); their
-      messages still count"""
+      messages still count
+    - "own_tps": the copier's "group's own TPs" (Groups.mqh's SetupLevels): half at their first TP and the SL moved
+      to entry, the rest at their last TP, ignoring their messages. Only TPs beyond the entry count: with one left,
+      everything closes there; with none left (a market entry past them all) it isn't traded. A signal with no TP
+      gets the fixed_r targets (1x and 2x)"""
     i = bisect.bisect_left(times, s.at)
     if i >= len(m1) or m1[i][0] - s.at > 300:
         return Graded(s, False, outcome="no price")
@@ -155,6 +159,18 @@ def grade_one(s: GroupSignal, msgs: list[FollowUpMsg], m1: list[Bar], times: lis
     pending = [m for m in msgs if m.at >= (s.at if style == "market" else m1[start][0])]
     tp1 = s.tps[0] if s.tps else None
     tp2 = s.tps[1] if len(s.tps) > 1 else None
+    if exits == "own_tps":
+        pending = []
+        first = s.tps[0] if s.tps and (s.tps[0] - entry) * s.dir > 0 else None
+        last = s.tps[-1] if s.tps and (s.tps[-1] - entry) * s.dir > 0 else None
+        if not s.tps:
+            tp1, tp2 = entry + s.dir * g.risk, entry + s.dir * 2 * g.risk
+        elif first is not None and last is not None and (last - first) * s.dir > 0:
+            tp1, tp2 = first, last
+        elif last is not None or first is not None:
+            tp1, tp2 = (last if last is not None else first), None
+        else:
+            return Graded(s, False, outcome="already past their TPs")
     if exits == "fixed_r" or (exits == "open_fixed" and not s.tps):
         one, two = 1.0, 2.0
         if exits == "fixed_r":

@@ -154,7 +154,7 @@ class Bridge:
         # Results: the group's signals replayed on real gold prices (tests pass a stand-in for the price feed)
         self._results = Results(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
                                 download=price_download)
-        # The EA page's Add and Update the setup: a group's old signals replayed four ways, in the background
+        # The EA page's Add and Update the setup: a group's old signals replayed six ways, in the background
         self._setups = SetupWorker(lambda: data_dir / "prices" / "XAUUSD", self._save_setup, download=price_download)
         # The EA page: the GoldZoneSignals EA replayed on the same prices, next to the group's signals
         self._ea_results = EaResults(self._results_db, lambda: self._settings().data_dir / "prices" / "XAUUSD",
@@ -660,7 +660,7 @@ class Bridge:
                 setup = Setup.from_dict(r.get("setup"))
                 rows.append({"kind": "group", "key": group, "group": group, "name": name,
                              **{k: r.get(k) for k in SETUP_FIELDS}, "label": setup.label if setup else None,
-                             **state, "is_read": group == read["group"]})
+                             **state, "is_read": group == read["group"], "picked": bool(r.get("picked"))})
                 if use.kind == "group" and use.group == group:
                     in_use, paused = {"kind": "group", "group": group, "name": name}, state["state"] == "paused"
         if use.kind == "zone":
@@ -825,6 +825,8 @@ class Bridge:
             if row is None and result.get("adding"):
                 row = ealist.new_group_row(group, name, datetime.now(UTC))
             if row is not None:
+                if row.get("picked") and Setup.from_dict(row.get("setup")) is not None:
+                    fields["setup"] = row["setup"]  # the way picked by hand stays; only the comparison is new
                 ealist.put_group(self._settings_conn, {**row, **fields})
 
     # --- called by the page ------------------------------------------------------------------
@@ -1041,6 +1043,24 @@ class Bridge:
         group's own database (any listed group, not only the one the app reads)."""
         group = str(group or "")
         return self._alone(lambda: self._update_setup(group), {"ok": False, "error": EA_BUSY})
+
+    def set_ea_way(self, group, entry, exits):
+        """A group's EA page, Use this way: that EA trades this entry and these exits from now on, and Update the
+        setup no longer changes it. The copier gets it with the next signals file, within a few seconds: a limit
+        still waiting is placed again the new way; a trade already open keeps its own levels."""
+        group, setup = str(group or ""), Setup.from_dict({"entry": entry, "exits": exits})
+        if setup is None:
+            return {"ok": False, "error": "That isn't a way the copier knows."}
+
+        def work() -> dict:
+            with self._lock:
+                row = ealist.find(self._settings_conn, group)
+                if row is None:
+                    return {"ok": False, "error": "That group's EA isn't on the list any more."}
+                ealist.put_group(self._settings_conn, {**row, "setup": setup.as_dict(), "picked": True})
+            return {"ok": True}
+
+        return self._alone(work, {"ok": False, "error": EA_BUSY})
 
     def _guide(self, s: dict) -> dict:
         """Which steps of the setup guide are done."""

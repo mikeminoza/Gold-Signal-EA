@@ -15,6 +15,10 @@
 //   id,rev,posted_utc,direction,entry_low,entry_high,sl,state the header
 //   812,1a2b3c4d,2026-12-03 09:41:02,buy,4180.00,4185.00,4175.00,ok
 //   end
+// When the setup's exits are "group" (the group's own TPs), the header and each line end with two more fields:
+//   id,rev,posted_utc,direction,entry_low,entry_high,sl,state,tp1,tp_last
+//   812,5e6f7a8b,2026-12-03 09:41:02,buy,4180.00,4185.00,4175.00,ok,4190.00,4215.00
+// their first and last TP (0.00 for a signal without one), and rev then changes with them too.
 // id: the group's Telegram message. rev: 8 hex digits that change when the signal's direction, range or SL change.
 // state: ok, deleted (the group deleted it, or it was re-read as not a signal), skip (the user clicked "I didn't take
 // it" in the app) or app (the user placed it from the app: the copier must not place it too). Anything but ok is never
@@ -34,6 +38,7 @@ struct FeedSignal
    int      dir;        // +1 buy, -1 sell, 0 not readable
    double   lo, hi, sl;
    string   state;      // ok, deleted, skip, app
+   double   tp1, tpLast; // the group's first and last TP, sent for the "group" exits; 0 when not sent or it has none
 };
 
 FeedSignal g_feed[];
@@ -101,6 +106,8 @@ bool FeedRead()
       rows[k].hi = StringToDouble(f[5]);
       rows[k].sl = StringToDouble(f[6]);
       rows[k].state = f[7];
+      rows[k].tp1 = n > 9 ? StringToDouble(f[8]) : 0;
+      rows[k].tpLast = n > 9 ? StringToDouble(f[9]) : 0;
    }
    FileClose(h);
    if(!ok || !ended || first) return false;   // first: no first line, so not the app's file

@@ -121,3 +121,42 @@ def test_count_signals_counts_what_load_group_grades(conn):
     mark_deleted(conn, [2], T0)
     save_parse(conn, 3, 1, Ignored())  # re-read as not a signal
     assert count_signals(conn) == len(load_group(conn)[0]) == 1
+
+
+# --- exits="own_tps": the copier's "group's own TPs" (half at their TP1, the rest at their last TP) ------
+
+BUY_3TPS = GroupSignal(3, START, 1, 96.0, 100.0, 94.0, (104.0, 110.0, 116.0))
+
+
+def test_own_tps_take_half_at_their_tp1_and_the_rest_at_their_last_tp():
+    shapes = [(100, 100.2, 99.5, 100), (100, 117, 100, 116.5)]
+    msgs = [FollowUpMsg(START + 60, ("close",), 50.0, None)]  # their messages are ignored
+    g = run(BUY_3TPS, shapes, style="limit", msgs=msgs, exits="own_tps")
+    assert g.outcome == "TP2 hit" and g.result == pytest.approx(0.5 * 4 + 0.5 * 16)  # in at 100: 104, then 116
+
+
+def test_own_tps_stop_the_rest_at_entry_after_their_tp1():
+    g = run(BUY_3TPS, [(100, 100.2, 99.5, 100), (100, 105, 100, 104.5), (104.5, 104.5, 99, 99.5)], style="limit", exits="own_tps")
+    assert g.outcome == "SL at entry after half" and g.result == pytest.approx(0.5 * 4)
+
+
+def test_own_tps_with_one_tp_close_everything_there():
+    one = GroupSignal(4, START, 1, 96.0, 100.0, 94.0, (104.0,))
+    g = run(one, [(100, 100.2, 99.5, 100), (100, 105, 100, 104.5)], style="limit", exits="own_tps")
+    assert g.outcome == "TP hit" and g.result == pytest.approx(4.0)
+
+
+def test_own_tps_without_any_tp_use_1x_and_2x_the_risk():
+    shapes = [(101, 101, 99, 99.5), (99.5, 99.6, 89.6, 91), (91, 95, 91, 94.5)]
+    fixed = run(BUY_OPEN, shapes, style="limit", depth=1.0, exits="fixed_r")
+    own = run(BUY_OPEN, shapes, style="limit", depth=1.0, exits="own_tps")
+    assert (own.outcome, own.result) == (fixed.outcome, fixed.result)
+
+
+def test_own_tps_at_the_market_skip_tps_the_price_has_passed():
+    # In at the market at 105.3, already past their TP1 (104): everything closes at their last TP
+    g = run(BUY_3TPS, [(105, 105.2, 104.9, 105), (105, 117, 105, 116.5)], style="market", exits="own_tps")
+    assert g.outcome == "TP hit" and g.result == pytest.approx(116 - 105.3)
+    # Past every TP: there's nothing left to aim for, so it isn't traded
+    g = run(BUY_3TPS, [(117, 117.2, 116.9, 117), (117, 118, 117, 117.5)], style="market", exits="own_tps")
+    assert g.filled is False and g.outcome == "already past their TPs"

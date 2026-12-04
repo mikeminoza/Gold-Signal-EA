@@ -8,7 +8,7 @@
 //|  the post at the latest. Only while the chart's Auto trade is ON.|
 //+------------------------------------------------------------------+
 #property copyright "mike"
-#property version   "1.11"
+#property version   "1.12"
 #property description "Trades the Telegram group's XAUUSD signals as the Gold Signals app reads them, with the setup it"
 #property description "sends: a limit at their first price for an hour, or at the market within 5 minutes of the post;"
 #property description "their SL; half at 1x the risk and the rest at 2x, or all at 1x; closed 24 hours after the post at"

@@ -18,8 +18,10 @@
 // by its key, GroupKey(group), the same as the app's copier.group_key.
 // The setup is the way the app's EA page replayed the group's old signals best (the app's easetup): the entry is
 // "limit" (a limit at their first price for an hour) or "market" (at the market, within MARKET_WITHIN_SECS of the
-// post); the exits are "half" (half closed and the SL moved to entry at 1x the risk, the rest at 2x) or "all1" (all
-// at 1x the risk). Each uses their SL and closes 24 hours after the post at the latest.
+// post); the exits are "half" (half closed and the SL moved to entry at 1x the risk, the rest at 2x), "all1" (all
+// at 1x the risk) or "group" (the group's own TPs: half closed and the SL moved to entry at their first TP, the rest
+// at their last TP; the user picks it on the EA's page). Each uses their SL and closes 24 hours after the post at the
+// latest. Under "group" each signal's line ends with their first and last TP (Feed.mqh).
 
 // The setup's market entry only this long after the post (the app's "late"): later, it would be another trade than
 // the one the app replayed
@@ -76,7 +78,7 @@ bool FeedHeadParse(string &f[], int n, FeedHead &h)
 // The setups this copier knows: the app's easetup.ENTRIES and EXITS
 bool GroupSetupKnown(string entry, string exits)
 {
-   return (entry == "limit" || entry == "market") && (exits == "half" || exits == "all1");
+   return (entry == "limit" || entry == "market") && (exits == "half" || exits == "all1" || exits == "group");
 }
 
 // The setup's words, as the app's EA page shows them (easetup.Setup.label): "at the market, all at 1x"
@@ -87,13 +89,18 @@ string SetupWords(string entry, string exits)
    else if(entry == "market") e = "at the market";
    if(exits == "half")        x = "half at 1x, rest at 2x";
    else if(exits == "all1")   x = "all at 1x";
+   else if(exits == "group")  x = "half at their TP1, rest at their last TP";
    return e + ", " + x;
 }
 
 // The levels of a trade in at `entry` with the SL `sl` (dir +1 buy, -1 sell), as the app's replay grades the exits:
 // "half" closes half at 1x the risk (`half`) and the rest at 2x (`tp`); "all1" closes all at 1x (`tp`), with no half
 // step (`half` 0). The risk is entry to SL. False when the SL isn't on the losing side or the exits aren't known.
-bool SetupLevels(int dir, double entry, double sl, string exits, double &half, double &tp)
+// "group" uses the signal's own TPs, `tp1` its first and `tpLast` its last (0: it has none), as the app's grader does
+// (exits "own_tps"): half at their first TP and the rest at their last. Only a TP beyond the entry counts: with one
+// left (a signal with one TP, or a market entry already past the first) all closes there, with no half step; with
+// none left it's false. A signal without a TP ("TP: open") gets "half"'s levels.
+bool SetupLevels(int dir, double entry, double sl, string exits, double &half, double &tp, double tp1 = 0, double tpLast = 0)
 {
    half = 0;
    tp = 0;
@@ -109,6 +116,21 @@ bool SetupLevels(int dir, double entry, double sl, string exits, double &half, d
    {
       tp = entry + dir * risk;
       return true;
+   }
+   if(exits == "group")
+   {
+      if(tp1 <= 0 && tpLast <= 0)
+      {
+         half = entry + dir * risk;
+         tp = entry + dir * 2 * risk;
+         return true;
+      }
+      bool first = tp1 > 0 && (tp1 - entry) * dir > 0;
+      bool last = tpLast > 0 && (tpLast - entry) * dir > 0;
+      if(first && last && (tpLast - tp1) * dir > 0) { half = tp1; tp = tpLast; return true; }
+      if(last)  { tp = tpLast; return true; }
+      if(first) { tp = tp1; return true; }
+      return false;   // the entry is at or past every TP of theirs
    }
    return false;
 }

@@ -35,7 +35,7 @@ def test_add_works_out_the_setup_and_saves_it(tmp_path):
     assert w.start("-1001", "Gold VIP Signals", db, adding=True) == {"ok": True}
     row = saved[0]
     assert (row["group"], row["name"], row["adding"], row["signals"]) == ("-1001", "Gold VIP Signals", True, 2)
-    assert row["setup"] == {"entry": "market", "exits": "half"} and [x["pips"] for x in row["ways"]] == [60, 40, 96, 96]
+    assert row["setup"] == {"entry": "market", "exits": "half"} and [x["pips"] for x in row["ways"]] == [60, 40, 96, 96, 60, 96]
     assert row["check"] is None and row["warning"] is None  # under 50 signals the group check can't tell
     assert w.progress() == {"group": "-1001", "running": False, "progress": None, "error": None}
 
@@ -55,7 +55,7 @@ def test_no_internet_still_works_out_the_setup_and_says_so(tmp_path):
     db, cache = group_db(tmp_path)
     saved = []
     worker(cache, saved, download=offline).start("-1001", "Gold VIP Signals", db, adding=False)
-    assert [x["pips"] for x in saved[0]["ways"]] == [60, 40, 96, 96]
+    assert [x["pips"] for x in saved[0]["ways"]] == [60, 40, 96, 96, 60, 96]
     assert saved[0]["warning"].startswith("Couldn't download 2 days of gold prices")
 
 

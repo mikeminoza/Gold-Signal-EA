@@ -1,4 +1,4 @@
-"""The EA page's "work out this group's setup": a group's old signals replayed four ways (easetup.py), plus the
+"""The EA page's "work out this group's setup": a group's old signals replayed six ways (easetup.py), plus the
 "system or a person?" check (groupcheck.py), in the background with progress like the Results screen.
 
 Adding a group, or updating its setup, starts a run. A finished run is handed to `save`; with too few signals nothing is
@@ -104,7 +104,7 @@ class SetupWorker(Worker):
             warning = (f"Couldn't download {missed} days of gold prices: check your internet connection, then Update "
                        "the setup. Signals on those days aren't counted.")
         saved = SavedPrices(cache)
-        self._say("Replaying the signals four ways…")
+        self._say("Replaying the signals six ways…")
         ways = compare(signals, lambda at: saved.around(at, DAYS_AFTER), today_ts)
         self._say("Checking whether it looks like a system or a person…")
         verdict = check(history[0], history[1], saved.day)

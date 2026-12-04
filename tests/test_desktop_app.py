@@ -1179,3 +1179,49 @@ def test_auto_trade_switch_works_for_the_zone_ea_too(tmp_path):
         (EA_STATUS.format(now=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")) + "app_choice=zone\r\napp_auto=\r\n").encode())
     assert b.state()["auto_trade"]["name"] == "GoldZoneSignals"
     assert b.set_auto_trade(True) == {"ok": True} and choice_values(tmp_path)["auto_ea"] == "zone"
+
+
+# --- a group's EA: picking the way it trades by hand (the group's own TPs are only ever picked this way) ---
+
+def _group_row(b, group="-1001"):
+    from datetime import UTC, datetime
+
+    from goldsignals import ealist
+
+    ealist.put_group(b._settings_conn, ealist.new_group_row(group, "Gold VIP", datetime.now(UTC)))
+
+
+def test_a_way_picked_by_hand_is_saved_and_survives_update_the_setup(tmp_path):
+    from goldsignals import ealist
+
+    b, _ = bridge(tmp_path)
+    _group_row(b)
+    assert b.set_ea_way("-1001", "limit", "group") == {"ok": True}
+    row = ealist.find(b._settings_conn, "-1001")
+    assert row["setup"] == {"entry": "limit", "exits": "group"} and row["picked"] is True
+    shown = next(r for r in b.state()["eas"]["rows"] if r["kind"] == "group")
+    assert shown["label"] == "at their price, half at their TP1, rest at their last TP" and shown["picked"] is True
+
+    # Update the setup works the comparison out again; the way you picked stays
+    b._save_setup({"group": "-1001", "name": "Gold VIP", "adding": False, "setup": {"entry": "market", "exits": "half"},
+                   "ways": [{"entry": "limit", "exits": "half", "pips": 1}], "signals": 48, "check": None,
+                   "worked_at": "2026-12-04T05:00:00+00:00", "warning": None})
+    row = ealist.find(b._settings_conn, "-1001")
+    assert row["setup"] == {"entry": "limit", "exits": "group"} and row["signals"] == 48 and row["ways"]
+
+
+def test_a_setup_nobody_picked_follows_update_the_setup(tmp_path):
+    from goldsignals import ealist
+
+    b, _ = bridge(tmp_path)
+    _group_row(b)
+    b._save_setup({"group": "-1001", "name": "Gold VIP", "adding": False, "setup": {"entry": "market", "exits": "half"},
+                   "ways": [], "signals": 48, "check": None, "worked_at": "2026-12-04T05:00:00+00:00", "warning": None})
+    assert ealist.find(b._settings_conn, "-1001")["setup"] == {"entry": "market", "exits": "half"}
+
+
+def test_picking_a_way_refuses_what_it_doesnt_know(tmp_path):
+    b, _ = bridge(tmp_path)
+    _group_row(b)
+    assert b.set_ea_way("-1001", "limit", "thirds")["ok"] is False
+    assert b.set_ea_way("-9999", "limit", "group") == {"ok": False, "error": "That group's EA isn't on the list any more."}

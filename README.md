@@ -354,8 +354,9 @@ updates the copier too.
 nothing on its own. An EA built from prices can't copy the group: the GoldZoneSignals EA above tried and matched its
 calls only by chance. So the copier takes the signals straight from the app.
 
-It trades them **the setup of the group's EA in use** (one of the four ways above, from the EA page), not with the
-group's own exits. Every group's EA starts with today's way:
+It trades them **the setup of the group's EA in use** (one of the ways on that EA's page). The app picks the best of
+four ways whose exits are by the risk, not the group's own; you can pick the group's own TPs yourself (below). Every
+group's EA starts with today's way:
 - **Entry:** a limit at the first price of the range (the top of a buy range, the bottom of a sell range). If the
   price is already there or better, it fills at the market. If the price is already past the SL, the signal is
   skipped.
@@ -370,6 +371,19 @@ group's own exits. Every group's EA starts with today's way:
 The other ways change the entry or the exits. **At the market:** it enters at the market price when it reads the
 signal, only **within 5 minutes of the post** (later, or past the SL, the signal is skipped), and the risk is from that
 price to the SL. **All at 1x:** no half step; the TP is at 1× the risk.
+
+**The group's own TPs** (picked by hand): on a group's EA page (**Details**), the table compares every way on the
+group's old signals, and **Use this way** on a row makes that EA trade it. The two rows with the group's own TPs are
+never picked by the app itself. A way you picked stays when you click **Update the setup**. With the group's own TPs:
+- **At their first TP** it closes half and moves the SL to entry; **the rest closes at their last TP** (TP3 of three).
+  The TPs in between aren't used.
+- **A lot too small to split** (0.01) closes all at their first TP.
+- **One TP only:** everything closes there. **No TP** ("TP: open"): 1× and 2× the risk, as today's way.
+- **At the market, already past a TP:** only the TPs still ahead count; past them all, the signal is skipped.
+- **Their TP edited before the fill:** the waiting limit is placed again with the new levels.
+- The group's messages are still ignored, and the SL, the hour to fill and the 24 hours are the same.
+- It needs GoldGroupCopier 1.12: **Update in MT5** if its row offers it. An older copier places nothing and says to
+  update.
 
 On the group's May–Nov 2026 signals, months these exits weren't picked from, today's way won 55% for +2,365 pips. The
 group's own exits lost 648 pips on the same signals. Past results don't promise future ones.

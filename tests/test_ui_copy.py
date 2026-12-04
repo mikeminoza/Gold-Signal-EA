@@ -86,7 +86,7 @@ def test_the_ea_page_says_what_the_design_says():
     for text in ("Only the EA in use trades, and only while its Auto trade is ON too: the switch above, or the button on its "
                  "chart in MT5 (they are the same switch).",
                  "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.",
-                 "the best of four ways on the same past signals, so expect less", "Switch back", "Use none",
+                 "the best of the first four ways on the same past signals, so expect less", "Switch back", "Use none",
                  "Add GoldZoneSignals", "Add an EA for ", "Update the setup", "Copies its signals: ",
                  "Zone strategy, not from a group"):
         assert text in js, text
@@ -155,3 +155,16 @@ def test_the_ea_page_has_the_auto_trade_switch_and_confirms_a_live_account():
         assert f'case "{action}"' in js, action
     assert "api.set_auto_trade(on, account || null)" in js and "eas.confirm.account" in js
     assert "set_auto_trade:" in fake and "auto_trade: autoTrade()" in fake
+
+
+def test_a_groups_ea_page_lets_you_pick_the_way_including_the_groups_own_tps():
+    js, fake = read("app.js"), read("fake-api.js")
+    start = js.index("function renderEaGroup(")
+    page = js[start:js.index("\n}\n", start)]
+    assert 'data-action="ea-way"' in page and ">Use this way</button>" in page
+    for text in ("The ways with the group's own TPs are only used when you pick one.",
+                 "a signal without a TP gets 1x and 2x the risk", "a lot too small to split closes all at their TP1",
+                 "You picked this way: Update the setup compares them again and keeps it."):
+        assert text in page, text
+    assert "the group's own TPs: half at their TP1 with the SL moved to entry, the rest at their last TP" in js
+    assert 'case "ea-way"' in js and "api.set_ea_way(group, entry, exits)" in js and "set_ea_way:" in fake

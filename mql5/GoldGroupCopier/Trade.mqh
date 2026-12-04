@@ -108,6 +108,9 @@ struct CopyPlan
    double risk;    // first to SL, $
    double half;    // where half is closed: first + 1x the risk ("half"), or InpHalfAtR x under format 1 (0 = no half step)
    double tp;      // the TP: first + 2x the risk ("half"), 1x ("all1"), or InpTargetR x under format 1
+   double tp1;     // the group's own first and last TP (0: none), which the "group" exits use: `half` is then their
+   double tpLast;  // first TP and `tp` their last
+   bool   own;     // `half` and `tp` are the group's own TPs
 };
 
 // What this chart remembers about each EA trade during this session
@@ -843,14 +846,17 @@ bool AutoPlanLevels(int dir, CopyPlan &p, string &why)
    {
       p.half = InpHalfAtR > 0 ? AutoNormPrice(p.first + dir * p.risk * InpHalfAtR) : 0;
       p.tp = AutoNormPrice(p.first + dir * p.risk * InpTargetR);
+      p.own = false;
       return true;
    }
    double half, tp;
-   if(!SetupLevels(dir, p.first, p.sl, g_feedHead.exits, half, tp))
+   if(!SetupLevels(dir, p.first, p.sl, g_feedHead.exits, half, tp, p.tp1, p.tpLast))
    {
-      why = "Gold Signals sent a setup this copier doesn't know: update the copier";
+      why = GroupSetupKnown(g_feedHead.entry, g_feedHead.exits) ? "the price was already past the group's TPs"
+                                                               : "Gold Signals sent a setup this copier doesn't know: update the copier";
       return false;
    }
+   p.own = g_feedHead.exits == "group" && (p.tp1 > 0 || p.tpLast > 0);
    p.half = half > 0 ? AutoNormPrice(half) : 0;   // 0: no half step ("all1")
    p.tp = AutoNormPrice(tp);
    return true;
@@ -861,6 +867,9 @@ bool AutoPlanLevels(int dir, CopyPlan &p, string &why)
 bool AutoPlan(const FeedSignal &s, CopyPlan &p, string &why)
 {
    if(s.dir == 0) { why = "it isn't a buy or a sell"; return false; }
+   p.tp1 = s.tp1 > 0 ? AutoNormPrice(s.tp1) : 0;
+   p.tpLast = s.tpLast > 0 ? AutoNormPrice(s.tpLast) : 0;
+   p.own = false;
    p.first = AutoNormPrice(s.dir > 0 ? MathMax(s.lo, s.hi) : MathMin(s.lo, s.hi));
    p.sl = AutoNormPrice(s.sl);
    p.risk = (p.first - p.sl) * s.dir;
@@ -880,6 +889,20 @@ bool AutoPlanAt(int dir, double price, CopyPlan &p, string &why)
    p.risk = (p.first - p.sl) * dir;
    if(p.first <= 0 || p.risk <= 0) { why = "the price was already past the SL"; return false; }
    return AutoPlanLevels(dir, p, why);
+}
+
+// The group's own TPs with a lot too small to close half of (as AutoHalfStep splits it: two parts of at least the
+// minimum lot): there's no half step, and all of it closes at their first TP.
+void AutoOwnWhole(CopyPlan &p, double lots)
+{
+   if(!p.own || p.half <= 0 || lots <= 0) return;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(step <= 0) step = minLot;
+   double part = step > 0 ? MathFloor(lots / 2 / step + 1e-9) * step : 0;
+   if(part >= minLot - 1e-9 && lots - part >= minLot - 1e-9) return;
+   p.tp = p.half;
+   p.half = 0;
 }
 
 // The lot for a signal: InpRiskPct of the balance lost from the limit to the SL, worked out with the symbol's own
@@ -1004,6 +1027,7 @@ bool AutoRememberFound(const FeedSignal &s, datetime untilUtc)
       break;
    }
    if(lots <= 0 && OrderSelect(found)) lots = OrderGetDouble(ORDER_VOLUME_CURRENT);   // still an order
+   AutoOwnWhole(p, lots);
    AutoRemember(s, p, found, untilUtc);
    string side = s.dir > 0 ? "BUY" : "SELL";
    RecordAdd(s.id, "placed", found, lots, fill > 0 ? fill : p.first,
@@ -1116,6 +1140,7 @@ int AutoPlace(const FeedSignal &s, string &why, int &retry)
    // 7. The lot
    double lots = AutoLot(dir, p.first, p.sl, why);
    if(lots <= 0) return PLACE_WAIT;
+   AutoOwnWhole(p, lots);
    // 8. Not placed already: by another chart a moment ago, or before MT5 stopped
    ulong found = AutoFindByTag(s);
    if(found > 0)

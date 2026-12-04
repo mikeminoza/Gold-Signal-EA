@@ -77,7 +77,9 @@
   // use is a group's, so the copier is chosen.
   const readGroup = view === "eas-paused" ? { group: "-1002", name: "XAUUSD Free Group" } : { group: "-1001", name: "Gold VIP Signals" };
   const WAYS = [["limit", "half", "at their price, half at 1x, rest at 2x", 351, 190, 1457], ["limit", "all1", "at their price, all at 1x", 351, 201, 1190],
-    ["market", "half", "at the market, half at 1x, rest at 2x", 398, 205, 980], ["market", "all1", "at the market, all at 1x", 398, 214, 730]]
+    ["market", "half", "at the market, half at 1x, rest at 2x", 398, 205, 980], ["market", "all1", "at the market, all at 1x", 398, 214, 730],
+    ["limit", "group", "at their price, half at their TP1, rest at their last TP", 351, 232, 610],
+    ["market", "group", "at the market, half at their TP1, rest at their last TP", 398, 249, 420]]
     .map(([entry, exits, label, traded, won, pipsTotal]) => ({ entry, exits, label, signals: 427, traded, won, win_rate: Math.round(100 * won / traded), pips: pipsTotal }));
   const groupRow = (group, name, ways) => ({ kind: "group", group, name, setup: { entry: "limit", exits: "half" },
     label: WAYS[0].label, ways, signals: ways ? 427 : null, check: ways ? { verdict: "person", score: 2, checked: 8 } : null,
@@ -381,8 +383,15 @@
       update_in_mt5: (kind) => later({ ok: true, error: null, fetch: { pulled: true, note: "Got the newest version from GitHub.", app_changed: false },
         results: [{ folder: eaFolder, ok: true, error: "", skipped: false }] }, 1200)
         .then((r) => { Object.assign(kind === "zone" ? zone_ea : copier, { installed: true, install_state: "current" }); return r; }),
+      set_ea_way: (group, entry, exits) => later(null, 400).then(() => {
+        const r = easRows.find((x) => x.group === String(group));
+        const w = WAYS.find((x) => x.entry === entry && x.exits === exits);
+        if (!r || !w) return { ok: false, error: "That group's EA isn't on the list any more." };
+        Object.assign(r, { setup: { entry, exits }, label: w.label, picked: true });
+        return { ok: true };
+      }),
       update_ea_setup: (group) => {
-        easWork = { group, running: true, progress: "Grading the four ways on the group's old signals", error: null };
+        easWork = { group, running: true, progress: "Grading the six ways on the group's old signals", error: null };
         setTimeout(() => { const r = easRows.find((x) => x.group === group); if (r) Object.assign(r, groupRow(group, r.name, WAYS)); easWork = { group: null, running: false, progress: null, error: null }; }, 2500);
         return ok({ error: null });
       },

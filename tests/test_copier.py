@@ -292,7 +292,7 @@ def test_the_copier_trades_the_setup_the_app_sends():
         assert f'"{entry_words}' in groups and f'{exits_words}"' in groups
     assert "SetupLevels(" in trade and "MarketTooLate(" in trade
     assert "Gold Signals: the EA page" in panel and "Settings > Which EA trades" not in panel
-    assert '#property version   "1.11"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
+    assert '#property version   "1.12"' in (MQL / "GoldGroupCopier.mq5").read_text(encoding="utf-8")
 
 
 def test_a_market_entry_whose_reply_was_lost_is_found_before_it_is_called_too_late():  # final review I1
@@ -329,3 +329,49 @@ def test_the_copier_checks_use_the_apps_group_keys():
     pairs = re.findall(r'GroupKey\("([^"]*)"\) == "([0-9A-F]{8})"', checks)
     assert ("-1002681139854", "772C642C") in pairs and ("-1001", "23DBAFD6") in pairs
     assert all(group_key(g) == k for g, k in pairs)
+
+
+# --- the group's own TPs: sent with each signal only when the EA in use trades them ----------------------
+
+def test_the_groups_tps_are_sent_only_for_a_setup_that_uses_them():
+    from goldsignals.easetup import Setup
+
+    plain = FeedRow(812, NOW, "buy", 4180.0, 4185.0, 4175.0, "ok")
+    row = FeedRow(812, NOW, "buy", 4180.0, 4185.0, 4175.0, "ok", (4190.0, 4200.0, 4215.0))
+    one, none = FeedRow(813, NOW, "sell", 4180.0, 4180.0, 4190.0, "ok", (4170.0,)), FeedRow(814, NOW, "sell", 4180.0, 4180.0, 4190.0, "ok")
+    assert row.rev == plain.rev  # any other setup: the file is as it always was, TPs or not
+    assert render_feed([row], NOW, FeedHead(G, G, TODAY)) == render_feed([plain], NOW, FeedHead(G, G, TODAY))
+
+    text = render_feed([row, one, none], NOW, FeedHead(G, G, Setup("limit", "group")))
+    lines = text.split("\r\n")
+    assert lines[0] == "feed,2,2026-12-03 09:45:00,-1002681139854,-1002681139854,limit,group"
+    assert lines[1] == "id,rev,posted_utc,direction,entry_low,entry_high,sl,state,tp1,tp_last"
+    assert lines[2] == f"812,{row.rev_with_tps},2026-12-03 09:45:00,buy,4180.00,4185.00,4175.00,ok,4190.00,4215.00"
+    assert lines[3].endswith(",ok,4170.00,4170.00") and lines[4].endswith(",ok,0.00,0.00")
+    # Their TP edited before the fill: the copier must place it again with the new levels
+    assert row.rev_with_tps != plain.rev
+    assert FeedRow(812, NOW, "buy", 4180.0, 4185.0, 4175.0, "ok", (4190.0, 4200.0, 4216.0)).rev_with_tps != row.rev_with_tps
+    assert FeedRow(812, NOW, "buy", 4180.0, 4185.0, 4175.0, "ok", (4190.0, 4201.0, 4215.0)).rev_with_tps == row.rev_with_tps
+
+
+def test_feed_rows_carry_the_signals_tps(conn):
+    from goldsignals.models import Direction, Signal
+
+    post(conn, 1, 40, Signal(Direction.BUY, 4180.0, 4180.0, 4080.0, (4185.0, 4200.0, 4212.5)))
+    assert feed_rows(conn, None)[0].tps == (4185.0, 4200.0, 4212.5)
+
+
+def test_the_copier_knows_the_groups_own_tps_as_the_app_sends_and_grades_them():
+    """The EA side, pinned: the "group" exits are a known setup, their levels come from the signal's own first and
+    last TP (the two fields the app adds to each line), and a lot too small to split closes all at their TP1."""
+    groups = (MQL / "GoldGroupCopier" / "Groups.mqh").read_text(encoding="utf-8")
+    feed = (MQL / "GoldGroupCopier" / "Feed.mqh").read_text(encoding="utf-8")
+    trade = (MQL / "GoldGroupCopier" / "Trade.mqh").read_text(encoding="utf-8")
+    checks = (MQL / "GoldGroupCopierChecks.mq5").read_text(encoding="utf-8")
+    assert '(exits == "half" || exits == "all1" || exits == "group")' in groups
+    assert "if(first && last && (tpLast - tp1) * dir > 0) { half = tp1; tp = tpLast; return true; }" in groups
+    assert 'x = "half at their TP1, rest at their last TP"' in groups
+    assert "rows[k].tp1 = n > 9 ? StringToDouble(f[8]) : 0;" in feed and "rows[k].tpLast = n > 9 ? StringToDouble(f[9]) : 0;" in feed
+    assert "SetupLevels(dir, p.first, p.sl, g_feedHead.exits, half, tp, p.tp1, p.tpLast)" in trade
+    assert trade.count("AutoOwnWhole(p, lots);") == 2 and "the price was already past the group's TPs" in trade
+    assert 'SetupLevels(+1, 100.0, 94.0, "group", half, tp, 104.0, 116.0) && half == 104.0 && tp == 116.0' in checks

@@ -871,7 +871,8 @@ const eas = { armed: null, busy: false, note: "", bad: false, group: null, lastK
 const EAS_NOTES = "Only the EA in use trades, and only while its Auto trade is ON too: the switch above, or the button on its chart in MT5 (they are the same switch). " +
   "Switching an EA off deletes its waiting limits; its open trades are still managed to the end.";
 const EA_ENTRY_WORDS = { limit: "a limit at their first price for an hour", market: "at the market when posted" };
-const EA_EXIT_WORDS = { half: "half at 1x the risk with the SL moved to entry, the rest at 2x", all1: "all at 1x the risk" };
+const EA_EXIT_WORDS = { half: "half at 1x the risk with the SL moved to entry, the rest at 2x", all1: "all at 1x the risk",
+  group: "the group's own TPs: half at their TP1 with the SL moved to entry, the rest at their last TP" };
 const EA_CHECK_WORDS = { system: "a system", person: "a person", mixed: "mixed" };
 const easData = () => (S && S.eas) || { rows: [], in_use: { kind: "none" }, read: null, add: { zone: false, group: null }, work: {}, mode: "live" };
 const easKey = (r) => String(r.key);
@@ -894,7 +895,7 @@ function easSecondLine(r) {
   // The setup run's warning (how many days of gold prices it couldn't download), as the details page says it
   const warn = r.warning ? ` · <span class="bad">⚠ ${esc(r.warning)}</span>` : "";
   const w = easWayInUse(r);
-  if (!w) return `Today's setup, not compared yet: open it and click Update the setup to compare the four ways.${warn}`;
+  if (!w) return `Today's setup, not compared yet: open it and click Update the setup to compare the ways.${warn}`;
   const check = easCheckText(r.check);
   return `From ${w.signals} old signals: ${signedNum(w.pips)} pips · ${plural(w.traded, "trade")} · ${w.win_rate == null ? "—" : `${w.win_rate}%`} won` +
     `${check ? ` · ${check}` : ""}${warn}`;
@@ -1028,12 +1029,16 @@ function renderEaGroup(force = false) {
   const scrollTop = box ? box.scrollTop : 0;
   const inUse = easWayInUse(r);
   const ways = (r.ways || []).length
-    ? `<table class="res-table num"><thead><tr><th>Entry</th><th>Exits</th><th>Trades</th><th>Won</th><th>Pips</th></tr></thead><tbody>
+    ? `<table class="res-table num"><thead><tr><th>Entry</th><th>Exits</th><th>Trades</th><th>Won</th><th>Pips</th><th></th></tr></thead><tbody>
       ${r.ways.map((w) => `<tr><td>${EA_ENTRY_WORDS[w.entry] || esc(w.entry)}${w === inUse ? ' <span class="pill grey">IN USE</span>' : ""}</td>
         <td>${EA_EXIT_WORDS[w.exits] || esc(w.exits)}</td><td>${w.traded}</td><td>${w.win_rate == null ? "—" : `${w.win_rate}%`}</td>
-        <td class="${plTone(w.pips)}">${signedNum(w.pips)}</td></tr>`).join("")}</tbody></table>
-      <p class="hint">These are the best of four ways on the same past signals, so expect less from it.</p>`
-    : `<p class="hint">Today's setup, not compared yet: click Update the setup to compare the four ways.</p>`;
+        <td class="${plTone(w.pips)}">${signedNum(w.pips)}</td>
+        <td>${w === inUse ? "" : `<button class="btn" data-action="ea-way" data-group="${esc(r.group)}" data-entry="${esc(w.entry)}" data-exits="${esc(w.exits)}" ${eas.busy ? "disabled" : ""}>Use this way</button>`}</td></tr>`).join("")}</tbody></table>
+      <p class="hint">${r.picked ? "You picked this way: Update the setup compares them again and keeps it." : "The app picked the best of the first four ways on the same past signals, so expect less from it."}
+        The ways with the group's own TPs are only used when you pick one. With them, a signal without a TP gets 1x and 2x the risk,
+        and a lot too small to split closes all at their TP1.</p>
+      ${(r.ways || []).some((w) => w.exits === "group") ? "" : "<p class=\"hint\">Click Update the setup to also compare the group's own TPs.</p>"}`
+    : `<p class="hint">Today's setup, not compared yet: click Update the setup to compare the ways.</p>`;
   const check = r.check && r.check.verdict
     ? `<p class="hint">The group's strategy, checked: ${EA_CHECK_WORDS[r.check.verdict] || esc(r.check.verdict)} (${r.check.score} of ${r.check.checked} signs of a system).</p>` : "";
   const w = d.work || {};
@@ -1146,6 +1151,13 @@ async function easAdd(kind) {
   easShow(r.ok ? (kind === "group" ? "Working out its setup from the group's old signals: this takes a few minutes. The EA appears in the list when it's done." : "") : r.error, !r.ok);
 }
 
+// Use this way: the group's EA trades the row's entry and exits from now on (Update the setup keeps it)
+async function easWay(group, entry, exits) {
+  const r = await easDo(() => api.set_ea_way(group, entry, exits), "That way couldn't be used.");
+  if (!r) return;
+  easShow(r.ok ? "The copier gets this way with its next signals, within a few seconds. A trade already open keeps its own levels." : r.error, !r.ok);
+}
+
 async function easUpdateSetup(group) {
   const r = await easDo(() => api.update_ea_setup(group), "The setup couldn't be updated.");
   if (!r) return;
@@ -1162,6 +1174,7 @@ async function easClick(t) {
     case "ea-remove": return easRemove(d.kind, d.group);
     case "ea-add": return easAdd(d.kind);
     case "ea-update-setup": return easUpdateSetup(d.group);
+    case "ea-way": return easWay(d.group, d.entry, d.exits);
     case "ea-update-mt5": return easUpdateInMt5(d.kind);
     case "ea-details":
       if (d.kind === "zone") return openEa();

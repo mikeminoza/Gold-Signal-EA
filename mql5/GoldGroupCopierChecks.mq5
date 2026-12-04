@@ -87,6 +87,15 @@ void OnStart()
    Check(SetupLevels(-1, 100.0, 104.0, "half", half, tp) && half == 96.0 && tp == 92.0, "a sell's half: half at 96, the rest at 92");
    Check(!SetupLevels(+1, 100.0, 101.0, "half", half, tp), "a buy's SL above its entry has no levels");
    Check(!SetupLevels(+1, 100.0, 96.0, "third", half, tp), "exits this copier doesn't know have no levels");
+   // "group": the group's own TPs, as the app's grader's "own_tps"
+   Check(GroupSetupKnown("limit", "group") && GroupSetupKnown("market", "group"), "group: a setup this copier knows");
+   Check(SetupLevels(+1, 100.0, 94.0, "group", half, tp, 104.0, 116.0) && half == 104.0 && tp == 116.0, "group: half at their TP1, the rest at their last TP");
+   Check(SetupLevels(-1, 100.0, 106.0, "group", half, tp, 96.0, 84.0) && half == 96.0 && tp == 84.0, "a sell's group: half at 96, the rest at 84");
+   Check(SetupLevels(+1, 100.0, 94.0, "group", half, tp, 104.0, 104.0) && half == 0 && tp == 104.0, "group, one TP: all there, no half step");
+   Check(SetupLevels(+1, 105.3, 94.0, "group", half, tp, 104.0, 116.0) && half == 0 && tp == 116.0, "group, in past their TP1: all at their last TP");
+   Check(!SetupLevels(+1, 117.0, 94.0, "group", half, tp, 104.0, 116.0), "group, in past every TP: no levels");
+   Check(SetupLevels(+1, 100.0, 96.0, "group", half, tp) && half == 104.0 && tp == 108.0, "group, a signal without a TP: half's levels");
+   Check(SetupWords("limit", "group") == "at their price, half at their TP1, rest at their last TP", "group: the app's words");
 
    // MarketTooLate: at the market only within 5 minutes of the post
    Check(!MarketTooLate(t, t + 300), "read 5 min after the post: at the market");
