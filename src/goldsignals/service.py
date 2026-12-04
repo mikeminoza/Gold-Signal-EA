@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,8 @@ from goldsignals.config import Settings
 from goldsignals.db import get_setting
 from goldsignals.pipeline import Pipeline
 from goldsignals.supervisor import sweep_forever
+
+log = logging.getLogger(__name__)
 
 SWEEP_SECONDS = 180  # how often to re-check for missed messages, retry undelivered alerts and ask Gemini again
 
@@ -99,6 +102,10 @@ async def read_group(
     finally:
         await pipeline.end_catch_up()
     await pipeline.retry()  # undelivered alerts, then messages waiting for Gemini
+    try:
+        await pipeline.learn_format()  # a group with a layout no rule knows: learn it from a few Gemini readings
+    except Exception:
+        log.exception("learning the group's layout failed")
     if on_caught_up is not None:
         await on_caught_up(caught_up)
     sweeper = asyncio.create_task(sweep_forever(catch_up, pipeline.retry, every=SWEEP_SECONDS))

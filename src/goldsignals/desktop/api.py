@@ -50,6 +50,7 @@ from goldsignals.db import (
     version_count,
 )
 from goldsignals.eadata import export_ea_csv
+from goldsignals import learned
 from goldsignals.entry import entry_check
 from goldsignals.gemini import KEY_PAGE, NOT_SET_UP, AiUnavailable, GeminiReader, reading_from_answer, to_answer
 from goldsignals.link import link_followup
@@ -292,6 +293,11 @@ class DesktopApi:
         """Store a new reading of a message's current version, as the pipeline would have."""
         save_parse(self.conn, message_id, version, reading, source)
         unqueue_ai(self.conn, message_id)
+        if isinstance(reading, Signal):  # Gemini's or your own reading: this group's layout may be learned from it
+            try:
+                learned.after_reading(self.conn, self.now())
+            except Exception:
+                log.exception("learning the group's layout failed")
         if isinstance(reading, FollowUp):
             msg = stored_message(self.conn, message_id)
             if msg is not None:

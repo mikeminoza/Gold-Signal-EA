@@ -302,6 +302,26 @@ file), then `.venv\Scripts\python -m goldsignals ea-compare` gives the same repo
 the broker's time zone, so the `InpTesterGMT` input (2 by default, plus 1 hour in US summer time) must match your
 broker, or the 12:00–15:30 UTC window is shifted.
 
+## Another group, another layout: the app learns it
+
+Every group writes its signals its own way. The app reads a message in three steps: its built-in **rules** (two
+common layouts), then **the layouts it learned for this group**, then **Gemini**.
+- **Learning a layout.** A layout is a message with its prices and its buy/sell word blanked out. Once Gemini (or
+  you, on the Messages page) has read **three messages with the same layout** the same way, the app keeps it as a
+  template: which blank is the entry, the SL and each TP. From then on a message with that layout is read at once,
+  without Gemini. A template is only kept when it gives back exactly the reading of every message it was learned
+  from, and every signal it reads still has to pass the same checks (an SL on the right side, prices near each other).
+- **A new group's history.** When you pick a group whose layout no rule knows, its old messages can't be read at
+  first. After the history is downloaded, the app asks Gemini about three messages of each of the group's two
+  commonest unread layouts (ones that say buy or sell and carry prices), learns from them, and reads the rest of
+  the history with what it learned. That's what fills Results and lets you add the group's EA. A layout Gemini
+  can't read is asked about once.
+- **What it doesn't learn:** the group's updates ("TP hit", "close") use the built-in rules or Gemini; a layout that
+  changes its wording from message to message fits no template and keeps going to Gemini; a group that never
+  writes "buy" or "sell" (only "long" or "short") is read by Gemini only. It needs your Gemini key to learn.
+- Anything nobody could read still waits on the **Messages** page, where you can type the reading in yourself:
+  three of those teach the layout too.
+
 ## Ask: questions about the group and gold's price
 
 The **Ask** button at the bottom of the main screen opens a chat box. Type a question in plain words, such as "How

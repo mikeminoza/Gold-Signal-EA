@@ -213,3 +213,10 @@ def test_the_ask_page_says_what_it_answers_from_and_what_it_wont_do():
     for text in ("## Ask: questions about the group and gold's price", "**can't know where price will go, and won't tell you to buy or sell**",
                  "**The win rate is the replay's,**", "It changes nothing in the app and never trades."):
         assert text in readme, text
+
+
+def test_the_readme_says_how_another_groups_layout_is_learned():
+    readme = (UI.parents[3] / "README.md").read_text(encoding="utf-8")
+    for text in ("## Another group, another layout: the app learns it", "**three messages with the same layout**",
+                 "A layout Gemini\n  can't read is asked about once.", "It needs your Gemini key to learn."):
+        assert text in readme, text

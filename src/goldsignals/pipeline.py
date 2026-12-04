@@ -55,6 +55,7 @@ from goldsignals.db import (
 from goldsignals.gemini import NOT_SET_UP, AiUnavailable, GeminiReader
 from goldsignals.link import link_followup
 from goldsignals.models import FollowUp, ParseResult, RawMessage, Signal, Unreadable
+from goldsignals import learned
 from goldsignals.reader import parse_message
 from goldsignals.risk import LotResult, lot_size
 
@@ -120,10 +121,14 @@ class Pipeline:
     # --- reading ---------------------------------------------------------------------------
 
     async def _read(self, msg: RawMessage, version: int, warn: bool = True) -> tuple[ParseResult, str]:
-        """The rules first, then Gemini for a recent message they can't read. Returns (reading, who read it)."""
+        """The rules first, then this group's learned layouts, then Gemini for a recent message neither can read.
+        Returns (reading, who read it)."""
         result = parse_message(msg.text)
         if not isinstance(result, Unreadable):
             return result, "rules"
+        fitted = learned.read(msg.text, learned.load(self.conn))
+        if isinstance(fitted, Signal):
+            return fitted, "rules"
         if self.now() - (msg.edit_date or msg.date) > timedelta(hours=self.settings.catchup_alert_hours):
             return result, "rules"  # old history (the first download): Gemini can read it from Messages if needed
         answer = await self._ask_ai(msg, version, warn)
@@ -153,7 +158,41 @@ class Pipeline:
             read += 1
         if read:
             log.info("read %d stored messages again with the current rules", read)
-        return read
+        return read + learned.apply_to_history(self.conn)
+
+    async def learn_format(self) -> int:
+        """Adapt to a group whose layout no rule knows: ask Gemini about a few stored messages of its commonest
+        unread layouts (ones that say buy or sell and carry prices), learn a template from its readings, and read
+        the rest of the history with it. A layout is asked about once. Returns how many stored messages that read."""
+        if self.ai is None or not self.ai.configured():
+            return 0
+        for mids in learned.layouts_to_ask(self.conn):
+            skel = None
+            for mid in mids:
+                msg = stored_message(self.conn, mid)
+                if msg is None:
+                    continue
+                skel = learned.skeleton(msg.text)[0]
+                try:
+                    reply = current_text(self.conn, msg.reply_to) if msg.reply_to else None
+                    result = await self.ai.read(msg.text, reply, example_readings(self.conn))
+                except AiUnavailable as e:
+                    log.info("learning this group's layout waits for Gemini: %s", e)
+                    return learned.apply_to_history(self.conn)
+                save_parse(self.conn, mid, current_version(self.conn, mid), result, "ai")
+            learned.relearn(self.conn, self.now())
+            if skel is not None and skel not in learned.load(self.conn):
+                learned.mark_failed(self.conn, skel, self.now())  # Gemini's readings made no template: not asked again
+        return learned.apply_to_history(self.conn)
+
+    def _learn_from(self, result: ParseResult) -> None:
+        """Gemini just read a signal: see whether this group's layout can be learned from it. Never raises."""
+        if not isinstance(result, Signal):
+            return
+        try:
+            learned.after_reading(self.conn, self.now())
+        except Exception:
+            log.exception("learning the group's layout failed")
 
     async def _ask_ai(self, msg: RawMessage, version: int, warn: bool = True) -> ParseResult | None:
         """Gemini's reading, or None when it can't answer now: the message then waits in ai_queue."""
@@ -193,6 +232,7 @@ class Pipeline:
             if result is None:
                 break
             save_parse(self.conn, mid, version, result, "ai")
+            self._learn_from(result)
             if version == 0:
                 await self._after_new(msg, result)
             else:
@@ -294,6 +334,8 @@ class Pipeline:
             return None
         result, source = await self._read(msg, 0, warn=alert)
         save_parse(self.conn, msg.id, 0, result, source)
+        if source == "ai":
+            self._learn_from(result)
         await self._after_new(msg, result, alert)
         return result
 
@@ -320,6 +362,8 @@ class Pipeline:
         unqueue_ai(self.conn, msg.id)  # the edit replaces whatever was waiting; it's read (and queued) by itself
         new, source = await self._read(msg, version)
         save_parse(self.conn, msg.id, version, new, source)
+        if source == "ai":
+            self._learn_from(new)
         await self._after_edit(msg, version, old, new)
 
     async def _after_edit(self, msg: RawMessage, version: int, old: ParseResult | None, new: ParseResult,
