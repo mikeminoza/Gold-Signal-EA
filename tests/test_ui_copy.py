@@ -187,3 +187,9 @@ def test_the_ea_page_has_the_apps_own_auto_trade_switch_and_confirms_a_live_acco
     for text in ("**Auto trade the signals (no EA):**", "while this app and MT5 are both open", "at most 3 orders a day",
                  "It doesn't close half or", "click **Use none** first"):
         assert text in readme, text
+
+
+def test_the_risk_warning_only_shows_on_a_signal_you_could_still_take():
+    js = read("app.js")
+    assert 'const fresh = d.status === "open" && !d.not_taken && !(late && d.market);' in js
+    assert "${lot && !lot.fits && fresh ? `<div class=\"warn\">⚠ Even" in js

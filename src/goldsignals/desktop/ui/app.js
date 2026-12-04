@@ -169,6 +169,8 @@ function detailHtml(d) {
   const firstTp = d.tps.length ? d.tps[0] : null;
   const moreTps = d.tps.slice(1).map((tp, i) => copyButton(`tp${i + 1}`, price(tp), price(tp))).join("");
   const late = d.status === "open" && !d.not_taken && (Date.now() - new Date(d.posted_at).getTime()) / 60000 > (S.settings.late_after_minutes ?? 5);
+  // The risk warning is for a trade you could still take: not for a signal that ended, or a "now" signal too old to enter
+  const fresh = d.status === "open" && !d.not_taken && !(late && d.market);
   return `
     <div class="dhead"><span class="pill ${d.direction}" style="font-size:12px;padding:3px 10px">${d.direction.toUpperCase()} · XAUUSD</span>
       ${late ? `<span class="pill grey">LATE · ${ago(d.posted_at)}</span>` : ""}
@@ -192,7 +194,7 @@ function detailHtml(d) {
         <span class="sub">${d.market ? "for pending orders" : "pending order prices"}</span>
         <span class="pair">${copyButton("lo", price(d.entry_low), "Low")}${d.entry_high !== d.entry_low ? copyButton("hi", price(d.entry_high), "High") : ""}</span></div>
     </div>
-    ${lot && !lot.fits ? `<div class="warn">⚠ Even ${lot.lots.toFixed(2)} lots risks ${money(lot.risk_amount)} (${pct(lot.risk_pct)}), over your ${pct(S.settings.risk_pct)} limit.</div>` : ""}
+    ${lot && !lot.fits && fresh ? `<div class="warn">⚠ Even ${lot.lots.toFixed(2)} lots risks ${money(lot.risk_amount)} (${pct(lot.risk_pct)}), over your ${pct(S.settings.risk_pct)} limit.</div>` : ""}
     ${actions(d)}
     ${copierBlock(d)}
     ${d.not_taken ? "" : `<div class="fillcalc num">Filled at a different price?<input id="fill-price" placeholder="e.g. ${price(d.entry_high)}"><button class="chip" data-action="fill">Check risk</button><span id="fill-result">${esc(fillResult)}</span></div>`}
