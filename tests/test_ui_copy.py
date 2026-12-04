@@ -196,3 +196,20 @@ def test_the_risk_warning_only_shows_on_a_signal_you_could_still_take():
     js = read("app.js")
     assert 'const fresh = d.status === "open" && !d.not_taken && !(late && d.market);' in js
     assert "${lot && !lot.fits && fresh ? `<div class=\"warn\">⚠ Even" in js
+
+
+def test_the_ask_page_says_what_it_answers_from_and_what_it_wont_do():
+    js, fake, readme = read("app.js"), read("fake-api.js"), (UI.parents[3] / "README.md").read_text(encoding="utf-8")
+    start = js.index("function renderAsk(")
+    box = js[start:js.index("\n}\n", start)]
+    for text in ("The answers come from this app's own figures, worded by Gemini.", "it won't tell you to buy or sell",
+                 "The live price needs MetaTrader 5 open.", "Each question sends the group's figures to Gemini.", 'id="ask-q"'):
+        assert text in box, text
+    for action in ("open-ask", "ask-send", "ask-idea", "ask-clear"):
+        assert f'case "{action}"' in js, action
+    assert "api.ask(q, history)" in js and "ask:" in fake
+    for page in ("index.html", "dev.html"):
+        assert '<button id="open-ask" class="chip">Ask</button>' in read(page), page
+    for text in ("## Ask: questions about the group and gold's price", "**can't know where price will go, and won't tell you to buy or sell**",
+                 "**The win rate is the replay's,**", "It changes nothing in the app and never trades."):
+        assert text in readme, text

@@ -359,6 +359,9 @@
         autoPlaceState.max_loss = n;
         return ok({ ok: true, max_loss: n });
       },
+      ask: (q) => later(/win/i.test(q)
+        ? { ok: true, answer: "On the app's replay the group won 31 of 48 finished trades, a 65% win rate, for +1,240 pips. That is on real 1-minute prices, entering at the market when each signal was posted. Past results don't promise future ones." }
+        : { ok: true, answer: "The group posted 48 gold signals over 62 days: 1.6 a day on the days it posted, and about 5.4 a week. The busiest day had 4." }, 900),
       set_auto_place: (on, account) => {
         if (!on) { autoPlaceState.on = false; return ok({ ok: true }); }
         if (easInUse.kind === "group") return ok({ ok: false, error: "A group's EA is in use and would trade the same signals: click Use none on the EA page first." });

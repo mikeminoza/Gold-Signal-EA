@@ -24,6 +24,7 @@ from goldsignals.config import ConfigError, Settings, load_settings
 from goldsignals.copier import EA_NAME as COPIER_NAME
 from goldsignals.copier import FEED_EVERY, STATUS_FILE as COPIER_STATUS_FILE
 from goldsignals.copier import CopierTrades, FeedHead, FeedWriter, copier_summary, feed_rows, group_key, signal_copier
+from goldsignals import ask as asking
 from goldsignals import ealist
 from goldsignals.db import connect, get_setting, set_setting
 from goldsignals.desktop.api import DesktopApi
@@ -42,7 +43,7 @@ from goldsignals.desktop.startup import Startup
 from goldsignals.easetup import Setup
 from goldsignals.eadata import record_snapshot, update_outcomes
 from goldsignals.gemini import AiUnavailable, GeminiReader
-from goldsignals.grader import count_signals
+from goldsignals.grader import count_signals, load_group
 from goldsignals.models import Signal
 from goldsignals.mt5link import Mt5Link
 from goldsignals.pipeline import Pipeline
@@ -568,6 +569,42 @@ class Bridge:
             set_setting(self._settings_conn, "auto_place_account", now)
             set_setting(self._settings_conn, "auto_place", "1")
         return {"ok": True}
+
+    # --- Ask: questions about the group's signals, their results and gold's price (answered by Gemini) -------------
+
+    def _ask_facts(self) -> dict:
+        now = datetime.now(UTC)
+        with self._lock:
+            signals, follow = load_group(self._conn) if self._conn is not None else ([], {})
+        status = self._api.status_source() if self._api and self._api.status_source else {}
+        if self._results.get("all").get("state") in ("none", "error"):
+            self._results.refresh()  # work the replay out in the background: the next question has it
+        ready = self._mt5_status["state"] == "ready"
+        facts = {
+            "now_local": f"{now.astimezone():%Y-%m-%d %H:%M %A}",
+            "group": status.get("group") or "not connected",
+            "mode": "live (the group's real signals)" if self._mode == "live" else "practice (messages typed in to try the app)",
+            "signals": asking.signal_facts(signals, follow, now),
+            "replay": asking.replay_facts(lambda period: self._results.get(period)),
+            "market": asking.market_facts(self._mt5.price() if ready else None,
+                                          self._mt5.bars("H1", 48) if ready else [], self._mt5.bars("D1", 14) if ready else []),
+        }
+        return facts
+
+    def ask(self, question, history=None):
+        """Answer a question on the Ask page: {"ok", "answer"} or {"ok": False, "error"}."""
+        settings = self._settings()
+        reader = GeminiReader.from_settings(settings)
+        if self._gemini_post:
+            reader = GeminiReader(reader._key, settings.gemini_model, post=self._gemini_post)
+        if not reader.configured():
+            return {"ok": False, "error": "Ask needs Gemini: add your free Gemini API key in Settings first."}
+        try:
+            facts = self._ask_facts()
+        except Exception:
+            log.exception("gathering the facts for Ask failed")
+            return {"ok": False, "error": "Couldn't gather the group's figures: see the log."}
+        return asking.answer(reader, question, history if isinstance(history, list) else [], facts)
 
     def set_auto_max_loss(self, value):
         """The most one signal's orders from the app's Auto trade may lose at the SL, in $ (empty: no limit)."""

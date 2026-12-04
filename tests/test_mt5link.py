@@ -85,6 +85,13 @@ class FakeMt5:
     positions = []
 
     pending = []
+    TIMEFRAME_H1, TIMEFRAME_D1 = 16385, 16408
+
+    def copy_rates_from_pos(self, symbol, frame, start, count):
+        if frame != self.TIMEFRAME_H1:
+            return None
+        return [{"time": 1764489600 + 3600 * i, "open": 4180.0 + i, "high": 4183.0 + i, "low": 4178.0 + i, "close": 4181.0 + i}
+                for i in range(count)]
     deals = {}
 
     def history_deals_get(self, position=None):
@@ -336,3 +343,11 @@ def test_exit_reason_tells_a_tp_from_any_other_end():
     link = make_open(fake)
     assert [link.exit_reason(t) for t in (5001, 6001, 7001, 7002, 7003)] == ["open", "open", "tp", "other", "other"]
     assert make_open(FakeMt5(logged_in=False)).exit_reason(7001) is None
+
+
+def test_bars_are_plain_numbers_oldest_first_and_empty_when_mt5_has_none():
+    link = make_open(FakeMt5())
+    bars = link.bars("H1", 3)
+    assert bars[0] == {"time": 1764489600, "open": 4180.0, "high": 4183.0, "low": 4178.0, "close": 4181.0} and len(bars) == 3
+    assert link.bars("D1", 3) == [] and link.bars("M7", 3) == []
+    assert make_open(FakeMt5(logged_in=False)).bars("H1", 3) == []

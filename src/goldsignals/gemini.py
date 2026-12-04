@@ -30,6 +30,7 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"  # fast and cheap; change with gemini_mo
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 KEY_PAGE = "https://aistudio.google.com/apikey"
 TIMEOUT = 20.0  # seconds
+CHAT_TIMEOUT = 45.0  # seconds, for an answer on the Ask page (a longer prompt than one message)
 MAX_EXAMPLES = 20  # the newest ones; each costs a little on every question
 
 NOT_SET_UP = "Gemini isn't set up: add your Gemini API key in Settings."
@@ -246,6 +247,30 @@ class GeminiReader:
         except (ValueError, KeyError, IndexError, TypeError):
             return {"kind": "?"}  # blocked or garbled: reading_from_answer says it couldn't be understood
         return answer if isinstance(answer, dict) else {"kind": "?"}
+
+    def chat(self, system: str, turns: list[tuple[str, str]], timeout: float = CHAT_TIMEOUT) -> str:
+        """A plain-text answer to a conversation: `turns` are ("user" | "model", text), the question last. Raises
+        AiUnavailable (no key, no internet, Gemini refused)."""
+        key = self._key()
+        if not key:
+            raise AiUnavailable(NOT_SET_UP)
+        body = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": role, "parts": [{"text": text}]} for role, text in turns],
+        }
+        url = ENDPOINT.format(model=self.model)
+        headers = {"Content-Type": "application/json", "x-goog-api-key": key}
+        try:
+            status, data = self._post(url, headers, json.dumps(body).encode("utf-8"), timeout)
+        except OSError:
+            raise AiUnavailable("Couldn't reach Gemini: check your internet connection.") from None
+        if status != 200:
+            raise AiUnavailable(_explain(status, data, self.model))
+        try:
+            parts = json.loads(data)["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        except (ValueError, KeyError, IndexError, TypeError):
+            return ""
 
     def _send(self, key: str, body: dict) -> tuple[int, bytes]:
         url = ENDPOINT.format(model=self.model)

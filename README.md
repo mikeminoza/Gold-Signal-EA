@@ -302,6 +302,24 @@ file), then `.venv\Scripts\python -m goldsignals ea-compare` gives the same repo
 the broker's time zone, so the `InpTesterGMT` input (2 by default, plus 1 hour in US summer time) must match your
 broker, or the 12:00–15:30 UTC window is shifted.
 
+## Ask: questions about the group and gold's price
+
+The **Ask** button at the bottom of the main screen opens a chat box. Type a question in plain words, such as "How
+many gold signals does the group send per day?", "What is the group's win rate?", "How did the last 10 signals do?"
+or "What is gold doing right now?".
+- **Where the answers come from:** the app works the figures out itself and Gemini only words the answer. It gets
+  how often the group posts (per day, week, month, weekday and hour), what the signals look like (buys and sells,
+  SL distance, TPs), the **replay** of every signal on real 1-minute prices (win rate, pips, by month, the last 40
+  signals with their outcome: the same numbers as Results), what the group itself said ("TP hit", "SL hit"), and
+  gold's price from MT5 (now, the last 24 hours, the last 14 days).
+- **The win rate is the replay's,** entering at the market when each signal was posted, with the group's SL and TPs.
+  The first question after starting the app may say it's still being worked out: ask again in a minute.
+- **The market:** it describes what MT5's prices show and how they sit against the latest signals. It sees no news
+  and no indicators, **can't know where price will go, and won't tell you to buy or sell**. The live price needs
+  MetaTrader 5 open.
+- **It needs your Gemini key** (Settings), the same one that reads unclear messages. Each question sends those
+  figures and your question to Gemini. It changes nothing in the app and never trades.
+
 ## The EA page: which EA trades
 
 The **EA** button at the top (or the "Trading: …" chip at the bottom) of the main screen opens the EA page. It lists

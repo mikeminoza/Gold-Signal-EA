@@ -229,13 +229,14 @@ async function renderDetail(force = false) {
 function openSheet(name) {
   sheet = name;
   $("overlay").classList.remove("hidden");
-  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea", "eas", "ea-group"].includes(name));
+  $("sheet").classList.toggle("wide", ["ea-guide", "messages", "results", "ea", "eas", "ea-group", "ask"].includes(name));
   if (name === "messages") renderMessages();
   if (name === "results") renderResults();
   if (name === "ea") renderEa();
   if (name === "eas") renderEas(true);
   if (name === "ea-group") renderEaGroup(true);
   if (name === "settings") renderSettings();
+  if (name === "ask") renderAsk();
   if (name === "setup") {
     const st = S.setup;
     setupStep = !st.has_keys ? "keys" : !st.logged_in ? "phone" : "group";
@@ -865,6 +866,49 @@ async function eaClick(t) {
     case "ea-table": ea.table = !ea.table; return renderEa();
   }
   return false;
+}
+
+/* ---------- Ask: questions about the group's signals, their results and gold's price ---------- */
+
+const ASK_IDEAS = ["How many gold signals does the group send per day?", "What is the group's win rate?",
+  "How did the last 10 signals do?", "Which days and hours do they post most?", "What is gold doing right now?"];
+const asked = { turns: [], busy: false, error: "" };
+
+function renderAsk() {
+  const typed = $("ask-q") ? $("ask-q").value : "";
+  const turns = asked.turns.map((t) => `<div class="ask-turn ${t.role}"><span class="label">${t.role === "user" ? "You" : "Gold Signals"}</span><div class="ask-text">${esc(t.text)}</div></div>`).join("");
+  const ideas = asked.turns.length ? "" : `<p>Ask about the group you read: how often it posts, how its signals did on real prices, what gold's price is doing. The answers come from this app's own figures, worded by Gemini.</p>
+    <div class="ask-ideas">${ASK_IDEAS.map((q) => `<button class="chip" data-action="ask-idea">${esc(q)}</button>`).join("")}</div>`;
+  $("sheet").innerHTML = `${head("Ask")}
+    <div class="scroll ask-list" id="ask-list">${ideas}${turns}${asked.busy ? '<div class="ask-turn assistant"><span class="label">Gold Signals</span><div class="ask-text muted">Working it out…</div></div>' : ""}
+      ${asked.error ? `<div class="warn">${esc(asked.error)}</div>` : ""}</div>
+    <div class="ask-box"><input id="ask-q" placeholder="Ask a question, then press Enter" value="${esc(typed)}" ${asked.busy ? "disabled" : ""}>
+      <button class="btn" data-action="ask-send" ${asked.busy ? "disabled" : ""}>Ask</button></div>
+    <p class="hint">${asked.turns.length ? '<a data-action="ask-clear">Start over</a> · ' : ""}It can't see the future: it won't tell you to buy or sell. The live price needs MetaTrader 5 open. Each question sends the group's figures to Gemini.</p>`;
+  const list = $("ask-list");
+  list.scrollTop = list.scrollHeight;
+  if (!asked.busy) $("ask-q").focus();
+}
+
+async function askSend(text) {
+  const q = (text ?? $("ask-q").value).trim();
+  if (!q || asked.busy) return;
+  const history = asked.turns.slice();
+  asked.turns.push({ role: "user", text: q });
+  asked.busy = true;
+  asked.error = "";
+  if ($("ask-q")) $("ask-q").value = "";
+  renderAsk();
+  let r;
+  try {
+    r = await api.ask(q, history);
+  } catch (err) {
+    r = { ok: false, error: String(err) };
+  }
+  asked.busy = false;
+  if (r.ok) asked.turns.push({ role: "assistant", text: r.answer });
+  else { asked.turns.pop(); asked.error = r.error || "No answer."; }
+  if (sheet === "ask") { renderAsk(); if (!r.ok) $("ask-q").value = q; }
 }
 
 /* ---------- The EA page: every EA, which one is in use, adding and removing them ---------- */
@@ -2044,6 +2088,10 @@ document.addEventListener("click", async (e) => {
   }
   switch (t.dataset.action || t.id) {
     case "close": return closeSheet();
+    case "open-ask": return openSheet("ask");
+    case "ask-send": return askSend();
+    case "ask-idea": return askSend(t.textContent);
+    case "ask-clear": asked.turns = []; asked.error = ""; return renderAsk();
     case "open-messages": return openMessages();
     case "open-results": return openResults();
     case "open-ea": case "open-eas": return openEas();
@@ -2190,6 +2238,7 @@ document.addEventListener("keydown", (e) => {
     const primary = document.querySelector("[data-setup]");
     if (primary) primary.click();
   }
+  if (e.key === "Enter" && e.target.id === "ask-q") askSend();
   if (e.key === "Enter" && e.target.id === "fill-price") document.querySelector('[data-action="fill"]').click();
   if (e.key === "Enter" && e.target.id === "gemini-key") document.querySelector('[data-action="save-gemini-key"]').click();
   if (e.key === "Enter" && e.ctrlKey && e.target.id === "practice-text") sendPractice();

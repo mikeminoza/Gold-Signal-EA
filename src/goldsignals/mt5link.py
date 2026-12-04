@@ -151,6 +151,23 @@ class Mt5Link:
             tick = self._mt5().symbol_info_tick(self._symbol)
             return None if tick is None else {"bid": tick.bid, "ask": tick.ask, "time": tick.time}
 
+    def bars(self, timeframe: str, count: int) -> list[dict]:
+        """Gold's last `count` bars, oldest first: "H1" or "D1", each {time, open, high, low, close} (time is the
+        broker's clock). Empty when MT5 isn't ready or has none."""
+        with self._lock:
+            if self._connect()[0] != "ready":
+                return []
+            self._symbol = self._symbol or self._find_symbol()
+            mt5 = self._mt5()
+            frame = getattr(mt5, {"H1": "TIMEFRAME_H1", "D1": "TIMEFRAME_D1"}.get(timeframe, ""), None)
+            if self._symbol is None or frame is None:
+                return []
+            rates = mt5.copy_rates_from_pos(self._symbol, frame, 0, int(count))
+            if rates is None:
+                return []
+            return [{"time": int(r["time"]), "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]),
+                     "close": float(r["close"])} for r in rates]
+
     # --- orders ------------------------------------------------------------------------------
 
     def place_order(self, direction: str, lots: float, sl: float, tp: float | None = None, comment: str = "Gold Signals",

@@ -298,3 +298,13 @@ div.res-row:hover { background: none; }
 .setlist .it.ea-it { align-items: flex-start; }
 .ea-it .btns { flex-shrink: 0; justify-content: flex-end; }
 .ea-it .pill { vertical-align: 1px; }
+
+/* Ask */
+.ask-list { min-height: 220px; max-height: 52vh; }
+.ask-turn { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: var(--sunken); }
+.ask-turn.user { background: var(--raised); align-self: flex-end; max-width: 85%; }
+.ask-turn.assistant { align-self: flex-start; max-width: 92%; }
+.ask-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; user-select: text; }
+.ask-ideas { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-box { display: flex; gap: 8px; }
+.ask-box input { flex: 1; background: var(--sunken); border: 1px solid var(--rule); border-radius: 10px; padding: 9px 12px; outline: none; }
