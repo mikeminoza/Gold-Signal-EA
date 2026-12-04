@@ -99,6 +99,11 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def written_numbers(text: str) -> set[float]:
+    """Every number written in a message, read as the rules read them (𝟒,𝟏𝟖𝟎 is 4180)."""
+    return {float(n) for n in re.findall(_N, _normalize(text or ""))}
+
+
 def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
     if _UPDATE_WORDS_RE.search(text):
         return Unreadable("signal mixed with an update or result")

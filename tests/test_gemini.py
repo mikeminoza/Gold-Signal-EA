@@ -320,7 +320,7 @@ def test_saving_a_key_tests_it_first(tmp_path):
     assert r == {"ok": False, "error": "Gemini rejected the API key."}
     assert "GEMINI_API_KEY" not in ((tmp_path / ".env").read_text("utf-8") if (tmp_path / ".env").exists() else "")
 
-    b, _ = bridge(tmp_path, gemini_post=FakeGoogle(ok()))
+    b, _ = bridge(tmp_path, gemini_post=FakeGoogle(ok({**BUY_ANSWER, "entry_low": 4180, "entry_high": 4185, "sl": 4175})))
     assert b.save_gemini_key("A" * 39) == {"ok": True, "note": "Saved. Gemini works: it read a sample signal correctly."}
     assert "GEMINI_API_KEY=" + "A" * 39 in (tmp_path / ".env").read_text("utf-8")
     assert b.state()["gemini"]["configured"] is True and b.state()["guide"]["gemini_ready"] is True
@@ -354,3 +354,23 @@ def test_clicking_a_needs_a_look_toast_opens_that_message(tmp_path):
     assert s["show_message"] == 7 and b.state()["show_message"] is None  # once
     b._clicked("aiwait:2026-11-30T08:00:00+00:00")
     assert b.state()["show_message"] == 0
+
+
+# --- a price Gemini gives must be written in the message: nothing it made up is ever traded ---------------
+
+def test_a_gemini_signal_with_a_price_that_isnt_in_the_message_is_not_a_signal():
+    text = "Gold buying zone 4180 to 4185, stop 4175, target 4195"
+    answer = {**BUY_ANSWER, "entry_low": 4180, "entry_high": 4185, "sl": 4175, "tps": [4195], "tp_open": False}
+    assert isinstance(reader(FakeGoogle(ok(answer))).read_now(text), Signal)
+    for wrong in ({"sl": 4170}, {"entry_high": 4186}, {"tps": [4195, 4205]}):
+        r = reader(FakeGoogle(ok({**answer, **wrong}))).read_now(text)
+        assert isinstance(r, Unreadable) and "isn't written in the message" in r.reason, wrong
+    # however the group writes its numbers
+    assert isinstance(reader(FakeGoogle(ok(answer))).read_now("𝐆𝐨𝐥𝐝 buying zone 4,180 - 4,185.00 / stop 4175 / target 4195"), Signal)
+
+
+def test_a_gemini_update_with_a_new_sl_that_isnt_in_the_message_needs_a_look():
+    answer = {"kind": "update", "update_kinds": ["move_sl"], "new_sl": 4182, "to_breakeven": False}
+    assert isinstance(reader(FakeGoogle(ok(answer))).read_now("shift the stop up to 4182 guys"), FollowUp)
+    r = reader(FakeGoogle(ok(answer))).read_now("shift the stop up a bit guys")
+    assert isinstance(r, Unreadable) and "4182 isn't written in the message" in r.reason

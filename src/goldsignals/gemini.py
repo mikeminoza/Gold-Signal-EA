@@ -24,7 +24,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 from goldsignals.models import Direction, FollowUp, FollowUpKind, Ignored, ParseResult, Signal, Unreadable
-from goldsignals.reader import check_signal
+from goldsignals.reader import check_signal, written_numbers
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"  # fast and cheap; change with gemini_model in config.toml
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -219,6 +219,10 @@ class GeminiReader:
         if isinstance(result, str):
             what = {"signal": "a signal", "update": "an update"}.get(answer.get("kind"), "it")
             return Unreadable(f"Gemini read {what}, but {result}")
+        made_up = not_written(text, result)
+        if made_up:
+            what = "a signal" if isinstance(result, Signal) else "an update"
+            return Unreadable(f"Gemini read {what}, but {made_up[0]:g} isn't written in the message")
         return result
 
     def _ask(self, key: str, prompt: str) -> dict:
@@ -250,6 +254,19 @@ class GeminiReader:
             return self._post(url, headers, json.dumps(body).encode("utf-8"), self.timeout)
         except OSError:  # no internet, DNS, timeout
             raise AiUnavailable("Couldn't reach Gemini: check your internet connection.") from None
+
+
+def not_written(text: str, reading: ParseResult) -> list[float]:
+    """The prices in Gemini's reading that the message doesn't have: its entry, SL and TPs, or an update's new SL.
+    A reading with one is never traded: it goes to the user to check instead."""
+    if isinstance(reading, Signal):
+        prices = [reading.entry_low, reading.entry_high, reading.sl, *reading.tps]
+    elif isinstance(reading, FollowUp) and reading.new_sl is not None:
+        prices = [reading.new_sl]
+    else:
+        return []
+    written = written_numbers(text)
+    return [p for p in prices if p not in written]
 
 
 def _prompt(text: str, reply_text: str | None, examples: Iterable[tuple[str, ParseResult]]) -> str:
