@@ -19,6 +19,7 @@ from goldsignals.alerts import describe_followup
 from goldsignals.config import Settings
 from goldsignals.db import (
     ai_waiting,
+    auto_orders_open,
     count_since,
     current_text,
     current_version,
@@ -32,6 +33,7 @@ from goldsignals.db import (
     needs_a_look,
     orders_for,
     parse_source,
+    record_auto_order,
     record_order,
     recent_signal_ids,
     save_link,
@@ -44,6 +46,7 @@ from goldsignals.db import (
     stats,
     stored_message,
     unqueue_ai,
+    update_auto_order,
     version_count,
 )
 from goldsignals.eadata import export_ea_csv
@@ -58,6 +61,7 @@ log = logging.getLogger(__name__)
 LOOK_BACK = timedelta(days=7)  # Gemini readings that don't add up are flagged for this long
 MESSAGE_FILTERS = ("all", "signal", "followup", "ignored", "check", "waiting", "unreadable", "example")
 DEFAULT_MAX_LOT = 0.10  # safety cap for one-click orders; changeable in Settings
+AUTO_FOLLOW_DAYS = 14  # how long after placing an order Auto trade still follows the group's messages on it
 AUTO_ENTRY_SLACK = 0.3  # $ past the signal's entry that Auto trade still enters at the market (about a spread)
 CONFIRM_FOR_SECONDS = 60  # a confirm box older than this must be reviewed again
 PRICE_TOLERANCE = 2.0  # $ the price may move between confirming and sending
@@ -589,6 +593,7 @@ class DesktopApi:
             balance = current_balance(self.settings_conn, self.settings)
             risk_pct = current_risk_pct(self.settings_conn, self.settings)
             sl, _ = self._current_sl(stored)
+            sl_key = self._sl_move(stored.message_id)[0]
             max_lot = self._max_lot()
             open_target = self._open_tp_target()
         if balance is None:
@@ -644,6 +649,7 @@ class DesktopApi:
             try:
                 with self._lock:
                     record_order(self.conn, stored.message_id, r["ticket"], lots, at, sl, tp, self.now())
+                    record_auto_order(self.conn, stored.message_id, r["ticket"], sl_key, self.now())
             except Exception:  # the order IS placed: never report it as failed
                 log.exception("order %s placed but not recorded", r.get("ticket"))
         if not placed:
@@ -654,6 +660,63 @@ class DesktopApi:
                 "orders": placed, "errors": errors, "one_only": one_only,
                 "risk": {"amount": amount, "pct": round(amount / balance * 100, 1), "limit_pct": risk_pct,
                          "fits": amount <= balance * risk_pct / 100 + 1e-9}}
+
+    def _sl_move(self, message_id: int) -> tuple[str, float | None]:
+        """The group's last "move SL" for a signal: ("", None) none, ("be", None) breakeven, or (key, the price)."""
+        key, value = "", None
+        for _, _, f in linked_updates(self.conn, message_id):
+            if FollowUpKind.MOVE_SL in f.kinds:
+                key, value = (f"{f.new_sl:.2f}", f.new_sl) if f.new_sl is not None else ("be", None)
+        return key, value
+
+    def auto_follow(self, account: str) -> list[dict]:
+        """Do what the group said since, on the orders Auto trade placed (never on any other): "close" or "cancel"
+        closes a signal's trades at the market and deletes its waiting limits; "move SL" sets their SL (breakeven:
+        each trade's own entry price). Each instruction is done once per order; one MT5 refuses is reported, not
+        repeated. Returns what happened, a line per signal: {signal_id, ok, text}. Nothing while MT5 isn't ready or
+        is logged into another account: it's done when it is again."""
+        with self._lock:
+            todo = []
+            for mid, rows in auto_orders_open(self.conn, self.now() - timedelta(days=AUTO_FOLLOW_DAYS)).items():
+                kinds = {k for _, _, f in linked_updates(self.conn, mid) for k in f.kinds}
+                end = "cancel" if FollowUpKind.CANCEL in kinds else "close" if FollowUpKind.CLOSE in kinds else None
+                key, value = self._sl_move(mid)
+                if end or (key and any(k != key for _, k in rows)):
+                    todo.append((mid, rows, end, key, value))
+        if not todo or self.mt5 is None:
+            return []
+        status = self.mt5.status()
+        if status["state"] != "ready" or f"{status['account']['login']}@{status['account']['server']}" != account:
+            return []
+        events = []
+        for mid, rows, end, key, value in todo:
+            counts, errors = {"trade": 0, "limit": 0, "moved": 0}, []
+            for ticket, had in rows:
+                if not end and had == key:
+                    continue
+                r = self.mt5.close_ticket(ticket) if end else self.mt5.move_sl(ticket, value)
+                if r.get("retry"):
+                    continue
+                with self._lock:
+                    update_auto_order(self.conn, ticket, sl_key=None if end else key, done=bool(end) or bool(r.get("gone")))
+                if not r.get("ok"):
+                    errors.append(r.get("error") or "MT5 refused it.")
+                elif not r.get("gone"):
+                    counts[r.get("was", "trade") if end else "moved"] += 1
+            if not errors and not any(counts.values()):
+                continue
+            if end:
+                parts = [f"closed {counts['trade']} trade{'s' if counts['trade'] != 1 else ''}"] if counts["trade"] else []
+                if counts["limit"]:
+                    parts.append(f"deleted {counts['limit']} waiting limit{'s' if counts['limit'] != 1 else ''}")
+                text = f"Signal #{mid}: the group said {end}: {' and '.join(parts) or 'nothing done'}."
+            else:
+                to = "breakeven" if value is None else f"{value:.2f}"
+                text = f"Signal #{mid}: the group moved the SL to {to}: changed on {counts['moved']} order{'s' if counts['moved'] != 1 else ''}."
+            if errors:
+                text += f" {len(errors)} not done: {errors[0]}"
+            events.append({"signal_id": mid, "ok": not errors, "text": text})
+        return events
 
     def lot_for_fill(self, message_id: int, fill_price) -> dict:
         """Your real risk if you got filled at `fill_price` instead of the range."""

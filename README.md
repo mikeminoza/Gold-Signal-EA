@@ -342,8 +342,13 @@ signals: …** for a group's EA, with its setup.
   - It takes a signal only within 5 minutes of the post and each signal once; not one you marked not taken, one the
     group ended, or one whose price is already past the SL. What it placed, or why not, shows under the switch and
     in a Windows notification.
-  - After placing, the app does nothing more to the trades: each closes at its TP or the SL in MT5. It doesn't
-    follow the group's later messages ("move SL", "close now"): do those in MT5.
+  - **It follows the group afterwards**, on the orders it placed itself (never on one you placed, by the button or in
+    MT5): when the group says **close** or **cancel** for a signal, its open trades are closed at the market and its
+    waiting limits deleted; when they say **move SL**, the SL of each is set to their price, or for breakeven to
+    that trade's own entry price. Each is done once, within a couple of seconds of the message, and shows under
+    the switch and in a Windows notification; if MT5 refuses one (a stop on the wrong side of the price), it says
+    so and doesn't try again. If the app or MT5 was closed, it's done when both are open again, for orders up to
+    14 days old. It doesn't do "close half": the TPs already close the trades in parts.
   - It pauses while **a group's EA is in use**, which would trade the same signals: click **Use none** first.
     Practice signals are only placed on a demo account.
 - **Paused:** a group's EA in use is only fed while the app reads that group in Live mode. If the app reads another

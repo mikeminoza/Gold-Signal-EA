@@ -17,6 +17,7 @@ class FakeMt5:
         self.result = result or {"ok": True, "ticket": 777001, "price": ask, "volume": 0.01}
         self.orders = []
         self.limits = []
+        self.moved, self.closed, self.gone, self.refuse = [], [], set(), None
 
     def status(self):
         if self.state != "ready":
@@ -34,6 +35,23 @@ class FakeMt5:
         if self.given:
             return self.result
         return dict(self.result, ticket=self.result["ticket"] + len(self.orders) - 1, volume=lots)
+
+
+    def move_sl(self, ticket, sl):
+        if self.state != "ready":
+            return {"ok": False, "retry": True, "error": "MT5 isn't ready."}
+        if ticket in self.gone:
+            return {"ok": True, "gone": True}
+        self.moved.append((ticket, sl))
+        return {"ok": False, "error": self.refuse} if self.refuse else {"ok": True, "sl": sl}
+
+    def close_ticket(self, ticket):
+        if self.state != "ready":
+            return {"ok": False, "retry": True, "error": "MT5 isn't ready."}
+        if ticket in self.gone:
+            return {"ok": True, "gone": True}
+        self.closed.append(ticket)
+        return {"ok": True, "was": "limit" if ticket >= 778000 else "trade"}
 
 
 async def add(pipe, mid, text, minutes_ago=0, reply_to=None):
@@ -385,3 +403,73 @@ async def test_auto_place_on_a_netting_account_is_one_order_with_their_first_tp(
     mt5.account["hedging"] = False
     r = make(conn, settings, mt5).auto_place(1, DEMO)
     assert r["ok"] is True and r["one_only"] is True and [o[3] for o in mt5.orders] == [2660.0]
+
+
+# --- Auto trade follows the group afterwards: "move SL" and "close", on the orders it placed -----------------
+
+async def test_auto_follow_moves_the_sl_of_the_orders_it_placed_once(conn, settings, pipe):
+    await add(pipe, 1, THREE)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.auto_place(1, DEMO)
+    assert api.auto_follow(DEMO) == [] and mt5.moved == []  # the group said nothing yet
+
+    await add(pipe, 2, "Move SL to 2646", reply_to=1)
+    events = api.auto_follow(DEMO)
+    assert mt5.moved == [(777001, 2646.0), (777002, 2646.0), (777003, 2646.0)]
+    assert events == [{"signal_id": 1, "ok": True, "text": "Signal #1: the group moved the SL to 2646.00: changed on 3 orders."}]
+    assert api.auto_follow(DEMO) == [] and len(mt5.moved) == 3  # done: not again
+
+    mt5.gone.add(777001)  # TP1 closed that trade since
+    await add(pipe, 3, "Move SL to breakeven", reply_to=1)
+    events = api.auto_follow(DEMO)
+    assert mt5.moved[3:] == [(777002, None), (777003, None)]  # None: each trade's own entry price
+    assert events[0]["text"] == "Signal #1: the group moved the SL to breakeven: changed on 2 orders."
+
+
+async def test_auto_follow_closes_trades_and_deletes_waiting_limits_when_the_group_says_close(conn, settings, pipe):
+    await add(pipe, 1, THREE)
+    await add(pipe, 2, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.auto_place(1, DEMO)                      # three trades at the market
+    mt5.ask, mt5.bid = 2653.0, 2652.8
+    api.auto_place(2, DEMO)                      # one waiting limit
+    await add(pipe, 3, "Close now", reply_to=1)
+    await add(pipe, 4, "Cancel", reply_to=2)
+    events = api.auto_follow(DEMO)
+    assert mt5.closed == [777001, 777002, 777003, 778001]
+    assert [e["text"] for e in events] == ["Signal #1: the group said close: closed 3 trades.",
+                                           "Signal #2: the group said cancel: deleted 1 waiting limit."]
+    assert api.auto_follow(DEMO) == [] and len(mt5.closed) == 4
+
+
+async def test_auto_follow_never_touches_an_order_you_placed_by_hand_and_waits_for_mt5(conn, settings, pipe):
+    await add(pipe, 1, SIG)
+    await add(pipe, 2, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    prepared = api.prepare_order(1)
+    assert api.place_order(1, 0.01, prepared["confirm"])["ok"] is True  # the Place in MT5 button
+    api.auto_place(2, DEMO)
+    await add(pipe, 3, "Close now", reply_to=1)
+    await add(pipe, 4, "Close now", reply_to=2)
+    assert api.auto_follow("•••999@Other-Live") == [] and mt5.closed == []  # MT5 is on another account
+    mt5.state = "not_logged_in"
+    assert api.auto_follow(DEMO) == [] and mt5.closed == []
+    mt5.state = "ready"
+    api.auto_follow(DEMO)
+    assert mt5.closed == [777002]  # only Auto trade's own
+
+
+async def test_auto_follow_reports_a_move_mt5_refuses_once(conn, settings, pipe):
+    await add(pipe, 1, SIG)
+    mt5 = FakeMt5()
+    api = make(conn, settings, mt5)
+    api.auto_place(1, DEMO)
+    await add(pipe, 2, "Move SL to 2646", reply_to=1)
+    mt5.refuse = "MT5 refused the new SL 2646.00: Invalid stops (code 10016)."
+    events = api.auto_follow(DEMO)
+    assert events == [{"signal_id": 1, "ok": False, "text": "Signal #1: the group moved the SL to 2646.00: changed on 0 orders. "
+                       "1 not done: MT5 refused the new SL 2646.00: Invalid stops (code 10016)."}]
+    assert api.auto_follow(DEMO) == []

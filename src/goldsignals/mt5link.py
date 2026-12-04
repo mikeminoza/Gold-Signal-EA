@@ -3,7 +3,8 @@
 MetaTrader5's Python package talks to the running terminal and is process-global, so every call
 goes through one lock. Nothing here ever trades on its own: place_order is only called after the
 user confirms in the app, or by the app's own Auto trade switch (off until the user turns it on,
-for one account). And it never opens MT5: MetaTrader5.initialize() LAUNCHES the terminal
+for one account, which also lets it follow the group's "move SL" and "close" on the orders it placed).
+And it never opens MT5: MetaTrader5.initialize() LAUNCHES the terminal
 when it can't attach to one, so initialize() only runs when MT5 has been open (and steady) already.
 """
 
@@ -22,7 +23,7 @@ DEVIATION = 20  # max slippage in points for market orders
 RECONNECT_AFTER = 15.0  # seconds MT5 must stay open after a drop before we attach again (it may be closing)
 _SYMBOL_FILLING_FOK, _SYMBOL_FILLING_IOC = 1, 2  # bits in symbol_info().filling_mode
 _RETCODE_DONE, _RETCODE_DONE_PARTIAL = 10009, 10010
-_RETCODE_PLACED, _RETCODE_BAD_FILLING = 10008, 10030
+_RETCODE_PLACED, _RETCODE_BAD_FILLING, _RETCODE_NO_CHANGES = 10008, 10030, 10025
 _SYMBOL_EXPIRATION_SPECIFIED = 4  # bit in symbol_info().expiration_mode: a pending order may carry an expiry time
 LIMIT_FOR_MINUTES = 60  # a pending limit the app places is deleted by MT5 after this long, where the broker allows
 
@@ -258,6 +259,99 @@ class Mt5Link:
             return {"ok": False, "error": f"MT5 refused the order: {result.comment} (code {result.retcode})."}
         log.info("placed %s limit %s %.3f lots at %.2f, SL %.2f, ticket %s", "buy" if buy else "sell", symbol, volume, limit, sl, result.order)
         return {"ok": True, "ticket": result.order, "price": limit, "volume": volume, "pending": True, "expires": expires}
+
+    # --- following the group on an order the app placed: its SL, closing it -------------------
+
+    def _mine(self, mt5, ticket: int):
+        """(position, pending order) with this ticket that Gold Signals placed: one of them, or neither (it's gone)."""
+        ticket = int(ticket)
+        for p in mt5.positions_get(ticket=ticket) or []:
+            if p.ticket == ticket and getattr(p, "magic", None) == MAGIC:
+                return p, None
+        for o in mt5.orders_get(ticket=ticket) or []:
+            if o.ticket == ticket and getattr(o, "magic", None) == MAGIC:
+                return None, o
+        return None, None
+
+    def _sent(self, mt5, request: dict, what: str) -> dict:
+        result = mt5.order_send(request)
+        if result is None:
+            return {"ok": False, "error": f"MT5 didn't confirm {what} ({mt5.last_error()[1]})."}
+        ok = (getattr(mt5, "TRADE_RETCODE_DONE", _RETCODE_DONE), getattr(mt5, "TRADE_RETCODE_PLACED", _RETCODE_PLACED),
+              getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", _RETCODE_DONE_PARTIAL), _RETCODE_NO_CHANGES)
+        if result.retcode not in ok:
+            return {"ok": False, "error": f"MT5 refused {what}: {result.comment} (code {result.retcode})."}
+        return {"ok": True}
+
+    def move_sl(self, ticket: int, sl: float | None) -> dict:
+        """Set the SL of a trade or waiting limit the app placed; None means breakeven (its own entry price).
+        `gone`: MT5 has neither any more (it closed, or was deleted). `retry`: MT5 isn't ready."""
+        with self._lock:
+            status = self.status()
+            if status["state"] != "ready":
+                return {"ok": False, "retry": True, "error": f"MT5 isn't ready: {status['detail']}"}
+            mt5 = self._mt5()
+            position, order = self._mine(mt5, ticket)
+            found = position or order
+            if found is None:
+                return {"ok": True, "gone": True}
+            new = round(float(found.price_open if sl is None else sl), 2)
+            if abs((found.sl or 0.0) - new) < 0.005:
+                return {"ok": True, "sl": new}
+            if position is not None:
+                request = {"action": mt5.TRADE_ACTION_SLTP, "position": position.ticket, "symbol": position.symbol,
+                           "sl": new, "tp": position.tp}
+            else:
+                request = {"action": mt5.TRADE_ACTION_MODIFY, "order": order.ticket, "symbol": order.symbol,
+                           "price": order.price_open, "sl": new, "tp": order.tp, "type_time": order.type_time,
+                           "expiration": getattr(order, "time_expiration", 0)}
+            r = self._sent(mt5, request, f"the new SL {new:.2f}")
+            if r["ok"]:
+                log.info("moved the SL of ticket %s to %.2f", ticket, new)
+                r["sl"] = new
+            return r
+
+    def close_ticket(self, ticket: int) -> dict:
+        """Close a trade the app placed at the market, or delete its waiting limit (`was`: "trade" or "limit").
+        `gone`: MT5 has neither any more. `retry`: MT5 isn't ready, or has no price."""
+        with self._lock:
+            status = self.status()
+            if status["state"] != "ready":
+                return {"ok": False, "retry": True, "error": f"MT5 isn't ready: {status['detail']}"}
+            mt5 = self._mt5()
+            position, order = self._mine(mt5, ticket)
+            if order is not None:
+                r = self._sent(mt5, {"action": mt5.TRADE_ACTION_REMOVE, "order": order.ticket}, "deleting the limit")
+                return {**r, "was": "limit"}
+            if position is None:
+                return {"ok": True, "gone": True}
+            info, tick = mt5.symbol_info(position.symbol), mt5.symbol_info_tick(position.symbol)
+            if info is None or tick is None:
+                return {"ok": False, "retry": True, "error": "MT5 has no price for gold right now (market closed?)."}
+            buy = position.type == mt5.ORDER_TYPE_BUY
+            if info.filling_mode & _SYMBOL_FILLING_FOK:
+                filling = mt5.ORDER_FILLING_FOK
+            elif info.filling_mode & _SYMBOL_FILLING_IOC:
+                filling = mt5.ORDER_FILLING_IOC
+            else:
+                filling = mt5.ORDER_FILLING_RETURN
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "position": position.ticket,
+                "symbol": position.symbol,
+                "volume": position.volume,
+                "type": mt5.ORDER_TYPE_SELL if buy else mt5.ORDER_TYPE_BUY,
+                "price": tick.bid if buy else tick.ask,
+                "deviation": DEVIATION,
+                "magic": MAGIC,
+                "comment": "Gold Signals close",
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": filling,
+            }
+            r = self._sent(mt5, request, "closing the trade")
+            if r["ok"]:
+                log.info("closed ticket %s (%.2f lots)", ticket, position.volume)
+            return {**r, "was": "trade"}
 
     def _find_position(self, symbol: str, comment: str) -> dict | None:
         for p in self._mt5().positions_get(symbol=symbol) or []:

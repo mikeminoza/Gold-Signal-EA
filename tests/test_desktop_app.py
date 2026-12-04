@@ -1235,7 +1235,7 @@ class TradingLink:
     def __init__(self, demo=True):
         self.account = {"login": "•••567", "server": "Broker-Demo", "currency": "USD", "balance": 1000.0,
                         "demo": demo, "hedging": True}
-        self.orders = []
+        self.orders, self.closed, self.moved = [], [], []
 
     def status(self):
         return {"state": "ready", "detail": "", "account": self.account, "symbol": "XAUUSD"}
@@ -1246,6 +1246,15 @@ class TradingLink:
     def place_order(self, direction, lots, sl, tp=None, comment="", limit=None):
         self.orders.append((direction, lots, sl, tp, comment))
         return {"ok": True, "ticket": 880000 + len(self.orders), "price": limit or 2647.0, "volume": lots}
+
+
+    def close_ticket(self, ticket):
+        self.closed.append(ticket)
+        return {"ok": True, "was": "trade"}
+
+    def move_sl(self, ticket, sl):
+        self.moved.append((ticket, sl))
+        return {"ok": True, "sl": sl}
 
 
 def _trading_bridge(tmp_path, demo=True):
@@ -1318,3 +1327,18 @@ def test_app_auto_trade_needs_mt5_open(tmp_path):
     b, _ = bridge(tmp_path)  # no MT5 on this PC
     r = b.set_auto_place(True)
     assert r["ok"] is False and "MT5" in r["error"]
+
+
+def test_app_auto_trade_follows_the_groups_close_on_what_it_placed(tmp_path):
+    b, link, toaster = _trading_bridge(tmp_path)
+    b.set_auto_place(True)
+    b.practice_post(AUTO_SIG)
+    b._auto_place_once()
+    assert len(link.orders) == 1 and link.closed == []
+    b.practice_post("Close now")
+    b._auto_place_once()
+    b._auto_place_once()
+    assert link.closed == [880001]
+    last = b.state()["auto_place"]["last"]
+    assert last["ok"] is True and "the group said close: closed 1 trade." in last["text"]
+    assert any(title == "Auto trade: followed the group" for title, _, _ in toaster.shown)

@@ -120,6 +120,13 @@ CREATE TABLE IF NOT EXISTS orders (
     tp        REAL,
     PRIMARY KEY (signal_id, ticket)
 );
+CREATE TABLE IF NOT EXISTS auto_orders (
+    ticket    INTEGER PRIMARY KEY,
+    signal_id INTEGER NOT NULL,
+    at        TEXT NOT NULL,
+    sl_key    TEXT NOT NULL DEFAULT '',
+    done      INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS not_taken (
     signal_id INTEGER PRIMARY KEY,
     at        TEXT NOT NULL
@@ -654,6 +661,29 @@ def record_order(conn: sqlite3.Connection, signal_id: int, ticket: int, lots: fl
         "INSERT OR IGNORE INTO orders (signal_id, ticket, at, lots, price, sl, tp) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (signal_id, ticket, _iso(at), lots, price, sl, tp),
     )
+
+
+def record_auto_order(conn: sqlite3.Connection, signal_id: int, ticket: int, sl_key: str, at: datetime) -> None:
+    """An order the app's Auto trade placed by itself: the ones it follows the group on. `sl_key`: the group's SL
+    move it already carries ("" none, "be" breakeven, or the price)."""
+    conn.execute("INSERT OR IGNORE INTO auto_orders (ticket, signal_id, at, sl_key) VALUES (?, ?, ?, ?)",
+                 (ticket, signal_id, _iso(at), sl_key))
+
+
+def auto_orders_open(conn: sqlite3.Connection, since: datetime) -> dict[int, list[tuple[int, str]]]:
+    """Auto trade's orders placed since `since` that it isn't done with: {signal id: [(ticket, sl_key)]}."""
+    found: dict[int, list[tuple[int, str]]] = {}
+    for signal_id, ticket, key in conn.execute(
+            "SELECT signal_id, ticket, sl_key FROM auto_orders WHERE done = 0 AND at >= ? ORDER BY signal_id, ticket", (_iso(since),)):
+        found.setdefault(signal_id, []).append((ticket, key))
+    return found
+
+
+def update_auto_order(conn: sqlite3.Connection, ticket: int, sl_key: str | None = None, done: bool = False) -> None:
+    if sl_key is not None:
+        conn.execute("UPDATE auto_orders SET sl_key = ? WHERE ticket = ?", (sl_key, ticket))
+    if done:
+        conn.execute("UPDATE auto_orders SET done = 1 WHERE ticket = ?", (ticket,))
 
 
 def set_not_taken(conn: sqlite3.Connection, signal_id: int, not_taken: bool, at: datetime) -> None:

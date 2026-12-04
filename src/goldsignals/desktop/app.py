@@ -589,6 +589,12 @@ class Bridge:
             self._auto_last = {"signal_id": mid, "at": datetime.now(UTC).isoformat(), "ok": bool(r["ok"]), "text": text}
             self._toaster.show("Auto trade: order placed" if r["ok"] else "Auto trade: not placed", [text],
                                self._bring_to_front)
+        for event in api.auto_follow(account):  # the group's "move SL" and "close", on the orders placed above
+            log.info("auto trade (app): %s", event["text"])
+            self._auto_last = {"signal_id": event["signal_id"], "at": datetime.now(UTC).isoformat(), "ok": event["ok"],
+                               "text": event["text"]}
+            self._toaster.show("Auto trade: followed the group" if event["ok"] else "Auto trade: couldn't follow the group",
+                               [event["text"]], self._bring_to_front)
 
     def _feed_once(self) -> bool:
         """Write the group's signals for the copier when they changed (or every 30 s), once the copier is in MT5. Only

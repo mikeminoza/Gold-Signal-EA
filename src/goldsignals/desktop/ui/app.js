@@ -959,7 +959,7 @@ function easPlaceHtml() {
   const sub = !p.on ? "Off: Gold Signals places a signal only when you click Place in MT5."
     : p.paused ? `<span class="bad">${esc(p.paused)}</span>`
     : `On for ${esc(p.account)}: each new signal is copied into MT5 as it arrives, one order for each of the group's TPs, with their SL, at their entry.`;
-  const rules = `<span class="sub">Only while this app and MT5 are open. Every signal is placed, at the smallest lot even when that risks more than your limit: check the SL of a group's signals first.</span>`;
+  const rules = `<span class="sub">Only while this app and MT5 are open. It follows the group's "move SL" and "close" on the orders it placed. Every signal is placed, at the smallest lot even when that risks more than your limit: check the SL of a group's signals first.</span>`;
   const last = p.last ? `<span class="sub ${p.last.ok ? "" : "bad"}">${esc(p.last.text)}</span>` : "";
   const c = eas.placeConfirm;
   const confirm = c ? `<div class="warn">Let Gold Signals place trades by itself on the LIVE account ${esc(c.account)} (${esc(c.server)})? It will place real trades with real money, without asking.

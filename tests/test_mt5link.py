@@ -32,7 +32,7 @@ def test_entry_check(direction, bid, ask, state, distance, to_sl):
 class FakeMt5:
     ORDER_TYPE_BUY, ORDER_TYPE_SELL = 0, 1
     ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT = 2, 3
-    TRADE_ACTION_DEAL, TRADE_ACTION_PENDING = 1, 5
+    TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_MODIFY, TRADE_ACTION_REMOVE = 1, 5, 6, 7, 8
     ORDER_TIME_GTC, ORDER_TIME_SPECIFIED = 0, 2
     ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
     TRADE_RETCODE_DONE = 10009
@@ -78,14 +78,19 @@ class FakeMt5:
         self.sent.append(request)
         if self.retcode is None:
             return None
-        return SimpleNamespace(retcode=self.retcode, order=777001, price=request["price"], volume=request["volume"],
+        return SimpleNamespace(retcode=self.retcode, order=777001, price=request.get("price", 0.0), volume=request.get("volume", 0.0),
                                comment="done" if self.retcode in (10009, 10010) else "No money")
 
     TRADE_RETCODE_DONE_PARTIAL = 10010
     positions = []
 
-    def positions_get(self, symbol=None):
-        return self.positions
+    pending = []
+
+    def positions_get(self, symbol=None, ticket=None):
+        return [p for p in self.positions if ticket is None or p.ticket == ticket]
+
+    def orders_get(self, symbol=None, ticket=None):
+        return [o for o in self.pending if ticket is None or o.ticket == ticket]
 
 
 def test_status_ready_with_account_and_symbol():
@@ -265,3 +270,55 @@ def test_a_limit_on_the_wrong_side_is_never_sent():
         assert r["ok"] is False and word in r["error"] and fake.sent == [], args
     r = make_open(FakeMt5(retcode=10015)).place_order("buy", 0.01, sl=4170.0, limit=4180.0)
     assert r["ok"] is False and "refused" in r["error"]
+
+
+# --- following the group on the app's own orders: move the SL, close ---------------------------------------
+
+def _position(ticket=5001, magic=20261130, sl=4170.0, type=0):
+    return SimpleNamespace(ticket=ticket, magic=magic, symbol="XAUUSDm", type=type, volume=0.02, price_open=4180.0, sl=sl, tp=4195.0)
+
+
+def _limit(ticket=6001, magic=20261130):
+    return SimpleNamespace(ticket=ticket, magic=magic, symbol="XAUUSDm", price_open=4178.0, sl=4170.0, tp=4195.0,
+                           type_time=2, time_expiration=1764493200)
+
+
+def test_move_sl_changes_a_trade_or_a_waiting_limit_and_breakeven_is_its_own_entry():
+    fake = FakeMt5()
+    fake.positions, fake.pending = [_position()], [_limit()]
+    link = make_open(fake)
+    assert link.move_sl(5001, 4176.5) == {"ok": True, "sl": 4176.5}
+    assert fake.sent[-1] == {"action": 6, "position": 5001, "symbol": "XAUUSDm", "sl": 4176.5, "tp": 4195.0}
+    assert link.move_sl(5001, None) == {"ok": True, "sl": 4180.0}  # breakeven: where the trade opened
+    assert fake.sent[-1]["sl"] == 4180.0
+    assert link.move_sl(6001, None) == {"ok": True, "sl": 4178.0}
+    assert fake.sent[-1] == {"action": 7, "order": 6001, "symbol": "XAUUSDm", "price": 4178.0, "sl": 4178.0, "tp": 4195.0,
+                             "type_time": 2, "expiration": 1764493200}
+    sent = len(fake.sent)
+    assert link.move_sl(5001, 4170.0) == {"ok": True, "sl": 4170.0} and len(fake.sent) == sent  # already there: nothing sent
+
+
+def test_close_ticket_closes_a_trade_at_the_market_and_deletes_a_waiting_limit():
+    fake = FakeMt5()  # bid 4181.8, ask 4182.0
+    fake.positions, fake.pending = [_position(), _position(ticket=5002, type=1)], [_limit()]
+    link = make_open(fake)
+    assert link.close_ticket(5001) == {"ok": True, "was": "trade"}
+    req = fake.sent[-1]
+    assert (req["action"], req["position"], req["type"], req["volume"], req["price"]) == (1, 5001, 1, 0.02, 4181.8)
+    assert link.close_ticket(5002)["ok"] is True and fake.sent[-1]["type"] == 0 and fake.sent[-1]["price"] == 4182.0
+    assert link.close_ticket(6001) == {"ok": True, "was": "limit"} and fake.sent[-1] == {"action": 8, "order": 6001}
+
+
+def test_only_the_apps_own_orders_are_ever_touched_and_a_gone_one_says_so():
+    fake = FakeMt5()
+    fake.positions, fake.pending = [_position(magic=0)], [_limit(magic=12345)]  # yours, or another EA's
+    link = make_open(fake)
+    for r in (link.move_sl(5001, 4176.0), link.close_ticket(5001), link.close_ticket(6001), link.move_sl(9999, None)):
+        assert r == {"ok": True, "gone": True}
+    assert fake.sent == []
+    r = make_open(FakeMt5(logged_in=False)).close_ticket(5001)
+    assert r["ok"] is False and r["retry"] is True
+    fake = FakeMt5(retcode=10016)
+    fake.positions = [_position()]
+    r = make_open(fake).move_sl(5001, 4190.0)
+    assert r["ok"] is False and "refused the new SL 4190.00" in r["error"]
