@@ -25,14 +25,23 @@ MAX_RANGE_PCT = 1.5  # entry range width, as % of its mid price
 MAX_SL_PCT = 5.0  # SL distance from the furthest entry, as % of the mid entry
 MAX_TP_PCT = 10.0  # TP distance from the mid entry, as % of the mid entry
 
-_NUM = r"(\d+(?:\.\d+)?)"
+_N = r"\d+(?:\.\d+)?"
+_NUM = rf"({_N})"
 _PRICE = r"\d{2,}(?:\.\d+)?"
 _SYMBOL = r"(?:gold|xauusd|xau)"
 
 _SIGNAL_RE = re.compile(
     rf"\b(?:{_SYMBOL}\s*(?P<dir1>buy|sell)|(?P<dir2>buy|sell)\s*{_SYMBOL})\b"
-    rf"\s*(?:(?P<pending>limit|stop)\b)?[^@\d]{{0,20}}@\s*{_NUM}(?:\s*[-/]\s*{_NUM})?"
+    rf"\s*(?:(?P<pending>limit|stop)\b)?[^@\d]{{0,20}}@\s*(?P<first>{_N})(?:\s*[-/]\s*(?P<second>{_N}))?"
 )
+# Another layout some groups use, one post per pair: "XAU/USD / Direction: SELL / Entry Price: 3650.93 / TP1 … / SL …",
+# then "XAU/USD HIT TP1: +50 pips". The same posts about another pair (EUR/USD…) aren't gold trades.
+_PAIR_START = r"^(?:✅\s*)?(?P<pair>[a-z]{3}\s*/\s*[a-z]{3}|gold|xauusd)\s+"
+_PAIR_POST_RE = re.compile(rf"{_PAIR_START}(?:direction\s*:|hit\s+(?:tp|take ?profit))")
+_PAIR_SIGNAL_RE = re.compile(
+    rf"{_PAIR_START}direction\s*:\s*(?P<dir1>buy|sell)\s+entry(?:\s+price)?\s*:\s*(?P<first>{_N})(?:\s*-\s*(?P<second>{_N}))?"
+)
+_GOLD_PAIRS = {"gold", "xauusd", "xau/usd"}
 _TRAILING_NUMBER_RE = re.compile(r"[\s,;:]*\d")  # another price right after the entry: not understood
 _SL_RE = re.compile(rf"\b(?:sl|stop ?loss)\s*[:=@-]?\s*{_NUM}")
 _TP_RE = re.compile(
@@ -43,6 +52,7 @@ _TP_RE = re.compile(
 
 _FOLLOWUP_RES: list[tuple[FollowUpKind, re.Pattern[str]]] = [
     (FollowUpKind.TP_HIT, re.compile(r"\b(?:tp|take ?profit)\s*(?P<idx>\d)?\s*(?:hit|reached|done|✅)")),
+    (FollowUpKind.TP_HIT, re.compile(rf"{_PAIR_START}hit\s+(?:tp|take ?profit)\s*(?P<idx>\d)\b")),
     (FollowUpKind.SL_HIT, re.compile(r"\b(?:sl|stop ?loss)\s*(?:hit|reached)\b|\bstopped out\b")),
     (
         FollowUpKind.PARTIAL_CLOSE,
@@ -96,9 +106,10 @@ def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
     if _TRAILING_NUMBER_RE.match(rest):
         return Unreadable("entry not understood")
 
-    direction = Direction(m.group("dir1") or m.group("dir2"))
-    first = float(m.group(4))
-    second = float(m.group(5)) if m.group(5) else first
+    groups = m.groupdict()
+    direction = Direction(groups["dir1"] or groups["dir2"])
+    first = float(groups["first"])
+    second = float(groups["second"]) if groups["second"] else first
     low, high = min(first, second), max(first, second)
 
     sl_match = _SL_RE.search(rest)
@@ -114,7 +125,7 @@ def _parse_signal(text: str, m: re.Match[str]) -> Signal | Unreadable:
         else:
             tps.extend(float(p) for p in re.split(r"\s*[,/]\s*", tp.group("val")))
 
-    signal = Signal(direction, low, high, sl, tuple(tps), tp_open, market=m.group("pending") is None)
+    signal = Signal(direction, low, high, sl, tuple(tps), tp_open, market=groups.get("pending") is None)
     problem = check_signal(signal)
     return Unreadable(problem) if problem else signal
 
@@ -179,7 +190,10 @@ def _parse_followup(text: str) -> FollowUp | Unreadable | None:
 
 def parse_message(text: str) -> ParseResult:
     norm = _normalize(text or "")
-    signal_match = _SIGNAL_RE.search(norm)
+    pair_post = _PAIR_POST_RE.match(norm)
+    if pair_post is not None and re.sub(r"\s+", "", pair_post.group("pair")) not in _GOLD_PAIRS:
+        return Ignored()  # the group's signal or result for another pair: not a gold trade
+    signal_match = _SIGNAL_RE.search(norm) or _PAIR_SIGNAL_RE.match(norm)
     if signal_match is not None:
         return _parse_signal(norm, signal_match)
     followup = _parse_followup(norm)

@@ -129,6 +129,32 @@ class Pipeline:
         answer = await self._ask_ai(msg, version, warn)
         return (answer, "ai") if answer is not None else (result, "rules")
 
+    def reread_history(self) -> int:
+        """Read again the stored messages the rules couldn't read, with the rules as they are now (an update may
+        have added one). Oldest first, so an update finds its signal. No alerts: this is history. Gemini's and the
+        user's own readings, and messages waiting for Gemini, are left alone. Returns how many are read now."""
+        rows = self.conn.execute(
+            "SELECT p.message_id, p.version FROM parses p JOIN messages m ON m.id = p.message_id"
+            " WHERE p.kind = 'unreadable' AND m.deleted_at IS NULL"
+            " AND p.version = (SELECT MAX(version) FROM versions v WHERE v.message_id = p.message_id)"
+            " AND NOT EXISTS (SELECT 1 FROM parse_sources s WHERE s.message_id = p.message_id AND s.version = p.version)"
+            " AND p.message_id NOT IN (SELECT message_id FROM ai_queue) ORDER BY p.message_id"
+        ).fetchall()
+        read = 0
+        for mid, version in rows:
+            msg = stored_message(self.conn, mid)
+            result = parse_message(msg.text) if msg is not None else None
+            if result is None or isinstance(result, Unreadable):
+                continue
+            save_parse(self.conn, mid, version, result, "rules")
+            if isinstance(result, FollowUp):
+                linked = link_followup(self.conn, msg)
+                save_link(self.conn, mid, linked.message_id if linked else None)
+            read += 1
+        if read:
+            log.info("read %d stored messages again with the current rules", read)
+        return read
+
     async def _ask_ai(self, msg: RawMessage, version: int, warn: bool = True) -> ParseResult | None:
         """Gemini's reading, or None when it can't answer now: the message then waits in ai_queue."""
         try:

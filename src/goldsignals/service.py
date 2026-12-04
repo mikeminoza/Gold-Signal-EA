@@ -91,6 +91,7 @@ async def read_group(
                                   alert=True, on_progress=on_progress)
 
     # Listen first, then catch up: anything arriving during catch-up is stored once either way.
+    pipeline.reread_history()  # what the rules couldn't read before an update taught them
     register_live(user, entity, pipeline, photos)
     pipeline.begin_catch_up()  # alerts missed while offline become one summary
     try:

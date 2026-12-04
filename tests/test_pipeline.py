@@ -246,3 +246,27 @@ async def test_not_taken_updates_are_left_out_of_the_away_summary(pipe, sent, co
     await pipe.on_message(RawMessage(2, T0 - timedelta(minutes=30), "Move SL to BE", reply_to=1))
     await pipe.end_catch_up()
     assert sent == []
+
+
+async def test_history_the_rules_couldnt_read_is_read_again_when_they_can(pipe, sent, conn, monkeypatch):
+    """After an update adds a rule, stored messages it now reads become signals and updates, without alerts."""
+    import goldsignals.pipeline as pipeline
+    from goldsignals.db import linked_updates, queue_for_ai, save_parse
+    from goldsignals.models import FollowUp, Unreadable
+
+    old = T0 - timedelta(days=3)
+    with monkeypatch.context() as m:  # the rules as they were: nothing read
+        m.setattr(pipeline, "parse_message", lambda text: Unreadable("no rule matched"))
+        await pipe.on_message(RawMessage(1, old, SIG), alert=False)
+        await pipe.on_message(RawMessage(2, old + timedelta(minutes=5), "TP1 hit ✅ +30 pips"), alert=False)
+        await pipe.on_message(RawMessage(3, old, "buy gold above 2650 maybe"), alert=False)
+        await pipe.on_message(RawMessage(4, old, SIG), alert=False)
+        await pipe.on_message(RawMessage(5, old, SIG), alert=False)
+    save_parse(conn, 4, 0, Unreadable("gemini wasn't sure"), "ai")  # Gemini's reading: left alone
+    queue_for_ai(conn, 5, 0, "offline", T0)  # waiting for Gemini: it will be read (and alerted) there
+
+    assert pipe.reread_history() == 2
+    assert isinstance(latest_parse(conn, 1), Signal) and isinstance(latest_parse(conn, 2), FollowUp)
+    assert [mid for mid, _, _ in linked_updates(conn, 1)] == [2]
+    assert all(isinstance(latest_parse(conn, mid), Unreadable) for mid in (3, 4, 5))
+    assert sent == [] and pipe.reread_history() == 0

@@ -191,3 +191,47 @@ def test_tp_formats(tp_text, tps, tp_open):  # I5
 def test_tp_on_wrong_side_is_unreadable():  # I5
     r = parse_message("Gold buy now @ 2645-2650\nSL: 2640\nTP: 2600")
     assert isinstance(r, Unreadable) and "TP" in r.reason
+
+
+# --- the "Direction / Entry Price" format (Forexuro) ---------------------------------------------------
+
+FOREXURO_SELL = "🔔XAU/USD🔔\n\nDirection: SELL\nEntry Price:  3650.93\n\nTP1      3645.64\nTP2      3630.69\nTP3      3618.79\n\nSL       3752.22"
+
+
+def test_direction_and_entry_price_signal():
+    assert parse_message(FOREXURO_SELL) == Signal(
+        Direction.SELL, 3650.93, 3650.93, 3752.22, (3645.64, 3630.69, 3618.79), False, True
+    )
+    buy = "🔔XAU/USD🔔\n\nDirection: BUY\nEntry Price:  3763.11\n\nTP1      3767.93\nTP2      3782.97\nTP3      3795.49\n\nSL       3662.40"
+    assert parse_message(buy) == Signal(Direction.BUY, 3763.11, 3763.11, 3662.4, (3767.93, 3782.97, 3795.49), False, True)
+    assert isinstance(parse_message(FOREXURO_SELL.replace("XAU/USD", "GOLD")), Signal)
+
+
+def test_direction_and_entry_price_signal_still_passes_the_checks():
+    r = parse_message(FOREXURO_SELL.replace("3752.22", "3600"))
+    assert isinstance(r, Unreadable) and "SL" in r.reason
+    r = parse_message(FOREXURO_SELL.replace("SL       3752.22", ""))
+    assert isinstance(r, Unreadable) and "no SL" in r.reason
+
+
+@pytest.mark.parametrize("text,index,pips", [
+    ("✅XAU/USD HIT TP1: +50 pips", 1, 50.0),
+    ("XAU/USD HIT TP2: +200 pips 🔥", 2, 200.0),
+    ("✅XAU/USD HIT TP3: +325 pips 🎊🎊🎊", 3, 325.0),
+])
+def test_pair_hit_tp_update(text, index, pips):
+    assert parse_message(text) == FollowUp((FollowUpKind.TP_HIT,), pips=pips, tp_index=index)
+
+
+@pytest.mark.parametrize("text", [
+    "🔔EUR/USD🔔\n\nDirection: SELL\nEntry Price:  1.0812\n\nTP1      1.0807\nTP2      1.0792\nTP3      1.0780\n\nSL       1.0912",
+    "✅GBP/JPY HIT TP3: +80 pips",
+    "EUR/USD HIT TP1: +20 pips",
+])
+def test_another_pairs_signals_and_results_are_not_gold_trades(text):
+    assert parse_message(text) == Ignored()
+
+
+def test_promotion_that_mentions_hitting_a_tp_is_not_an_update():
+    r = parse_message("✅yesterday our vip members hit TP3 on 5/5 signals 🎉\n\ndon’t miss it 🔥")
+    assert not isinstance(r, (Signal, FollowUp))
